@@ -1,19 +1,24 @@
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { Platform, View, Text, StyleSheet, Pressable } from "react-native";
 import { Video, ResizeMode } from "expo-av";
 import { ErrorBoundary } from "./error-boundary";
 import { ThemeProvider } from "@/context/theme-context";
 import { setupBackgroundFetch } from "@/utils/background-fetch";
 import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
+import { ModalPortalProvider } from "@/components/TVModalContainer";
 
 if (typeof global === "undefined") {
   (globalThis as any).global = globalThis;
 }
 
 if (typeof globalThis.setImmediate === "undefined") {
-  (globalThis as any).setImmediate = (fn: (...args: any[]) => void, ...args: any[]) => setTimeout(() => fn(...args), 0);
+  (globalThis as any).setImmediate = (fn: (...args: any[]) => void, ...args: any[]) =>
+    setTimeout(() => fn(...args), 0);
   (globalThis as any).clearImmediate = (id: any) => clearTimeout(id);
 }
 
@@ -25,13 +30,30 @@ if (typeof globalThis.URLSearchParams === "undefined") {
         this.params = init;
       }
     }
-    get(name: string) { return (this.params.find(p => p[0] === name) || [])[1] || null; }
-    getAll(name: string) { return this.params.filter(p => p[0] === name).map(p => p[1]); }
-    has(name: string) { return this.params.some(p => p[0] === name); }
-    set(name: string, value: string) { this.params.push([name, value]); }
-    append(name: string, value: string) { this.params.push([name, value]); }
-    delete(name: string) { this.params = this.params.filter(p => p[0] !== name); }
-    toString() { return this.params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&'); }
+    get(name: string) {
+      return (this.params.find((p) => p[0] === name) || [])[1] || null;
+    }
+    getAll(name: string) {
+      return this.params.filter((p) => p[0] === name).map((p) => p[1]);
+    }
+    has(name: string) {
+      return this.params.some((p) => p[0] === name);
+    }
+    set(name: string, value: string) {
+      this.params = this.params.filter((p) => p[0] !== name);
+      this.params.push([name, value]);
+    }
+    append(name: string, value: string) {
+      this.params.push([name, value]);
+    }
+    delete(name: string) {
+      this.params = this.params.filter((p) => p[0] !== name);
+    }
+    toString() {
+      return this.params
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&");
+    }
   }
   (globalThis as any).URLSearchParams = URLSearchParamsPolyfill;
 }
@@ -40,7 +62,6 @@ export const unstable_settings = {
   initialRouteName: "(tabs)",
 };
 
-// Prevent the splash screen from auto-hiding before asset loading is complete.
 if (Platform.OS !== "web") {
   SplashScreen.preventAutoHideAsync().catch(() => {});
 }
@@ -48,11 +69,14 @@ if (Platform.OS !== "web") {
 const introVideoAsset = require("../assets/intro.mp4");
 
 export default function RootLayout() {
-  console.log("[DOGGYTV] Rendering RootLayout component...");
-  const { playlists, loading } = usePlaylistStore();
-  
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const loading = usePlaylistStore((s) => s.loading);
+  const pushFocusScope = useTVNavigationStore((s) => s.pushFocusScope);
+  const popFocusScope = useTVNavigationStore((s) => s.popFocusScope);
+
   const [videoFinished, setVideoFinished] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
+  const [skipped, setSkipped] = useState(false);
   const videoRef = useRef<Video>(null);
 
   useEffect(() => {
@@ -78,7 +102,6 @@ export default function RootLayout() {
     }
   }, []);
 
-  // Update dataLoaded when playlists are populated and not loading
   useEffect(() => {
     if (playlists.length > 0 && !loading) {
       setDataLoaded(true);
@@ -93,74 +116,110 @@ export default function RootLayout() {
     return () => clearTimeout(timer);
   }, []);
 
-  const finishIntro = () => {
+  const skipIntro = useCallback(() => {
+    setSkipped(true);
     setVideoFinished(true);
-  };
+  }, []);
 
-  const showIntroActive = !videoFinished || !dataLoaded;
+  const isTV = isTVDevice() || isGoogleTV();
+  const showIntroActive = !skipped && (!videoFinished || !dataLoaded);
+
+  // Lock background screen focus while the intro splash is visible
+  useEffect(() => {
+    if (showIntroActive) {
+      pushFocusScope("intro-splash");
+      return () => {
+        popFocusScope("intro-splash");
+      };
+    }
+    return undefined;
+  }, [showIntroActive, pushFocusScope, popFocusScope]);
+
+  // Allow instant skip on TV with any D-pad, Select, or Back key even while loading
+  useTVRemoteControl({
+    active: showIntroActive,
+    onUp: skipIntro,
+    onDown: skipIntro,
+    onLeft: skipIntro,
+    onRight: skipIntro,
+    onSelect: skipIntro,
+    onBack: skipIntro,
+  });
 
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <View style={{ flex: 1, minHeight: "100vh" as any, backgroundColor: "#0f172a" }}>
-          {/* Main App Navigation Stack - mounted in background */}
-          <RootLayoutNav />
+        <ModalPortalProvider>
+          <View style={styles.rootContainer}>
+            {/* Main App Navigation Stack - mounted in background */}
+            <RootLayoutNav />
 
-          {/* Intro Video Overlay */}
-          {showIntroActive && (
-            <Pressable style={styles.introContainer} onPress={finishIntro}>
-              {Platform.OS === "web" ? (
-                <video
-                  src={introVideoAsset}
-                  autoPlay
-                  muted
-                  playsInline
-                  loop={!dataLoaded}
-                  style={{
-                    position: "absolute",
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                  }}
-                  onEnded={() => {
-                    if (dataLoaded) {
-                      finishIntro();
-                    }
-                  }}
-                />
-              ) : (
-                <Video
-                  ref={videoRef}
-                  source={introVideoAsset}
-                  style={StyleSheet.absoluteFill}
-                  resizeMode={ResizeMode.COVER}
-                  shouldPlay
-                  isMuted={false}
-                  isLooping={!dataLoaded}
-                  onPlaybackStatusUpdate={(status: any) => {
-                    if (status.didJustFinish) {
+            {/* Intro Video Overlay */}
+            {showIntroActive && (
+              <Pressable
+                testID="intro-splash-overlay"
+                style={styles.introContainer}
+                onPress={skipIntro}
+              >
+                {Platform.OS === "web" ? (
+                  <video
+                    src={introVideoAsset}
+                    autoPlay
+                    muted
+                    playsInline
+                    loop={!dataLoaded}
+                    style={{
+                      position: "absolute",
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                    }}
+                    onEnded={() => {
                       if (dataLoaded) {
-                        finishIntro();
+                        setVideoFinished(true);
                       }
-                    }
-                  }}
-                />
-              )}
-              <View style={styles.skipButton}>
-                <Text style={styles.skipText}>Press anywhere to skip</Text>
-              </View>
-            </Pressable>
-          )}
-        </View>
+                    }}
+                    onError={skipIntro}
+                  />
+                ) : (
+                  <Video
+                    ref={videoRef}
+                    source={introVideoAsset}
+                    style={StyleSheet.absoluteFill}
+                    resizeMode={ResizeMode.COVER}
+                    shouldPlay
+                    isMuted={false}
+                    isLooping={!dataLoaded}
+                    onPlaybackStatusUpdate={(status: any) => {
+                      if (status?.didJustFinish && dataLoaded) {
+                        setVideoFinished(true);
+                      }
+                    }}
+                    onError={skipIntro}
+                  />
+                )}
+                <View style={styles.skipButton}>
+                  <Text style={styles.skipText}>
+                    {isTV ? "Press any button to skip" : "Press anywhere to skip"}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+          </View>
+        </ModalPortalProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );
 }
 
 const styles = StyleSheet.create({
+  rootContainer: {
+    flex: 1,
+    backgroundColor: "#12131C",
+  },
   introContainer: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "#000",
+    backgroundColor: "#12131C",
     justifyContent: "center",
     alignItems: "center",
     zIndex: 9999,
@@ -169,15 +228,15 @@ const styles = StyleSheet.create({
     position: "absolute",
     bottom: 40,
     right: 40,
-    backgroundColor: "rgba(0, 0, 0, 0.6)",
+    backgroundColor: "rgba(18, 19, 28, 0.72)",
     paddingVertical: 10,
     paddingHorizontal: 20,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.2)",
+    borderColor: "rgba(255, 248, 240, 0.2)",
   },
   skipText: {
-    color: "#fff",
+    color: "#FFF8F0",
     fontSize: 14,
     fontWeight: "600",
   },
@@ -185,7 +244,13 @@ const styles = StyleSheet.create({
 
 function RootLayoutNav() {
   return (
-    <Stack>
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: "#12131C" },
+        headerTintColor: "#FFF8F0",
+        contentStyle: { backgroundColor: "#12131C" },
+      }}
+    >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="player" options={{ headerShown: false, presentation: "fullScreenModal" }} />
       <Stack.Screen name="settings/add-playlist" options={{ title: "Add Playlist" }} />

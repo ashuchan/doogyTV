@@ -155,5 +155,50 @@ describe("Store Tests", () => {
       expect(playlists[0].id).toBe("default-iptv-org");
       expect(playlists[0].url).toBe("https://iptv-org.github.io/iptv/index.m3u");
     });
+
+    it("should fetch and update a single playlist and skip local:// playlists", async () => {
+      const m3uParser = require("@/utils/m3u-parser");
+      const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockResolvedValue({
+        id: "p-remote",
+        name: "Remote Updated",
+        url: "https://example.com/list.m3u",
+        channels: [{ id: "ch-1", name: "Live 1", url: "https://example.com/1.m3u8", category: "News" }],
+        lastUpdated: Date.now(),
+      });
+
+      usePlaylistStore.setState({
+        playlists: [
+          { id: "p-remote", name: "Remote", url: "https://example.com/list.m3u", channels: [], lastUpdated: 0 },
+          { id: "p-local", name: "Local", url: "local://demo", channels: [], lastUpdated: 0 },
+        ],
+      });
+
+      await usePlaylistStore.getState().fetchPlaylists("p-remote");
+      expect(usePlaylistStore.getState().playlists[0].name).toBe("Remote Updated");
+
+      await usePlaylistStore.getState().fetchPlaylists("p-local");
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      await usePlaylistStore.getState().fetchPlaylists();
+      expect(spy).toHaveBeenCalledTimes(2);
+      spy.mockRestore();
+    });
+
+    it("should handle fetchPlaylists failure gracefully when refreshing all playlists", async () => {
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const m3uParser = require("@/utils/m3u-parser");
+      const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockRejectedValueOnce(new Error("boom"));
+
+      usePlaylistStore.setState({
+        playlists: [
+          { id: "p-fail", name: "Fail", url: "https://example.com/fail.m3u", channels: [], lastUpdated: 0 },
+        ],
+      });
+
+      await usePlaylistStore.getState().fetchPlaylists();
+      expect(usePlaylistStore.getState().playlists[0].name).toBe("Fail");
+      expect(usePlaylistStore.getState().loading).toBe(false);
+      spy.mockRestore();
+    });
   });
 });

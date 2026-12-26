@@ -1,70 +1,164 @@
-import React from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { StyleSheet, View, Text, ScrollView, Switch, Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore } from "@/store/playlist-store";
-import { 
-  Plus, 
-  Moon, 
-  Sun, 
-  Trash2, 
-  RefreshCw, 
-  Info, 
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import {
+  Plus,
+  Moon,
+  Sun,
+  Trash2,
+  RefreshCw,
+  Info,
   ChevronRight,
-  Clock
+  Clock,
 } from "lucide-react-native";
 import { Footer } from "@/components/Footer";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 
+interface SettingsRow {
+  actions: Array<{ id: string; onPress: () => void }>;
+}
+
 export default function SettingsScreen() {
   const router = useRouter();
-  const { theme, toggleTheme } = useTheme();
-  const { playlists, removePlaylist, fetchPlaylists, resetToDefaultPlaylist, loading } = usePlaylistStore();
+  const { theme, toggleTheme, colors } = useTheme();
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const removePlaylist = usePlaylistStore((s) => s.removePlaylist);
+  const fetchPlaylists = usePlaylistStore((s) => s.fetchPlaylists);
+  const resetToDefaultPlaylist = usePlaylistStore((s) => s.resetToDefaultPlaylist);
+  const loading = usePlaylistStore((s) => s.loading);
+  const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const isScreenFocused = useIsFocused();
+
   const isDarkMode = theme === "dark";
-  const isTV = isTVDevice();
+  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
+  const scrollViewRef = useRef<ScrollView>(null);
+  const [focusedRow, setFocusedRow] = useState(0);
+  const [focusedCol, setFocusedCol] = useState(0);
 
-  const { colors } = useTheme();
+  const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
 
-  const handleAddPlaylist = () => {
-    router.push("/settings/add-playlist");
+  const handleAddPlaylist = () => router.push("/settings/add-playlist");
+  const handleAbout = () => router.push("/settings/about");
+  const handleUpdateSettings = () => router.push("/settings/update-settings");
+
+  const navRows: SettingsRow[] = useMemo(() => {
+    const rows: SettingsRow[] = [
+      { actions: [{ id: "theme", onPress: toggleTheme }] },
+      { actions: [{ id: "add-playlist", onPress: handleAddPlaylist }] },
+    ];
+    if (safePlaylists.length === 0) {
+      rows.push({ actions: [{ id: "restore-demo", onPress: resetToDefaultPlaylist }] });
+    } else {
+      safePlaylists.forEach((p) => {
+        rows.push({
+          actions: [
+            { id: `refresh-${p.id}`, onPress: () => !loading && fetchPlaylists(p.id) },
+            { id: `delete-${p.id}`, onPress: () => removePlaylist(p.id) },
+          ],
+        });
+      });
+    }
+    rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
+    rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
+    return rows;
+  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists, removePlaylist]);
+
+  useEffect(() => {
+    if (focusedRow >= navRows.length) {
+      setFocusedRow(Math.max(0, navRows.length - 1));
+      setFocusedCol(0);
+    } else if (navRows[focusedRow] && focusedCol >= navRows[focusedRow].actions.length) {
+      setFocusedCol(Math.max(0, navRows[focusedRow].actions.length - 1));
+    }
+  }, [navRows, focusedRow, focusedCol]);
+
+  const isNavActive =
+    isTV && isScreenFocused && activeZone === "content" && focusScopeStackLength === 0;
+
+  const isFocusedId = (id: string) => {
+    if (!isNavActive) return false;
+    const action = navRows[focusedRow]?.actions[focusedCol];
+    return action?.id === id;
   };
 
-  const handleAbout = () => {
-    router.push("/settings/about");
-  };
+  useTVRemoteControl({
+    active: isNavActive,
+    onUp: () => {
+      if (focusedRow > 0) {
+        const nextRow = focusedRow - 1;
+        setFocusedRow(nextRow);
+        setFocusedCol(Math.min(focusedCol, navRows[nextRow].actions.length - 1));
+        scrollViewRef.current?.scrollTo({ y: Math.max(0, nextRow * 80 - 40), animated: true });
+      }
+    },
+    onDown: () => {
+      if (focusedRow < navRows.length - 1) {
+        const nextRow = focusedRow + 1;
+        setFocusedRow(nextRow);
+        setFocusedCol(Math.min(focusedCol, navRows[nextRow].actions.length - 1));
+        scrollViewRef.current?.scrollTo({ y: Math.max(0, nextRow * 80 - 40), animated: true });
+      }
+    },
+    onLeft: () => {
+      if (focusedCol > 0) {
+        setFocusedCol(focusedCol - 1);
+      } else {
+        setActiveZone("sidebar");
+        setSidebarIndex(4); // Settings tab index
+      }
+    },
+    onRight: () => {
+      const row = navRows[focusedRow];
+      if (row && focusedCol < row.actions.length - 1) {
+        setFocusedCol(focusedCol + 1);
+      }
+    },
+    onSelect: () => {
+      const action = navRows[focusedRow]?.actions[focusedCol];
+      action?.onPress();
+    },
+  });
 
-  const handleUpdateSettings = () => {
-    router.push("/settings/update-settings");
-  };
-
-  // Render buttons based on platform
   const renderAddButton = () => {
+    const inverted = colors.textInverted || "#12131C";
     if (isTV) {
       return (
         <TVFocusable
+          isSpatialFocused={isFocusedId("add-playlist")}
           style={[
-            styles.addButton, 
-            { 
+            styles.addButton,
+            {
               backgroundColor: colors.primary,
-              padding: getSpacing(12)
-            }
+              paddingHorizontal: getSpacing(14),
+              paddingVertical: getSpacing(8),
+            },
           ]}
+          focusedStyle={{ borderColor: colors.text }}
           onPress={handleAddPlaylist}
-          nextFocusUp={null} // First row, no up navigation
         >
-          <Plus size={20} color={colors.white} />
-          <Text style={[
-            styles.addButtonText, 
-            { 
-              color: colors.white,
-              fontSize: getFontSize(16),
-              marginLeft: getSpacing(8)
-            }
-          ]}>
+          <Plus size={18} color={inverted} />
+          <Text
+            style={[
+              styles.addButtonText,
+              {
+                color: inverted,
+                fontSize: getFontSize(14),
+                marginLeft: 6,
+              },
+            ]}
+          >
             Add
           </Text>
         </TVFocusable>
@@ -76,66 +170,77 @@ export default function SettingsScreen() {
         style={[styles.addButton, { backgroundColor: colors.primary }]}
         onPress={handleAddPlaylist}
       >
-        <Plus size={isLarge ? 20 : 16} color={colors.white} />
-        <Text style={[
-          styles.addButtonText, 
-          { 
-            color: colors.white,
-            fontSize: isLarge ? 16 : 14
-          }
-        ]}>
+        <Plus size={isLarge ? 20 : 16} color={inverted} />
+        <Text
+          style={[
+            styles.addButtonText,
+            {
+              color: inverted,
+              fontSize: isLarge ? 16 : 14,
+            },
+          ]}
+        >
           Add
         </Text>
       </Pressable>
     );
   };
 
-  const renderMenuButton = (icon: React.ReactNode, text: string, onPress: () => void, index: number) => {
+  const renderMenuButton = (
+    id: string,
+    icon: React.ReactNode,
+    text: string,
+    onPress: () => void
+  ) => {
     if (isTV) {
       return (
         <TVFocusable
+          isSpatialFocused={isFocusedId(id)}
           style={[
-            styles.menuButton, 
-            { 
+            styles.menuButton,
+            {
               backgroundColor: colors.card,
-              padding: getSpacing(20)
-            }
+              padding: getSpacing(14),
+            },
           ]}
           onPress={onPress}
-          nextFocusUp={index === 0 ? null : undefined}
         >
           <View style={styles.menuContent}>
             {icon}
-            <Text style={[
-              styles.settingText, 
-              { 
-                color: colors.text,
-                fontSize: getFontSize(18),
-                marginLeft: getSpacing(16)
-              }
-            ]}>
+            <Text
+              style={[
+                styles.settingText,
+                {
+                  color: colors.text,
+                  fontSize: getFontSize(16),
+                  marginLeft: 12,
+                },
+              ]}
+            >
               {text}
             </Text>
           </View>
-          <ChevronRight size={24} color={colors.textSecondary} />
+          <ChevronRight size={22} color={colors.textSecondary} />
         </TVFocusable>
       );
     }
 
     return (
-      <Pressable 
+      <Pressable
         style={[styles.menuButton, { backgroundColor: colors.card }]}
         onPress={onPress}
       >
         <View style={styles.menuContent}>
           {icon}
-          <Text style={[
-            styles.settingText, 
-            { 
-              color: colors.text,
-              fontSize: isLarge ? 18 : 16
-            }
-          ]}>
+          <Text
+            style={[
+              styles.settingText,
+              {
+                color: colors.text,
+                fontSize: isLarge ? 18 : 16,
+              },
+            ]}
+          >
             {text}
           </Text>
         </View>
@@ -147,72 +252,81 @@ export default function SettingsScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["bottom"]}>
       <ResponsiveLayout>
-        <ScrollView 
+        <ScrollView
+          ref={scrollViewRef}
           style={styles.scrollView}
-          contentContainerStyle={(isTV || isLarge) ? { padding: getSpacing(16) } : undefined}
+          contentContainerStyle={isTV || isLarge ? { padding: getSpacing(12) } : undefined}
         >
-          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(32) }]}>
-            <Text style={[
-              styles.sectionTitle, 
-              { 
-                color: colors.text,
-                fontSize: (isTV || isLarge) ? getFontSize(22) : 18,
-                marginBottom: (isTV || isLarge) ? getSpacing(16) : 12
-              }
-            ]}>
+          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(18) }]}>
+            <Text
+              style={[
+                styles.sectionTitle,
+                {
+                  color: colors.text,
+                  fontSize: isTV || isLarge ? getFontSize(20) : 18,
+                  marginBottom: isTV || isLarge ? 10 : 12,
+                },
+              ]}
+            >
               Appearance
             </Text>
-            
+
             {isTV ? (
               <TVFocusable
+                isSpatialFocused={isFocusedId("theme")}
                 style={[
-                  styles.settingItem, 
-                  { 
+                  styles.settingItem,
+                  {
                     backgroundColor: colors.card,
-                    padding: getSpacing(20)
-                  }
+                    padding: getSpacing(14),
+                  },
                 ]}
                 onPress={toggleTheme}
-                isDefault={true}
               >
                 <View style={styles.settingContent}>
                   {isDarkMode ? (
-                    <Moon size={24} color={colors.text} style={styles.settingIcon} />
+                    <Moon size={22} color={colors.text} style={styles.settingIcon} />
                   ) : (
-                    <Sun size={24} color={colors.text} style={styles.settingIcon} />
+                    <Sun size={22} color={colors.text} style={styles.settingIcon} />
                   )}
-                  <Text style={[
-                    styles.settingText, 
-                    { 
-                      color: colors.text,
-                      fontSize: getFontSize(18)
-                    }
-                  ]}>
+                  <Text
+                    style={[
+                      styles.settingText,
+                      {
+                        color: colors.text,
+                        fontSize: getFontSize(16),
+                      },
+                    ]}
+                  >
                     Dark Mode: {isDarkMode ? "On" : "Off"}
                   </Text>
                 </View>
               </TVFocusable>
             ) : (
-              <View style={[
-                styles.settingItem, 
-                { 
-                  backgroundColor: colors.card,
-                  padding: isLarge ? 20 : 16
-                }
-              ]}>
+              <View
+                style={[
+                  styles.settingItem,
+                  {
+                    backgroundColor: colors.card,
+                    padding: isLarge ? 20 : 16,
+                  },
+                ]}
+              >
                 <View style={styles.settingContent}>
                   {isDarkMode ? (
                     <Moon size={isLarge ? 24 : 20} color={colors.text} style={styles.settingIcon} />
                   ) : (
                     <Sun size={isLarge ? 24 : 20} color={colors.text} style={styles.settingIcon} />
                   )}
-                  <Text style={[
-                    styles.settingText, 
-                    { 
-                      color: colors.text,
-                      fontSize: isLarge ? 18 : 16
-                    }
-                  ]}>
+                  <Text
+                    style={[
+                      styles.settingText,
+                      {
+                        color: colors.text,
+                        fontSize: isLarge ? 18 : 16,
+                      },
+                    ]}
+                  >
                     Dark Mode
                   </Text>
                 </View>
@@ -226,43 +340,51 @@ export default function SettingsScreen() {
             )}
           </View>
 
-          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(32) }]}>
+          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(18) }]}>
             <View style={styles.sectionHeader}>
-              <Text style={[
-                styles.sectionTitle, 
-                { 
-                  color: colors.text,
-                  fontSize: (isTV || isLarge) ? getFontSize(22) : 18
-                }
-              ]}>
+              <Text
+                style={[
+                  styles.sectionTitle,
+                  {
+                    color: colors.text,
+                    fontSize: isTV || isLarge ? getFontSize(20) : 18,
+                  },
+                ]}
+              >
                 Playlists
               </Text>
               {renderAddButton()}
             </View>
 
-            {playlists.length === 0 ? (
-              <View style={[
-                styles.emptyPlaylists, 
-                { 
-                  backgroundColor: colors.card,
-                  padding: (isTV || isLarge) ? getSpacing(24) : 16,
-                  alignItems: "center",
-                }
-              ]}>
-                <Text style={[
-                  styles.emptyPlaylistsText, 
-                  { 
-                    color: colors.textSecondary,
-                    fontSize: (isTV || isLarge) ? getFontSize(18) : 14,
-                    textAlign: "center",
-                    marginBottom: 16,
-                  }
-                ]}>
+            {safePlaylists.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyPlaylists,
+                  {
+                    backgroundColor: colors.card,
+                    padding: isTV || isLarge ? getSpacing(18) : 16,
+                    alignItems: "center",
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.emptyPlaylistsText,
+                    {
+                      color: colors.textSecondary,
+                      fontSize: isTV || isLarge ? getFontSize(15) : 14,
+                      textAlign: "center",
+                      marginBottom: 14,
+                    },
+                  ]}
+                >
                   No playlists added yet. Add an M3U playlist or restore the default demo channels.
                 </Text>
                 {isTV ? (
                   <TVFocusable
-                    style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 20 }]}
+                    isSpatialFocused={isFocusedId("restore-demo")}
+                    style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 18, paddingVertical: 10 }]}
+                    focusedStyle={{ borderColor: colors.text }}
                     onPress={resetToDefaultPlaylist}
                   >
                     <RefreshCw size={16} color={colors.textInverted || "#12131C"} />
@@ -283,69 +405,77 @@ export default function SettingsScreen() {
                 )}
               </View>
             ) : (
-              playlists.map((playlist, index) => {
+              safePlaylists.map((playlist, index) => {
                 if (isTV) {
                   return (
-                    <View 
-                      key={playlist.id} 
+                    <View
+                      key={playlist.id}
                       style={[
-                        styles.playlistItem, 
-                        { 
+                        styles.playlistItem,
+                        {
                           backgroundColor: colors.card,
-                          padding: getSpacing(20),
-                          marginBottom: getSpacing(16)
-                        }
+                          padding: getSpacing(14),
+                          marginBottom: getSpacing(10),
+                        },
                       ]}
                     >
                       <View style={styles.playlistInfo}>
-                        <Text style={[
-                          styles.playlistName, 
-                          { 
-                            color: colors.text,
-                            fontSize: getFontSize(18)
-                          }
-                        ]}>
+                        <Text
+                          style={[
+                            styles.playlistName,
+                            {
+                              color: colors.text,
+                              fontSize: getFontSize(16),
+                            },
+                          ]}
+                        >
                           {playlist.name || "Unnamed Playlist"}
                         </Text>
-                        <Text style={[
-                          styles.playlistUrl, 
-                          { 
-                            color: colors.textSecondary,
-                            fontSize: getFontSize(16)
-                          }
-                        ]}>
+                        <Text
+                          style={[
+                            styles.playlistUrl,
+                            {
+                              color: colors.textSecondary,
+                              fontSize: getFontSize(13),
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
                           {playlist.url}
                         </Text>
-                        <Text style={[
-                          styles.playlistStats, 
-                          { 
-                            color: colors.textSecondary,
-                            fontSize: getFontSize(14)
-                          }
-                        ]}>
-                          {playlist.channels?.length || 0} channels • Last updated: {
-                            playlist.lastUpdated 
-                              ? new Date(playlist.lastUpdated).toLocaleString() 
-                              : "Never"
-                          }
+                        <Text
+                          style={[
+                            styles.playlistStats,
+                            {
+                              color: colors.textSecondary,
+                              fontSize: getFontSize(12),
+                            },
+                          ]}
+                        >
+                          {playlist.channels?.length || 0} channels • Last updated:{" "}
+                          {playlist.lastUpdated
+                            ? new Date(playlist.lastUpdated).toLocaleString()
+                            : "Never"}
                         </Text>
                       </View>
                       <View style={styles.playlistActions}>
-                        <TVFocusable 
-                          style={[styles.playlistAction, { padding: getSpacing(12) }]}
+                        <TVFocusable
+                          isSpatialFocused={isFocusedId(`refresh-${playlist.id}`)}
+                          style={[styles.playlistAction, { padding: 10 }]}
                           onPress={() => fetchPlaylists(playlist.id)}
                           disabled={loading}
                         >
-                          <RefreshCw 
-                            size={24} 
-                            color={loading ? colors.textSecondary : colors.primary} 
+                          <RefreshCw
+                            size={22}
+                            color={loading ? colors.textSecondary : colors.primary}
                           />
                         </TVFocusable>
-                        <TVFocusable 
-                          style={[styles.playlistAction, { padding: getSpacing(12) }]}
+                        <TVFocusable
+                          isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
+                          style={[styles.playlistAction, { padding: 10 }]}
                           onPress={() => removePlaylist(playlist.id)}
                         >
-                          <Trash2 size={24} color={colors.error} />
+                          <Trash2 size={22} color={colors.error} />
                         </TVFocusable>
                       </View>
                     </View>
@@ -353,62 +483,67 @@ export default function SettingsScreen() {
                 }
 
                 return (
-                  <View 
-                    key={playlist.id} 
+                  <View
+                    key={playlist.id}
                     style={[
-                      styles.playlistItem, 
-                      { 
+                      styles.playlistItem,
+                      {
                         backgroundColor: colors.card,
-                        padding: isLarge ? 20 : 16
+                        padding: isLarge ? 20 : 16,
                       },
-                      index === playlists.length - 1 && styles.lastItem
+                      index === safePlaylists.length - 1 && styles.lastItem,
                     ]}
                   >
                     <View style={styles.playlistInfo}>
-                      <Text style={[
-                        styles.playlistName, 
-                        { 
-                          color: colors.text,
-                          fontSize: isLarge ? 18 : 16
-                        }
-                      ]}>
+                      <Text
+                        style={[
+                          styles.playlistName,
+                          {
+                            color: colors.text,
+                            fontSize: isLarge ? 18 : 16,
+                          },
+                        ]}
+                      >
                         {playlist.name || "Unnamed Playlist"}
                       </Text>
-                      <Text style={[
-                        styles.playlistUrl, 
-                        { 
-                          color: colors.textSecondary,
-                          fontSize: isLarge ? 16 : 14
-                        }
-                      ]}>
+                      <Text
+                        style={[
+                          styles.playlistUrl,
+                          {
+                            color: colors.textSecondary,
+                            fontSize: isLarge ? 16 : 14,
+                          },
+                        ]}
+                      >
                         {playlist.url}
                       </Text>
-                      <Text style={[
-                        styles.playlistStats, 
-                        { 
-                          color: colors.textSecondary,
-                          fontSize: isLarge ? 14 : 12
-                        }
-                      ]}>
-                        {playlist.channels?.length || 0} channels • Last updated: {
-                          playlist.lastUpdated 
-                            ? new Date(playlist.lastUpdated).toLocaleString() 
-                            : "Never"
-                        }
+                      <Text
+                        style={[
+                          styles.playlistStats,
+                          {
+                            color: colors.textSecondary,
+                            fontSize: isLarge ? 14 : 12,
+                          },
+                        ]}
+                      >
+                        {playlist.channels?.length || 0} channels • Last updated:{" "}
+                        {playlist.lastUpdated
+                          ? new Date(playlist.lastUpdated).toLocaleString()
+                          : "Never"}
                       </Text>
                     </View>
                     <View style={styles.playlistActions}>
-                      <Pressable 
+                      <Pressable
                         style={styles.playlistAction}
                         onPress={() => fetchPlaylists(playlist.id)}
                         disabled={loading}
                       >
-                        <RefreshCw 
-                          size={isLarge ? 24 : 20} 
-                          color={loading ? colors.textSecondary : colors.primary} 
+                        <RefreshCw
+                          size={isLarge ? 24 : 20}
+                          color={loading ? colors.textSecondary : colors.primary}
                         />
                       </Pressable>
-                      <Pressable 
+                      <Pressable
                         style={styles.playlistAction}
                         onPress={() => removePlaylist(playlist.id)}
                       >
@@ -422,19 +557,19 @@ export default function SettingsScreen() {
           </View>
 
           {renderMenuButton(
-            <Clock size={(isTV || isLarge) ? 24 : 20} color={colors.text} style={styles.settingIcon} />,
+            "update-settings",
+            <Clock size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
             "Update Settings",
-            handleUpdateSettings,
-            0
+            handleUpdateSettings
           )}
 
           {renderMenuButton(
-            <Info size={(isTV || isLarge) ? 24 : 20} color={colors.text} style={styles.settingIcon} />,
+            "about",
+            <Info size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
             "About",
-            handleAbout,
-            1
+            handleAbout
           )}
-          
+
           <Footer />
         </ScrollView>
       </ResponsiveLayout>
@@ -462,7 +597,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 18,
     fontWeight: "bold",
-    marginBottom: 12,
+    marginBottom: 10,
   },
   settingItem: {
     flexDirection: "row",
@@ -470,7 +605,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 8,
+    borderRadius: 12,
   },
   settingContent: {
     flexDirection: "row",
@@ -487,16 +622,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 16,
+    borderRadius: 14,
   },
   addButtonText: {
     fontSize: 14,
-    fontWeight: "500",
+    fontWeight: "700",
     marginLeft: 4,
   },
   emptyPlaylists: {
     padding: 16,
-    borderRadius: 8,
+    borderRadius: 12,
     alignItems: "center",
   },
   emptyPlaylistsText: {
@@ -504,16 +639,19 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   playlistItem: {
-    borderRadius: 8,
+    borderRadius: 12,
     marginBottom: 12,
     padding: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   lastItem: {
     marginBottom: 0,
   },
   playlistInfo: {
     flex: 1,
-    marginBottom: 8,
+    marginRight: 12,
   },
   playlistName: {
     fontSize: 16,
@@ -529,22 +667,22 @@ const styles = StyleSheet.create({
   },
   playlistActions: {
     flexDirection: "row",
-    justifyContent: "flex-end",
-    marginTop: 8,
+    alignItems: "center",
+    gap: 6,
   },
   playlistAction: {
     padding: 8,
-    marginLeft: 8,
+    borderRadius: 10,
   },
   menuButton: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 16,
+    paddingVertical: 14,
     paddingHorizontal: 16,
     marginHorizontal: 16,
-    marginBottom: 12,
-    borderRadius: 8,
+    marginBottom: 10,
+    borderRadius: 12,
   },
   menuContent: {
     flexDirection: "row",

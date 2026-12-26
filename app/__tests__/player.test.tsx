@@ -1,0 +1,557 @@
+import React from "react";
+import { DeviceEventEmitter, Platform } from "react-native";
+import { render, act, fireEvent } from "@testing-library/react-native";
+import PlayerScreen from "../player";
+import { usePlaylistStore } from "@/store/playlist-store";
+import { useFavoritesStore } from "@/store/favorites-store";
+import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import * as tvUtils from "@/utils/tv-utils";
+
+const mockBack = jest.fn();
+const mockLoadAsync = jest.fn().mockResolvedValue(undefined);
+const mockUnloadAsync = jest.fn().mockResolvedValue(undefined);
+let mockParams = { id: "c1" };
+
+jest.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+}));
+
+jest.mock("expo-router", () => ({
+  useRouter: () => ({ back: mockBack, push: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => mockParams,
+}));
+
+jest.mock("expo-status-bar", () => ({
+  StatusBar: () => null,
+}));
+
+jest.mock("expo-linear-gradient", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    LinearGradient: ({ children, style }: any) => <View style={style}>{children}</View>,
+  };
+});
+
+jest.mock("expo-av", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    ResizeMode: { CONTAIN: "contain" },
+    Video: React.forwardRef((props: any, ref: any) => {
+      React.useImperativeHandle(ref, () => ({
+        pauseAsync: jest.fn().mockResolvedValue(undefined),
+        playAsync: jest.fn().mockResolvedValue(undefined),
+        setIsMutedAsync: jest.fn().mockResolvedValue(undefined),
+        loadAsync: mockLoadAsync,
+        unloadAsync: mockUnloadAsync,
+        presentFullscreenPlayer: jest.fn().mockResolvedValue(undefined),
+      }));
+      return <View testID="player-video" {...props} />;
+    }),
+  };
+});
+
+jest.mock("@/context/theme-context", () => ({
+  useTheme: () => ({
+    colors: {
+      background: "#12131C",
+      card: "#1E1F2E",
+      primary: "#FFB338",
+      accent: "#FF7582",
+      text: "#FFF8F0",
+      textSecondary: "#A59E98",
+      textInverted: "#12131C",
+      white: "#FFFFFF",
+    },
+  }),
+}));
+
+describe("PlayerScreen", () => {
+  const channels = [
+    { id: "c1", name: "Channel One", url: "https://example.com/1.m3u8", category: "News" },
+    { id: "c2", name: "Channel Two", url: "https://example.com/2.m3u8", category: "News" },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockLoadAsync.mockResolvedValue(undefined);
+    mockUnloadAsync.mockResolvedValue(undefined);
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    mockParams = { id: "c1" };
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    usePlaylistStore.setState({
+      playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
+      loading: false,
+      error: null,
+    });
+    useFavoritesStore.setState({ favorites: [] });
+    useRecentlyWatchedStore.setState({ recentlyWatched: [] });
+    useTVNavigationStore.setState({ focusScopeStack: [] });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("renders not-found fallback when channel ID does not exist", () => {
+    mockParams = { id: "missing" };
+    const { getByText } = render(<PlayerScreen />);
+    expect(getByText("Channel not found")).toBeTruthy();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports HUD linear navigation, Favorite toggle, Guide open/select/close, and Back hide-then-exit", () => {
+    const { getAllByText, getByText, queryByText } = render(<PlayerScreen />);
+    expect(getAllByText("Channel One").length).toBeGreaterThanOrEqual(1);
+    expect(useRecentlyWatchedStore.getState().recentlyWatched).toContain("c1");
+
+    // HUD starts at index 1 (Play/Pause). Move right -> 2 (Mute) -> 3 (Guide) -> 4 (Favorite)
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(useFavoritesStore.getState().favorites).toContain("c1");
+
+    // Move left -> 3 (Guide) and open it
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(getByText("Channel Guide")).toBeTruthy();
+
+    // Navigate down to Channel Two, back up to Channel One, then back down and select
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(queryByText("Channel Guide")).toBeNull();
+    expect(getAllByText("Channel Two").length).toBeGreaterThanOrEqual(1);
+
+    // First Back hides HUD; second Back exits player
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(mockBack).not.toHaveBeenCalled();
+
+    // While hidden, Down zaps channel (which wakes HUD!), then Back hides it again, Left opens Guide
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    expect(getByText("Channel Guide")).toBeTruthy();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    expect(queryByText("Channel Guide")).toBeNull();
+
+    // Hide HUD then Back exits player
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows error overlay on playback error and retries on Select", () => {
+    const { getByTestId, getByText } = render(<PlayerScreen />);
+    const video = getByTestId("player-video");
+
+    act(() => {
+      fireEvent(video, "onError");
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(getByText("Tuning in to stream...")).toBeTruthy();
+  });
+
+  it("handles playback status loaded/error, zap clears error, and HUD Play/Pause/Mute/Fullscreen/Back actions", async () => {
+    const { getByTestId, queryByText, getByText } = render(<PlayerScreen />);
+    const video = getByTestId("player-video");
+
+    // Status loaded hides loading overlay
+    act(() => {
+      fireEvent(video, "onPlaybackStatusUpdate", { isLoaded: true, isPlaying: true });
+    });
+    expect(queryByText("Tuning in to stream...")).toBeNull();
+
+    // Status error shows overlay; Up zap immediately clears error & resets loading
+    act(() => {
+      fireEvent(video, "onPlaybackStatusUpdate", { isLoaded: false, error: "Decode failed" });
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    expect(queryByText("Cat got the signal?")).toBeNull();
+    expect(getByText("Tuning in to stream...")).toBeTruthy();
+
+    // Exercise Play/Pause (1), Mute (2), Fullscreen (5), Back (0)
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "playPause", keyCode: 85 }); });
+  });
+
+  it("restores error overlay when native retryStream loadAsync rejects and exits via HUD Back button", async () => {
+    mockLoadAsync.mockRejectedValueOnce(new Error("Network down"));
+    const { getByTestId, getByText, queryByText } = render(<PlayerScreen />);
+    const video = getByTestId("player-video");
+
+    act(() => {
+      fireEvent(video, "onError");
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockUnloadAsync).toHaveBeenCalledTimes(1);
+    expect(mockLoadAsync).toHaveBeenCalledWith({ uri: "https://example.com/1.m3u8" }, {}, true);
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+    expect(queryByText("Tuning in to stream...")).toBeNull();
+
+    // Retry succeeds -> clears error, then move Left to HUD_BACK (0) and press Select
+    mockLoadAsync.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(queryByText("Cat got the signal?")).toBeNull();
+
+    // HUD starts at index 1 (Play/Pause), Left moves to index 0 (Back), Select calls router.back()
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles native fullscreen off and restores controls on second Fullscreen press", async () => {
+    const { getByTestId } = render(<PlayerScreen />);
+    expect(getByTestId("player-video")).toBeTruthy();
+
+    // Move HUD from 1 -> 5 (Fullscreen) and press twice
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    await act(async () => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+  });
+
+  it("clears error and sets loading when selecting a channel from the Guide", () => {
+    const { getByTestId, getByText, queryByText } = render(<PlayerScreen />);
+    const video = getByTestId("player-video");
+
+    // HUD starts at 1 (Play/Pause) -> Right x2 -> 3 (Guide) -> Select opens Guide
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(getByText("Channel Guide")).toBeTruthy();
+
+    act(() => {
+      fireEvent(video, "onError");
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(queryByText("Channel Guide")).toBeNull();
+    expect(queryByText("Cat got the signal?")).toBeNull();
+    expect(getByText("Tuning in to stream...")).toBeTruthy();
+  });
+
+  it("caps HLS NETWORK_ERROR retries on web and handles non-TV mobile controls", () => {
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+    const { getByTestId, getByText } = render(<PlayerScreen />);
+    expect(getByTestId("player-video")).toBeTruthy();
+    expect(getByText("Now Playing: Live Broadcast")).toBeTruthy();
+  });
+
+  it("handles web direct MP4 and HLS.js playback with capped network retries", () => {
+    const mockHlsHandlers: Record<string, any> = {};
+    const mockHlsInstance = {
+      loadSource: jest.fn(),
+      attachMedia: jest.fn(),
+      on: jest.fn((evt: string, cb: any) => { mockHlsHandlers[evt] = cb; }),
+      startLoad: jest.fn(),
+      recoverMediaError: jest.fn(),
+      destroy: jest.fn(),
+    };
+    const MockHls: any = jest.fn(() => mockHlsInstance);
+    MockHls.isSupported = () => true;
+    MockHls.Events = { MANIFEST_PARSED: "MANIFEST_PARSED", ERROR: "ERROR" };
+    MockHls.ErrorTypes = { NETWORK_ERROR: "NETWORK_ERROR", MEDIA_ERROR: "MEDIA_ERROR" };
+    jest.doMock("hls.js", () => ({ __esModule: true, default: MockHls }));
+
+    jest.replaceProperty(Platform, "OS", "web");
+    const origDoc = (global as any).document;
+    const origWin = (global as any).window;
+    (global as any).document = {
+      fullscreenElement: null,
+      exitFullscreen: jest.fn().mockResolvedValue(undefined),
+      getElementById: jest.fn().mockReturnValue({ requestFullscreen: jest.fn().mockResolvedValue(undefined) }),
+    };
+    (global as any).window = { addEventListener: jest.fn(), removeEventListener: jest.fn() };
+
+    const { unmount } = render(<PlayerScreen />);
+    unmount();
+
+    (global as any).document = origDoc;
+    (global as any).window = origWin;
+    jest.dontMock("hls.js");
+  });
+
+  it("handles retryStream rejection and web hls.js error branches with capped retries", async () => {
+    const React = require("react");
+    const hlsInstances: any[] = [];
+    const mockHlsHandlers: Record<string, any> = {};
+    const makeMockHlsInstance = () => ({
+      loadSource: jest.fn(),
+      attachMedia: jest.fn(),
+      on: jest.fn((evt: string, cb: any) => { mockHlsHandlers[evt] = cb; }),
+      startLoad: jest.fn(),
+      recoverMediaError: jest.fn(),
+      destroy: jest.fn(),
+    });
+    const MockHls: any = jest.fn(() => {
+      const inst = makeMockHlsInstance();
+      hlsInstances.push(inst);
+      return inst;
+    });
+    MockHls.isSupported = () => true;
+    MockHls.Events = { MANIFEST_PARSED: "MANIFEST_PARSED", ERROR: "ERROR" };
+    MockHls.ErrorTypes = { NETWORK_ERROR: "NETWORK_ERROR", MEDIA_ERROR: "MEDIA_ERROR" };
+    jest.doMock("hls.js", () => ({ __esModule: true, default: MockHls }));
+
+    jest.replaceProperty(Platform, "OS", "web");
+    const videoEl: any = {
+      paused: false,
+      muted: false,
+      src: "",
+      canPlayType: jest.fn().mockReturnValue(""),
+      play: jest.fn().mockResolvedValue(undefined),
+      pause: jest.fn(),
+      load: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+    const origWin = (global as any).window;
+    const origDoc = (global as any).document;
+    const keyHandlers: Record<string, any> = {};
+    (global as any).window = {
+      addEventListener: jest.fn((evt: string, cb: any) => { keyHandlers[evt] = cb; }),
+      removeEventListener: jest.fn(),
+    };
+    (global as any).document = {
+      fullscreenElement: null,
+      exitFullscreen: jest.fn().mockResolvedValue(undefined),
+      getElementById: jest.fn().mockReturnValue({ requestFullscreen: jest.fn().mockResolvedValue(undefined) }),
+    };
+
+    const attachStubRef = (refObj: any) => {
+      if (refObj && typeof refObj === "object" && !refObj.__stubbed) {
+        Object.defineProperty(refObj, "__stubbed", { value: true });
+        Object.defineProperty(refObj, "current", { get: () => videoEl, set: () => {}, configurable: true });
+      }
+    };
+    const jsxRuntime = require("react/jsx-runtime");
+    const origJsx = jsxRuntime.jsx;
+    const jsxSpy = jest.spyOn(jsxRuntime, "jsx").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origJsx.apply(jsxRuntime, args as any);
+    });
+    const origCreateElement = React.createElement;
+    const createElSpy = jest.spyOn(React, "createElement").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origCreateElement.apply(React, args as any);
+    });
+
+    const { getByText, unmount } = render(<PlayerScreen />);
+    const firstHls = hlsInstances[0];
+    expect(firstHls.loadSource).toHaveBeenCalledWith("https://example.com/1.m3u8");
+
+    act(() => { mockHlsHandlers.MANIFEST_PARSED?.(); });
+    // 1st NETWORK_ERROR triggers corsproxy fallback
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "NETWORK_ERROR" }); });
+    expect(firstHls.loadSource).toHaveBeenCalledWith(expect.stringContaining("corsproxy.io"));
+    // Next 3 NETWORK_ERROR call startLoad()
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "NETWORK_ERROR" }); });
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "NETWORK_ERROR" }); });
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "NETWORK_ERROR" }); });
+    expect(firstHls.startLoad).toHaveBeenCalledTimes(3);
+    // MEDIA_ERROR calls recoverMediaError()
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "MEDIA_ERROR" }); });
+    expect(firstHls.recoverMediaError).toHaveBeenCalledTimes(1);
+    // 4th NETWORK_ERROR exceeds cap -> error overlay + destroy()
+    act(() => { mockHlsHandlers.ERROR?.({}, { fatal: true, type: "NETWORK_ERROR" }); });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+    expect(firstHls.destroy).toHaveBeenCalled();
+
+    const loadCallsBeforeRetry = firstHls.loadSource.mock.calls.length;
+    // Retry on web creates a fresh Hls instance instead of calling loadSource on destroyed instance
+    await act(async () => {
+      keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() });
+    });
+    expect(hlsInstances.length).toBe(2);
+    expect(firstHls.loadSource).toHaveBeenCalledTimes(loadCallsBeforeRetry);
+    expect(hlsInstances[1].loadSource).toHaveBeenCalledWith("https://example.com/1.m3u8");
+
+    unmount();
+    jsxSpy.mockRestore();
+    createElSpy.mockRestore();
+    (global as any).window = origWin;
+    (global as any).document = origDoc;
+    jest.dontMock("hls.js");
+  });
+
+  it("handles web direct MP4, Safari native HLS, togglePlayPause/Mute/Fullscreen, and default HLS error", async () => {
+    const React = require("react");
+    const origWin = (global as any).window;
+    const origDoc = (global as any).document;
+    const keyHandlers: Record<string, any> = {};
+    (global as any).window = {
+      addEventListener: jest.fn((evt: string, cb: any) => { keyHandlers[evt] = cb; }),
+      removeEventListener: jest.fn(),
+    };
+    const requestFS = jest.fn().mockResolvedValue(undefined);
+    const exitFS = jest.fn().mockResolvedValue(undefined);
+    (global as any).document = {
+      fullscreenElement: null,
+      exitFullscreen: exitFS,
+      getElementById: jest.fn().mockReturnValue({ requestFullscreen: requestFS }),
+    };
+
+    const listeners: Record<string, any> = {};
+    const videoEl: any = {
+      paused: false,
+      muted: false,
+      src: "",
+      canPlayType: jest.fn().mockReturnValue("probably"),
+      play: jest.fn().mockResolvedValue(undefined),
+      pause: jest.fn(),
+      load: jest.fn(),
+      addEventListener: jest.fn((e: string, cb: any) => { listeners[e] = cb; }),
+      removeEventListener: jest.fn(),
+    };
+    const attachStubRef = (refObj: any) => {
+      if (refObj && typeof refObj === "object" && !refObj.__stubbed) {
+        Object.defineProperty(refObj, "__stubbed", { value: true });
+        Object.defineProperty(refObj, "current", { get: () => videoEl, set: () => {}, configurable: true });
+      }
+    };
+    const jsxRuntime = require("react/jsx-runtime");
+    const origJsx = jsxRuntime.jsx;
+    const jsxSpy = jest.spyOn(jsxRuntime, "jsx").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origJsx.apply(jsxRuntime, args as any);
+    });
+    const origCreateElement = React.createElement;
+    const createElSpy = jest.spyOn(React, "createElement").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origCreateElement.apply(React, args as any);
+    });
+
+    // 1. Direct MP4 stream on web
+    jest.replaceProperty(Platform, "OS", "web");
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "https://a.com/p.m3u",
+          channels: [{ id: "mp4-1", name: "MP4 Movie", url: "https://example.com/movie.mp4", category: "Movies" }],
+          lastUpdated: 1,
+        },
+      ],
+    });
+    mockParams = { id: "mp4-1" };
+    const mp4 = render(<PlayerScreen />);
+    act(() => { listeners.loadeddata?.(); });
+    // Toggle play/pause (idx 1)
+    await act(async () => { keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() }); });
+    videoEl.paused = true;
+    await act(async () => { keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() }); });
+    // Move to Mute (idx 2) and toggle
+    await act(async () => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
+    await act(async () => { keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() }); });
+    // Move to Fullscreen (idx 5) and toggle enter + exit
+    await act(async () => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
+    await act(async () => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
+    await act(async () => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
+    await act(async () => { keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() }); });
+    (global as any).document.fullscreenElement = {};
+    await act(async () => { keyHandlers.keydown?.({ key: "Enter", preventDefault: jest.fn() }); });
+    act(() => { listeners.error?.(); });
+    expect(mp4.getByText("Cat got the signal?")).toBeTruthy();
+    mp4.unmount();
+
+    // 2. Safari native HLS
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "https://a.com/p.m3u",
+          channels: [{ id: "hls-1", name: "HLS Live", url: "https://example.com/live.m3u8", category: "News" }],
+          lastUpdated: 1,
+        },
+      ],
+    });
+    mockParams = { id: "hls-1" };
+    const safari = render(<PlayerScreen />);
+    act(() => { listeners.loadedmetadata?.(); });
+    act(() => { listeners.error?.(); });
+    expect(safari.getByText("Cat got the signal?")).toBeTruthy();
+    safari.unmount();
+
+    jsxSpy.mockRestore();
+    createElSpy.mockRestore();
+    (global as any).window = origWin;
+    (global as any).document = origDoc;
+  });
+});

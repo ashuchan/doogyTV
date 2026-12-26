@@ -1,315 +1,278 @@
-import React from "react";
+import React, { useRef, useState } from "react";
 import { StyleSheet, View, Text, ScrollView, Linking, Pressable } from "react-native";
+import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
+import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Image } from "expo-image";
 import Constants from "expo-constants";
 import { Github, Globe } from "lucide-react-native";
 import { Footer } from "@/components/Footer";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getSpacing } from "@/utils/tv-utils";
+import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 
 export default function AboutScreen() {
+  const router = useRouter();
   const { colors } = useTheme();
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const isScreenFocused = useIsFocused();
   const appVersion = Constants.expoConfig?.version || "1.0.0";
-  const isTV = isTVDevice();
+  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
+  const inverted = colors.textInverted || "#12131C";
+
+  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollYRef = useRef(0);
+  const [linkFocusIdx, setLinkFocusIdx] = useState(0); // 0=GitHub, 1=Website
 
   const handleOpenLink = (url: string) => {
     Linking.openURL(url);
   };
 
+  useTVRemoteControl({
+    active: isTV && isScreenFocused && focusScopeStackLength === 0,
+    onLeft: () => setLinkFocusIdx(0),
+    onRight: () => setLinkFocusIdx(1),
+    onUp: () => {
+      scrollYRef.current = Math.max(0, scrollYRef.current - 160);
+      scrollViewRef.current?.scrollTo({ y: scrollYRef.current, animated: true });
+    },
+    onDown: () => {
+      scrollYRef.current += 160;
+      scrollViewRef.current?.scrollTo({ y: scrollYRef.current, animated: true });
+    },
+    onSelect: () => {
+      handleOpenLink(
+        linkFocusIdx === 0 ? "https://github.com/JehadurRE" : "https://www.jehadurre.me"
+      );
+    },
+    onBack: () => router.back(),
+  });
+
+  const renderLinkButton = (idx: number, label: string, url: string, Icon: any) => {
+    if (isTV) {
+      return (
+        <TVFocusable
+          isSpatialFocused={linkFocusIdx === idx}
+          style={[
+            styles.linkButton,
+            {
+              backgroundColor: colors.primary,
+              paddingVertical: 10,
+              paddingHorizontal: 16,
+            },
+          ]}
+          focusedStyle={{ borderColor: colors.text }}
+          onPress={() => handleOpenLink(url)}
+        >
+          <Icon size={18} color={inverted} style={styles.linkIcon} />
+          <Text style={[styles.linkText, { color: inverted, fontSize: 15 }]}>
+            {label}
+          </Text>
+        </TVFocusable>
+      );
+    }
+
+    return (
+      <Pressable
+        style={[
+          styles.linkButton,
+          {
+            backgroundColor: colors.primary,
+            paddingVertical: isLarge ? 10 : 6,
+            paddingHorizontal: isLarge ? 16 : 12,
+          },
+        ]}
+        onPress={() => handleOpenLink(url)}
+      >
+        <Icon size={isLarge ? 20 : 16} color={inverted} style={styles.linkIcon} />
+        <Text style={[styles.linkText, { color: inverted, fontSize: isLarge ? 16 : 12 }]}>
+          {label}
+        </Text>
+      </Pressable>
+    );
+  };
+
   return (
-    <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
-      <ResponsiveLayout>
-        <View style={[
-          styles.header,
-          (isTV || isLarge) && { paddingVertical: getSpacing(32) }
-        ]}>
+    <ScrollView
+      ref={scrollViewRef}
+      onScroll={(e) => {
+        scrollYRef.current = e.nativeEvent.contentOffset.y;
+      }}
+      scrollEventThrottle={32}
+      style={[styles.container, { backgroundColor: colors.background }]}
+    >
+      <ResponsiveLayout includeSidebarOffset={false}>
+        <View style={[styles.header, (isTV || isLarge) && { paddingVertical: getSpacing(24) }]}>
           <Image
-            source={require('@/assets/images/icon.png')}
+            source={require("@/assets/images/icon.png")}
             style={[
               styles.logo,
-              (isTV || isLarge) && { width: 120, height: 120, borderRadius: 30 }
+              (isTV || isLarge) && { width: 104, height: 104, borderRadius: 26 },
             ]}
           />
-          <Text style={[
-            styles.appName, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? 32 : 24
-            }
-          ]}>
+          <Text style={[styles.appName, { color: colors.text, fontSize: isTV || isLarge ? 30 : 24 }]}>
             doggyTV
           </Text>
-          <Text style={[
-            styles.version, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? 18 : 14
-            }
-          ]}>
+          <Text
+            style={[styles.version, { color: colors.textSecondary, fontSize: isTV || isLarge ? 16 : 14 }]}
+          >
             Version {appVersion}
           </Text>
         </View>
 
-        <View style={[
-          styles.developerCard, 
-          { 
-            backgroundColor: colors.card,
-            padding: (isTV || isLarge) ? getSpacing(24) : 16
-          }
-        ]}>
+        <View
+          style={[
+            styles.developerCard,
+            {
+              backgroundColor: colors.card,
+              padding: isTV || isLarge ? getSpacing(20) : 16,
+            },
+          ]}
+        >
           <Image
             source={{ uri: "https://avatars.githubusercontent.com/u/88510650?v=4" }}
             style={[
               styles.developerImage,
-              (isTV || isLarge) && { width: 100, height: 100, borderRadius: 50 }
+              (isTV || isLarge) && { width: 92, height: 92, borderRadius: 46 },
             ]}
           />
-          
+
           <View style={styles.developerInfo}>
-            <Text style={[
-              styles.developerName, 
-              { 
-                color: colors.text,
-                fontSize: (isTV || isLarge) ? 24 : 18
-              }
-            ]}>
+            <Text
+              style={[
+                styles.developerName,
+                { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
+              ]}
+            >
               JehadurRE
             </Text>
-            
-            <Text style={[
-              styles.developerCompany, 
-              { 
-                color: colors.textSecondary,
-                fontSize: (isTV || isLarge) ? 18 : 14
-              }
-            ]}>
+            <Text
+              style={[
+                styles.developerCompany,
+                { color: colors.textSecondary, fontSize: isTV || isLarge ? 16 : 14 },
+              ]}
+            >
               CyArm
             </Text>
-            
             <View style={styles.flagContainer}>
-              <Text style={[
-                styles.flag,
-                (isTV || isLarge) && { fontSize: 28 }
-              ]}>
-                🇧🇩
-              </Text>
-              <Text style={[
-                styles.flag,
-                (isTV || isLarge) && { fontSize: 28 }
-              ]}>
-                🇵🇸
-              </Text>
+              <Text style={[styles.flag, (isTV || isLarge) && { fontSize: 24 }]}>🇧🇩</Text>
+              <Text style={[styles.flag, (isTV || isLarge) && { fontSize: 24 }]}>🇵🇸</Text>
             </View>
-            
             <View style={styles.developerLinks}>
-              <Pressable 
-                style={[
-                  styles.linkButton, 
-                  { 
-                    backgroundColor: colors.primary,
-                    paddingVertical: (isTV || isLarge) ? 10 : 6,
-                    paddingHorizontal: (isTV || isLarge) ? 16 : 12
-                  }
-                ]}
-                onPress={() => handleOpenLink("https://github.com/JehadurRE")}
-              >
-                <Github size={(isTV || isLarge) ? 20 : 16} color={colors.white} style={styles.linkIcon} />
-                <Text style={[
-                  styles.linkText, 
-                  { 
-                    color: colors.white,
-                    fontSize: (isTV || isLarge) ? 16 : 12
-                  }
-                ]}>
-                  GitHub
-                </Text>
-              </Pressable>
-              
-              <Pressable 
-                style={[
-                  styles.linkButton, 
-                  { 
-                    backgroundColor: colors.primary,
-                    paddingVertical: (isTV || isLarge) ? 10 : 6,
-                    paddingHorizontal: (isTV || isLarge) ? 16 : 12
-                  }
-                ]}
-                onPress={() => handleOpenLink("https://www.jehadurre.me")}
-              >
-                <Globe size={(isTV || isLarge) ? 20 : 16} color={colors.white} style={styles.linkIcon} />
-                <Text style={[
-                  styles.linkText, 
-                  { 
-                    color: colors.white,
-                    fontSize: (isTV || isLarge) ? 16 : 12
-                  }
-                ]}>
-                  Website
-                </Text>
-              </Pressable>
+              {renderLinkButton(0, "GitHub", "https://github.com/JehadurRE", Github)}
+              {renderLinkButton(1, "Website", "https://www.jehadurre.me", Globe)}
             </View>
           </View>
         </View>
 
-        <View style={[
-          styles.section,
-          (isTV || isLarge) && { padding: getSpacing(24) }
-        ]}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? 24 : 18
-            }
-          ]}>
+        <View style={[styles.section, (isTV || isLarge) && { padding: getSpacing(20) }]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
+            ]}
+          >
             About
           </Text>
-          <Text style={[
-            styles.sectionText, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? 18 : 14,
-              lineHeight: (isTV || isLarge) ? 28 : 22
-            }
-          ]}>
-            doggyTV is a modern, user-friendly application for watching IPTV channels on your device. 
+          <Text
+            style={[
+              styles.sectionText,
+              {
+                color: colors.textSecondary,
+                fontSize: isTV || isLarge ? 16 : 14,
+                lineHeight: isTV || isLarge ? 24 : 22,
+              },
+            ]}
+          >
+            doggyTV is a modern, user-friendly application for watching IPTV channels on your device.
             It supports standard M3U playlists and provides a seamless viewing experience.
           </Text>
         </View>
 
-        <View style={[
-          styles.section,
-          (isTV || isLarge) && { padding: getSpacing(24) }
-        ]}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? 24 : 18
-            }
-          ]}>
+        <View style={[styles.section, (isTV || isLarge) && { padding: getSpacing(20) }]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
+            ]}
+          >
             Features
           </Text>
           <View style={styles.featureList}>
-            <View style={styles.featureItem}>
-              <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
-              <Text style={[
-                styles.featureText, 
-                { 
-                  color: colors.textSecondary,
-                  fontSize: (isTV || isLarge) ? 18 : 14,
-                  lineHeight: (isTV || isLarge) ? 28 : 20
-                }
-              ]}>
-                Support for M3U and M3U8 playlists
-              </Text>
-            </View>
-            <View style={styles.featureItem}>
-              <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
-              <Text style={[
-                styles.featureText, 
-                { 
-                  color: colors.textSecondary,
-                  fontSize: (isTV || isLarge) ? 18 : 14,
-                  lineHeight: (isTV || isLarge) ? 28 : 20
-                }
-              ]}>
-                Categorized channel browsing
-              </Text>
-            </View>
-            <View style={styles.featureItem}>
-              <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
-              <Text style={[
-                styles.featureText, 
-                { 
-                  color: colors.textSecondary,
-                  fontSize: (isTV || isLarge) ? 18 : 14,
-                  lineHeight: (isTV || isLarge) ? 28 : 20
-                }
-              ]}>
-                Favorites and recently watched
-              </Text>
-            </View>
-            <View style={styles.featureItem}>
-              <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
-              <Text style={[
-                styles.featureText, 
-                { 
-                  color: colors.textSecondary,
-                  fontSize: (isTV || isLarge) ? 18 : 14,
-                  lineHeight: (isTV || isLarge) ? 28 : 20
-                }
-              ]}>
-                Dark mode support
-              </Text>
-            </View>
-            <View style={styles.featureItem}>
-              <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
-              <Text style={[
-                styles.featureText, 
-                { 
-                  color: colors.textSecondary,
-                  fontSize: (isTV || isLarge) ? 18 : 14,
-                  lineHeight: (isTV || isLarge) ? 28 : 20
-                }
-              ]}>
-                Automatic playlist updates
-              </Text>
-            </View>
+            {[
+              "Support for M3U and M3U8 playlists",
+              "Categorized channel browsing",
+              "Favorites and recently watched",
+              "Dark mode support",
+              "Automatic playlist updates",
+            ].map((feature) => (
+              <View key={feature} style={styles.featureItem}>
+                <View style={[styles.featureDot, { backgroundColor: colors.primary }]} />
+                <Text
+                  style={[
+                    styles.featureText,
+                    {
+                      color: colors.textSecondary,
+                      fontSize: isTV || isLarge ? 16 : 14,
+                      lineHeight: isTV || isLarge ? 24 : 20,
+                    },
+                  ]}
+                >
+                  {feature}
+                </Text>
+              </View>
+            ))}
           </View>
         </View>
 
-        <View style={[
-          styles.section,
-          (isTV || isLarge) && { padding: getSpacing(24) }
-        ]}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? 24 : 18
-            }
-          ]}>
+        <View style={[styles.section, (isTV || isLarge) && { padding: getSpacing(20) }]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
+            ]}
+          >
             Disclaimer
           </Text>
-          <Text style={[
-            styles.sectionText, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? 18 : 14,
-              lineHeight: (isTV || isLarge) ? 28 : 22
-            }
-          ]}>
-            This app does not provide any IPTV content. It is a player for M3U playlists that you provide. 
+          <Text
+            style={[
+              styles.sectionText,
+              {
+                color: colors.textSecondary,
+                fontSize: isTV || isLarge ? 16 : 14,
+                lineHeight: isTV || isLarge ? 24 : 22,
+              },
+            ]}
+          >
+            This app does not provide any IPTV content. It is a player for M3U playlists that you provide.
             The developers are not responsible for the content accessed through this application.
             Please ensure you have the right to access any content you stream.
           </Text>
         </View>
 
-        <View style={[
-          styles.section,
-          (isTV || isLarge) && { padding: getSpacing(24) }
-        ]}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? 24 : 18
-            }
-          ]}>
+        <View style={[styles.section, (isTV || isLarge) && { padding: getSpacing(20) }]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
+            ]}
+          >
             Privacy
           </Text>
-          <Text style={[
-            styles.sectionText, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? 18 : 14,
-              lineHeight: (isTV || isLarge) ? 28 : 22
-            }
-          ]}>
-            doggyTV respects your privacy. We do not collect or store any personal data. 
+          <Text
+            style={[
+              styles.sectionText,
+              {
+                color: colors.textSecondary,
+                fontSize: isTV || isLarge ? 16 : 14,
+                lineHeight: isTV || isLarge ? 24 : 22,
+              },
+            ]}
+          >
+            doggyTV respects your privacy. We do not collect or store any personal data.
             All your playlists and preferences are stored locally on your device.
           </Text>
         </View>
@@ -344,7 +307,7 @@ const styles = StyleSheet.create({
   },
   developerCard: {
     margin: 16,
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 16,
     flexDirection: "row",
     alignItems: "center",
@@ -377,21 +340,21 @@ const styles = StyleSheet.create({
   },
   developerLinks: {
     flexDirection: "row",
+    gap: 10,
   },
   linkButton: {
     flexDirection: "row",
     alignItems: "center",
     paddingVertical: 6,
     paddingHorizontal: 12,
-    borderRadius: 16,
-    marginRight: 8,
+    borderRadius: 12,
   },
   linkIcon: {
-    marginRight: 4,
+    marginRight: 6,
   },
   linkText: {
     fontSize: 12,
-    fontWeight: "500",
+    fontWeight: "700",
   },
   section: {
     padding: 16,

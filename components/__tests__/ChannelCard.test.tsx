@@ -83,4 +83,41 @@ describe("ChannelCard component", () => {
 
     expect(getByText("CNN International")).toBeTruthy();
   });
+
+  it("should render placeholder logo when logo is missing and invoke onOptionsPress", () => {
+    (isTVDevice as jest.Mock).mockReturnValue(false);
+    const onOptionsPress = jest.fn();
+    const onPress = jest.fn();
+    const noLogo = { ...mockChannel, logo: undefined };
+
+    const { getByText } = render(
+      <ChannelCard channel={noLogo} onPress={onPress} onOptionsPress={onOptionsPress} />
+    );
+
+    expect(getByText("CNN")).toBeTruthy();
+    fireEvent.press(getByText("CNN"));
+    expect(onPress).toHaveBeenCalledWith("channel-1");
+
+    // TV placeholder logo branch
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+    const tv = render(<ChannelCard channel={noLogo} onPress={onPress} onOptionsPress={onOptionsPress} />);
+    expect(tv.getByText("CNN")).toBeTruthy();
+  });
+
+  it("should update lastFocusedCardKey on TV focus and show group badge", () => {
+    const { fireEvent: fe } = require("@testing-library/react-native");
+    const { useCustomGroupStore } = require("@/store/custom-group-store");
+    const { useTVNavigationStore } = require("@/store/tv-navigation-store");
+    const g = useCustomGroupStore.getState().createGroup("NewsGroup");
+    useCustomGroupStore.getState().addChannelToGroup(g.id, "channel-1");
+
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+    const { getByText, UNSAFE_getByType } = render(
+      <ChannelCard channel={mockChannel} onPress={jest.fn()} />
+    );
+    const { Pressable } = require("react-native");
+    expect(getByText("1")).toBeTruthy();
+    fe(UNSAFE_getByType(Pressable), "onFocus");
+    expect(useTVNavigationStore.getState().lastFocusedCardKey).toBe("channel-1");
+  });
 });

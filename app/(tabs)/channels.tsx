@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { StyleSheet, View, Text, FlatList, Pressable, ActivityIndicator, Dimensions, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -7,56 +7,126 @@ import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore } from "@/store/playlist-store";
 import { Channel } from "@/types/channel";
 import { TVFocusable } from "@/components/TVFocusable";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing, isGoogleTV } from "@/utils/tv-utils";
+import { isTVDevice, isLargeScreen, isGoogleTV } from "@/utils/tv-utils";
 import { Image } from "expo-image";
-import { Play, Tv2 } from "lucide-react-native";
+import { Play, Tv2, MoreVertical } from "lucide-react-native";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { useIsFocused } from "@react-navigation/native";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useCustomGroupStore } from "@/store/custom-group-store";
+import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
+import { AddToGroupModal } from "@/components/AddToGroupModal";
+
+const CATEGORY_ITEM_HEIGHT = 48;
+const CHANNEL_ITEM_HEIGHT = 64;
 
 export default function ChannelsScreen() {
   const router = useRouter();
   const { colors } = useTheme();
-  const { playlists, loading } = usePlaylistStore();
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const loading = usePlaylistStore((s) => s.loading);
+  const groups = useCustomGroupStore((s) => s.groups);
+  const selectedGroupId = useCustomGroupStore((s) => s.selectedGroupId);
+  const setSelectedGroupId = useCustomGroupStore((s) => s.setSelectedGroupId);
+  const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const isScreenFocused = useIsFocused();
-  
+
+  // Modals
+  const [selectedMenuChannel, setSelectedMenuChannel] = useState<Channel | null>(null);
+  const [menuModalVisible, setMenuModalVisible] = useState(false);
+  const [selectedGroupChannel, setSelectedGroupChannel] = useState<Channel | null>(null);
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
+  const isAnyModalOpen = menuModalVisible || groupModalVisible;
+
   // Tivimate focused channel for preview
   const [focusedChannel, setFocusedChannel] = useState<Channel | null>(null);
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
-  const debounceTimer = useRef<NodeJS.Timeout | null>(null);
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCategoryPreviewRef = useRef(false);
   const previewVideoRef = useRef<Video>(null);
 
   const isTV = isTVDevice() || isGoogleTV() || isLargeScreen();
-  const isLandscape = dimensions.width > dimensions.height;
   const isTivimateLayout = isTV;
 
-  const firstCategoryRef = useRef<any>(null);
+  const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
+  const allChannels = useMemo(
+    () =>
+      safePlaylists.flatMap((playlist) =>
+        Array.isArray(playlist?.channels) ? playlist.channels : []
+      ),
+    [safePlaylists]
+  );
 
-  const safePlaylists = Array.isArray(playlists) ? playlists : [];
-  const allChannels = safePlaylists.flatMap(playlist => (Array.isArray(playlist?.channels) ? playlist.channels : []));
-  const categories = [...new Set(allChannels.map(channel => channel?.category).filter(Boolean))].sort();
-  
-  const filteredChannels = selectedCategory
-    ? allChannels.filter(channel => channel?.category === selectedCategory)
-    : allChannels;
+  const categories = useMemo(
+    () => Array.from(new Set(allChannels.map((channel) => channel?.category).filter(Boolean))).sort(),
+    [allChannels]
+  );
 
-  // Request focus on the first category when the screen gains focus on TV
-  useEffect(() => {
-    if (isScreenFocused && isTV) {
-      const timer = setTimeout(() => {
-        if (firstCategoryRef.current) {
-          console.log("[DOGGYTV] Requesting focus on first category...");
-          if (firstCategoryRef.current.requestTVFocus) {
-            firstCategoryRef.current.requestTVFocus();
-          } else if (firstCategoryRef.current.focus) {
-            firstCategoryRef.current.focus();
-          }
-        }
-      }, 300);
-      return () => clearTimeout(timer);
+  const activeCustomGroup = selectedGroupId
+    ? groups.find((g) => g.id === selectedGroupId)
+    : null;
+
+  const filteredChannels = useMemo(() => {
+    if (activeCustomGroup) {
+      return allChannels.filter((channel) => activeCustomGroup.channelIds.includes(channel.id));
     }
-  }, [isScreenFocused, isTV, loading, categories.length]);
+    if (selectedCategory) {
+      return allChannels.filter((channel) => channel?.category === selectedCategory);
+    }
+    return allChannels;
+  }, [allChannels, activeCustomGroup, selectedCategory]);
+
+  interface FilterItem {
+    id: string | null;
+    type: "all" | "group" | "category";
+    label: string;
+    icon?: string;
+    count?: number;
+  }
+
+  const allCategoriesList: FilterItem[] = useMemo(
+    () => [
+      { id: null, type: "all", label: "All Channels" },
+      ...groups.map((g) => ({
+        id: g.id,
+        type: "group" as const,
+        label: `${g.icon || "📁"} ${g.name} (${g.channelIds.length})`,
+        count: g.channelIds.length,
+      })),
+      ...categories.map((c) => ({
+        id: c,
+        type: "category" as const,
+        label: c,
+      })),
+    ],
+    [groups, categories]
+  );
+
+  const [activeColumn, setActiveColumn] = useState<number>(0); // 0 = categories, 1 = channels
+  const [focusedCategoryIdx, setFocusedCategoryIdx] = useState<number>(0);
+  const [focusedChannelIdx, setFocusedChannelIdx] = useState<number>(0);
+
+  const categoriesFlatListRef = useRef<FlatList<FilterItem>>(null);
+  const channelsFlatListRef = useRef<FlatList<Channel>>(null);
+
+  // Sync focusedCategoryIdx when navigating in from Home's Custom Groups carousel
+  useEffect(() => {
+    if (selectedGroupId) {
+      const idx = allCategoriesList.findIndex(
+        (item) => item.type === "group" && item.id === selectedGroupId
+      );
+      if (idx >= 0) {
+        setSelectedCategory(null);
+        setFocusedCategoryIdx(idx);
+        setFocusedChannelIdx(0);
+      }
+    }
+  }, [selectedGroupId, allCategoriesList]);
 
   // Listen for dimension changes
   useEffect(() => {
@@ -66,78 +136,151 @@ export default function ChannelsScreen() {
     return () => subscription.remove();
   }, []);
 
-  // Initialize selectedCategory and default focusedChannel
+  // Keep focusedChannel valid when filteredChannels changes, without bypassing
+  // a pending debounced Column 0 category switch.
   useEffect(() => {
-    if (categories.length > 0 && !selectedCategory) {
-      setSelectedCategory(categories[0]);
-    }
-  }, [categories, selectedCategory]);
-
-  useEffect(() => {
-    if (filteredChannels.length > 0 && !focusedChannel) {
+    if (filteredChannels.length === 0) {
+      if (debounceTimer.current) {
+        clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
+      pendingCategoryPreviewRef.current = false;
+      setFocusedChannel(null);
+      setFocusedChannelIdx(0);
+    } else if (
+      !pendingCategoryPreviewRef.current &&
+      (!focusedChannel || !filteredChannels.some((c) => c.id === focusedChannel.id))
+    ) {
       setFocusedChannel(filteredChannels[0]);
+      setFocusedChannelIdx(0);
     }
   }, [filteredChannels, focusedChannel]);
+
+  // Clean up debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (debounceTimer.current) {
+        clearTimeout(debounceTimer.current);
+      }
+    };
+  }, []);
 
   const handleChannelPress = (channelId: string) => {
     router.push(`/player?id=${channelId}`);
   };
 
-  const handleChannelFocus = (channel: Channel) => {
+  const debouncedSetFocusedChannel = (channel: Channel | null) => {
     if (debounceTimer.current) {
       clearTimeout(debounceTimer.current);
     }
-    // Debounce preview playing to avoid streaming every channel when scrolling fast (1 second)
+    if (!channel) {
+      pendingCategoryPreviewRef.current = false;
+      setFocusedChannel(null);
+      return;
+    }
     debounceTimer.current = setTimeout(() => {
+      pendingCategoryPreviewRef.current = false;
       setFocusedChannel(channel);
-    }, 1000);
+    }, 600);
   };
 
-  const [activeColumn, setActiveColumn] = useState<number>(0); // 0 = categories, 1 = channels
-  const [focusedCategoryIdx, setFocusedCategoryIdx] = useState<number>(0);
-  const [focusedChannelIdx, setFocusedChannelIdx] = useState<number>(0);
-
-  const categoriesFlatListRef = useRef<FlatList<any>>(null);
-  const channelsFlatListRef = useRef<FlatList<any>>(null);
-
-  const { activeZone, setActiveZone, setSidebarIndex } = useTVNavigationStore();
-
-  const allCategoriesList = [null, ...categories];
+  const handleChannelFocus = (channel: Channel) => {
+    debouncedSetFocusedChannel(channel);
+  };
 
   // Auto-scroll channels list when focusedChannelIdx changes
   useEffect(() => {
-    if (isTivimateLayout && activeZone === "content" && activeColumn === 1 && channelsFlatListRef.current) {
+    if (
+      isTivimateLayout &&
+      activeZone === "content" &&
+      activeColumn === 1 &&
+      channelsFlatListRef.current &&
+      filteredChannels.length > 0
+    ) {
+      const idx = Math.min(focusedChannelIdx, filteredChannels.length - 1);
       try {
         channelsFlatListRef.current.scrollToIndex({
-          index: focusedChannelIdx,
+          index: idx,
           animated: true,
           viewPosition: 0.5,
         });
-      } catch (e) {
-        // Fallback
+      } catch {
+        channelsFlatListRef.current.scrollToOffset({
+          offset: Math.max(0, idx * CHANNEL_ITEM_HEIGHT - 80),
+          animated: true,
+        });
       }
     }
-  }, [focusedChannelIdx, activeColumn, activeZone, isTivimateLayout]);
+  }, [focusedChannelIdx, activeColumn, activeZone, isTivimateLayout, filteredChannels.length]);
 
   // Auto-scroll categories list when focusedCategoryIdx changes
   useEffect(() => {
-    if (isTivimateLayout && activeZone === "content" && activeColumn === 0 && categoriesFlatListRef.current) {
+    if (
+      isTivimateLayout &&
+      activeZone === "content" &&
+      activeColumn === 0 &&
+      categoriesFlatListRef.current &&
+      allCategoriesList.length > 0
+    ) {
+      const idx = Math.min(focusedCategoryIdx, allCategoriesList.length - 1);
       try {
         categoriesFlatListRef.current.scrollToIndex({
-          index: focusedCategoryIdx,
+          index: idx,
           animated: true,
           viewPosition: 0.5,
         });
-      } catch (e) {
-        // Fallback
+      } catch {
+        categoriesFlatListRef.current.scrollToOffset({
+          offset: Math.max(0, idx * CATEGORY_ITEM_HEIGHT - 80),
+          animated: true,
+        });
       }
     }
-  }, [focusedCategoryIdx, activeColumn, activeZone, isTivimateLayout]);
+  }, [focusedCategoryIdx, activeColumn, activeZone, isTivimateLayout, allCategoriesList.length]);
+
+  const handleSelectFilterItem = (
+    item: FilterItem,
+    index: number,
+    immediatePreview: boolean = true
+  ) => {
+    setFocusedCategoryIdx(index);
+    const updatePreview = (ch: Channel | null) => {
+      if (immediatePreview) {
+        if (debounceTimer.current) clearTimeout(debounceTimer.current);
+        pendingCategoryPreviewRef.current = false;
+        setFocusedChannel(ch);
+      } else {
+        pendingCategoryPreviewRef.current = Boolean(ch);
+        debouncedSetFocusedChannel(ch);
+      }
+    };
+    if (item.type === "group") {
+      setSelectedGroupId(item.id);
+      setSelectedCategory(null);
+      const group = groups.find((g) => g.id === item.id);
+      const newChannels = group ? allChannels.filter((c) => group.channelIds.includes(c.id)) : [];
+      updatePreview(newChannels[0] || null);
+      setFocusedChannelIdx(0);
+    } else if (item.type === "category") {
+      setSelectedGroupId(null);
+      setSelectedCategory(item.id);
+      const newChannels = item.id ? allChannels.filter((c) => c.category === item.id) : allChannels;
+      updatePreview(newChannels[0] || null);
+      setFocusedChannelIdx(0);
+    } else {
+      setSelectedGroupId(null);
+      setSelectedCategory(null);
+      updatePreview(allChannels[0] || null);
+      setFocusedChannelIdx(0);
+    }
+  };
 
   const handleUp = () => {
     if (activeColumn === 0) {
       if (focusedCategoryIdx > 0) {
-        setFocusedCategoryIdx(prev => prev - 1);
+        const nextIdx = focusedCategoryIdx - 1;
+        setFocusedCategoryIdx(nextIdx);
+        handleSelectFilterItem(allCategoriesList[nextIdx], nextIdx, false);
       }
     } else {
       if (focusedChannelIdx > 0) {
@@ -153,7 +296,9 @@ export default function ChannelsScreen() {
   const handleDown = () => {
     if (activeColumn === 0) {
       if (focusedCategoryIdx < allCategoriesList.length - 1) {
-        setFocusedCategoryIdx(prev => prev + 1);
+        const nextIdx = focusedCategoryIdx + 1;
+        setFocusedCategoryIdx(nextIdx);
+        handleSelectFilterItem(allCategoriesList[nextIdx], nextIdx, false);
       }
     } else {
       if (focusedChannelIdx < filteredChannels.length - 1) {
@@ -183,12 +328,12 @@ export default function ChannelsScreen() {
 
   const handleSelect = () => {
     if (activeColumn === 0) {
-      const cat = allCategoriesList[focusedCategoryIdx];
-      setSelectedCategory(cat);
-      const newChannels = cat ? allChannels.filter(c => c.category === cat) : allChannels;
-      if (newChannels.length > 0) {
-        setFocusedChannel(newChannels[0]);
-        setFocusedChannelIdx(0);
+      const item = allCategoriesList[focusedCategoryIdx];
+      if (item) {
+        handleSelectFilterItem(item, focusedCategoryIdx);
+        if (filteredChannels.length > 0) {
+          setActiveColumn(1);
+        }
       }
     } else {
       const channel = filteredChannels[focusedChannelIdx];
@@ -198,73 +343,93 @@ export default function ChannelsScreen() {
     }
   };
 
-  // Enable remote keys in the Channels screen to navigate categories and channels
   useTVRemoteControl({
     onUp: handleUp,
     onDown: handleDown,
     onLeft: handleLeft,
     onRight: handleRight,
     onSelect: handleSelect,
-    onBack: () => {
-      router.replace("/(tabs)");
+    onMenu: () => {
+      const channel = filteredChannels[focusedChannelIdx] || focusedChannel;
+      if (channel) {
+        setSelectedMenuChannel(channel);
+        setMenuModalVisible(true);
+      }
     },
-    active: isTivimateLayout && isScreenFocused && activeZone === "content",
+    onBack: () => {
+      if (activeColumn === 1) {
+        setActiveColumn(0);
+      } else {
+        router.replace("/(tabs)");
+      }
+    },
+    active:
+      isTivimateLayout &&
+      isScreenFocused &&
+      activeZone === "content" &&
+      focusScopeStackLength === 0 &&
+      !isAnyModalOpen,
   });
 
-  // Render a Category Item on the Left Bar
-  const renderCategoryItem = ({ item, index }: { item: string | null; index: number }) => {
-    const isSelected = selectedCategory === item;
-    const isSpatialFocused = isTivimateLayout && activeZone === "content" && activeColumn === 0 && focusedCategoryIdx === index;
-    const label = item === null ? "All Channels" : item;
+  const renderCategoryItem = ({ item, index }: { item: FilterItem; index: number }) => {
+    const isSelected =
+      item.type === "group"
+        ? selectedGroupId === item.id
+        : item.type === "category"
+        ? selectedCategory === item.id
+        : selectedCategory === null && selectedGroupId === null;
+
+    const isSpatialFocused =
+      isTivimateLayout &&
+      activeZone === "content" &&
+      activeColumn === 0 &&
+      focusedCategoryIdx === index &&
+      focusScopeStackLength === 0;
 
     return (
       <TVFocusable
-        ref={index === 0 ? firstCategoryRef : undefined}
-        isDefault={index === 0 && isScreenFocused}
         isSpatialFocused={isSpatialFocused}
         style={[
           styles.categoryItem,
-          isSelected && { backgroundColor: "rgba(6, 182, 212, 0.15)" },
+          isSelected && { backgroundColor: "rgba(255, 179, 56, 0.18)" },
         ]}
-        focusedStyle={{ borderColor: colors.info }}
-        onPress={() => {
-          setSelectedCategory(item);
-          setFocusedCategoryIdx(index);
-          const newChannels = item ? allChannels.filter(c => c.category === item) : allChannels;
-          if (newChannels.length > 0) {
-            setFocusedChannel(newChannels[0]);
-            setFocusedChannelIdx(0);
-          }
-        }}
+        focusedStyle={{ borderColor: colors.primary }}
+        onPress={() => handleSelectFilterItem(item, index)}
       >
         <Text
           style={[
             styles.categoryItemText,
-            { color: isSelected ? colors.info : colors.text },
+            {
+              color: isSelected ? colors.primary : colors.text,
+              fontWeight: isSelected ? "700" : "500",
+            },
           ]}
           numberOfLines={1}
         >
-          {label}
+          {item.label}
         </Text>
       </TVFocusable>
     );
   };
 
-  // Render a Channel Item in the Tivimate Vertical List
   const renderTivimateChannelItem = ({ item, index }: { item: Channel; index: number }) => {
     const isFocused = focusedChannel?.id === item.id;
-    const isSpatialFocused = isTivimateLayout && activeZone === "content" && activeColumn === 1 && focusedChannelIdx === index;
-    const itemHeight = 70;
+    const isSpatialFocused =
+      isTivimateLayout &&
+      activeZone === "content" &&
+      activeColumn === 1 &&
+      focusedChannelIdx === index &&
+      focusScopeStackLength === 0;
 
     return (
       <TVFocusable
         isSpatialFocused={isSpatialFocused}
         style={[
           styles.tivimateChannelItem,
-          { height: itemHeight },
-          isFocused && { backgroundColor: "rgba(255, 255, 255, 0.05)" },
+          { height: CHANNEL_ITEM_HEIGHT - 4 },
+          isFocused && { backgroundColor: "rgba(255, 179, 56, 0.1)" },
         ]}
-        focusedStyle={{ borderColor: colors.info }}
+        focusedStyle={{ borderColor: colors.primary }}
         onFocus={() => {
           setActiveColumn(1);
           setFocusedChannelIdx(index);
@@ -277,7 +442,7 @@ export default function ChannelsScreen() {
             <Image source={{ uri: item.logo }} style={styles.channelLogo} contentFit="contain" />
           ) : (
             <View style={styles.channelLogoPlaceholder}>
-              <Tv2 size={20} color={colors.text} />
+              <Tv2 size={18} color={colors.text} />
             </View>
           )}
           <View style={styles.channelInfoText}>
@@ -285,10 +450,27 @@ export default function ChannelsScreen() {
               {item.name}
             </Text>
             <Text style={styles.epgShortText} numberOfLines={1}>
-              Now Playing: Live Broadcast Stream
+              {item.category || "Live Broadcast"}
             </Text>
           </View>
-          <Play size={18} color={isFocused ? colors.info : "transparent"} style={styles.playIcon} />
+          {Platform.OS === "web" && (
+            <Pressable
+              style={styles.channelItemOptions}
+              onPress={(e) => {
+                e.stopPropagation();
+                setSelectedMenuChannel(item);
+                setMenuModalVisible(true);
+              }}
+              hitSlop={8}
+            >
+              <MoreVertical size={18} color={colors.textSecondary} />
+            </Pressable>
+          )}
+          <Play
+            size={16}
+            color={isFocused ? colors.primary : "transparent"}
+            style={styles.playIcon}
+          />
         </View>
       </TVFocusable>
     );
@@ -297,14 +479,26 @@ export default function ChannelsScreen() {
   const previewWebVideoRef = useRef<HTMLVideoElement>(null);
   const previewHlsRef = useRef<any>(null);
 
-  // Web preview playback
+  // Web preview playback (pauses direct MP4 & destroys HLS when unfocused or modal open)
   useEffect(() => {
-    if (Platform.OS !== "web" || !focusedChannel?.url) return;
+    if (Platform.OS !== "web") return;
     const video = previewWebVideoRef.current;
+    if (!focusedChannel?.url || !isScreenFocused || isAnyModalOpen) {
+      if (video && typeof video.pause === "function") {
+        video.pause();
+      }
+      if (previewHlsRef.current) {
+        previewHlsRef.current.destroy();
+        previewHlsRef.current = null;
+      }
+      return;
+    }
     if (!video) return;
 
     video.muted = true;
-    const isM3U8 = focusedChannel.url.toLowerCase().includes(".m3u8") || focusedChannel.url.toLowerCase().includes("hls");
+    const isM3U8 =
+      focusedChannel.url.toLowerCase().includes(".m3u8") ||
+      focusedChannel.url.toLowerCase().includes("hls");
 
     if (!isM3U8) {
       video.src = focusedChannel.url;
@@ -328,18 +522,24 @@ export default function ChannelsScreen() {
             video.play().catch(() => {});
           });
         }
-      } catch (e) {
+      } catch {
         // Fallback
       }
     }
 
     return () => {
+      if (video && typeof video.pause === "function") {
+        video.pause();
+      }
       if (previewHlsRef.current) {
         previewHlsRef.current.destroy();
         previewHlsRef.current = null;
       }
     };
-  }, [focusedChannel?.url]);
+  }, [focusedChannel?.url, isScreenFocused, isAnyModalOpen]);
+
+  // Avoid unused warning for responsive resize state
+  void dimensions;
 
   if (loading && !allChannels.length) {
     return (
@@ -350,12 +550,12 @@ export default function ChannelsScreen() {
     );
   }
 
-  // TIVIMATE SPLIT LAYOUT FOR TV/LANDSCAPE
+  // TIVIMATE SPLIT LAYOUT FOR TV/LANDSCAPE (Proportional for Fire TV 960x540 dp)
   if (isTivimateLayout) {
+    const canPlayPreview = isScreenFocused && !isAnyModalOpen;
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["left", "right", "bottom"]}>
         <View style={styles.tivimateWrapper}>
-          
           {/* Left Column: Categories List */}
           <View style={[styles.categoriesLeftBar, { borderRightColor: colors.border }]}>
             <View style={styles.sidebarHeader}>
@@ -363,19 +563,28 @@ export default function ChannelsScreen() {
             </View>
             <FlatList
               ref={categoriesFlatListRef}
-              data={[null, ...categories]}
-              keyExtractor={(item) => item || "all"}
+              data={allCategoriesList}
+              keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
               removeClippedSubviews={false}
-              onScrollToIndexFailed={() => {}}
+              getItemLayout={(_data, index) => ({
+                length: CATEGORY_ITEM_HEIGHT,
+                offset: CATEGORY_ITEM_HEIGHT * index,
+                index,
+              })}
+              onScrollToIndexFailed={({ index }) => {
+                categoriesFlatListRef.current?.scrollToOffset({
+                  offset: Math.max(0, index * CATEGORY_ITEM_HEIGHT - 80),
+                  animated: true,
+                });
+              }}
+              contentContainerStyle={styles.listPadding}
             />
           </View>
 
-          {/* Right Column: Split Vertically (Top Preview/EPG, Bottom Channel List) */}
+          {/* Right Column: Split Proportionally (Top 44% Preview/EPG, Bottom 56% Channel List) */}
           <View style={styles.contentRightColumn}>
-            
-            {/* Top Half: Channel Preview and EPG Details */}
             <View style={styles.previewTopHalf}>
               {focusedChannel ? (
                 <View style={styles.previewContainer}>
@@ -393,7 +602,7 @@ export default function ChannelsScreen() {
                         muted
                         autoPlay
                       />
-                    ) : (
+                    ) : canPlayPreview ? (
                       <Video
                         ref={previewVideoRef}
                         source={{ uri: focusedChannel.url }}
@@ -402,14 +611,22 @@ export default function ChannelsScreen() {
                         shouldPlay
                         isMuted
                       />
+                    ) : (
+                      <View style={styles.previewPausedPlaceholder}>
+                        <Tv2 size={32} color={colors.textSecondary} />
+                      </View>
                     )}
                   </View>
                   <View style={styles.previewDetails}>
                     <View style={styles.detailsHeader}>
                       {focusedChannel.logo && (
-                        <Image source={{ uri: focusedChannel.logo }} style={styles.detailsLogo} contentFit="contain" />
+                        <Image
+                          source={{ uri: focusedChannel.logo }}
+                          style={styles.detailsLogo}
+                          contentFit="contain"
+                        />
                       )}
-                      <View>
+                      <View style={{ flex: 1 }}>
                         <Text style={[styles.detailsName, { color: colors.text }]} numberOfLines={1}>
                           {focusedChannel.name}
                         </Text>
@@ -421,20 +638,19 @@ export default function ChannelsScreen() {
                     <Text style={[styles.epgTitle, { color: colors.text }]} numberOfLines={1}>
                       Live Program Broadcast
                     </Text>
-                    <Text style={styles.epgDescription}>
-                      High-quality live IPTV channel stream direct to your TV. Press OK/Select to play in full screen.
+                    <Text style={styles.epgDescription} numberOfLines={3}>
+                      Press OK to play fullscreen, Left/Right to switch columns, Menu for options.
                     </Text>
                   </View>
                 </View>
               ) : (
                 <View style={styles.noFocusedChannel}>
-                  <Tv2 size={48} color={colors.text} />
-                  <Text style={{ color: colors.text, marginTop: 12 }}>No channel focused</Text>
+                  <Tv2 size={44} color={colors.text} />
+                  <Text style={{ color: colors.text, marginTop: 10 }}>No channel focused</Text>
                 </View>
               )}
             </View>
 
-            {/* Bottom Half: Channels List (Exactly 5 items visible in 350px container) */}
             <View style={[styles.listBottomHalf, { borderTopColor: colors.border }]}>
               <FlatList
                 ref={channelsFlatListRef}
@@ -443,42 +659,75 @@ export default function ChannelsScreen() {
                 renderItem={renderTivimateChannelItem}
                 showsVerticalScrollIndicator={true}
                 removeClippedSubviews={false}
-                onScrollToIndexFailed={() => {}}
-                getItemLayout={(data, index) => ({
-                  length: 70,
-                  offset: 70 * index,
+                getItemLayout={(_data, index) => ({
+                  length: CHANNEL_ITEM_HEIGHT,
+                  offset: CHANNEL_ITEM_HEIGHT * index,
                   index,
                 })}
+                onScrollToIndexFailed={({ index }) => {
+                  channelsFlatListRef.current?.scrollToOffset({
+                    offset: Math.max(0, index * CHANNEL_ITEM_HEIGHT - 80),
+                    animated: true,
+                  });
+                }}
+                contentContainerStyle={styles.listPadding}
               />
             </View>
-
           </View>
         </View>
+
+        <ChannelContextMenuModal
+          visible={menuModalVisible}
+          channel={selectedMenuChannel}
+          currentGroupId={selectedGroupId}
+          onClose={() => setMenuModalVisible(false)}
+          onPlay={(ch) => handleChannelPress(ch.id)}
+          onOpenGroupModal={(ch) => {
+            setSelectedGroupChannel(ch);
+            setGroupModalVisible(true);
+          }}
+        />
+
+        <AddToGroupModal
+          visible={groupModalVisible}
+          channel={selectedGroupChannel}
+          onClose={() => setGroupModalVisible(false)}
+        />
       </SafeAreaView>
     );
   }
 
   // STANDARD MOBILE PORTRAIT LAYOUT
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["bottom"]}>
-      <View style={styles.mobileCategoryBar}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["top"]}>
+      <View style={[styles.mobileCategoryBar, { borderBottomColor: colors.border }]}>
         <FlatList
           horizontal
-          data={[null, ...categories]}
-          keyExtractor={(item) => item || "all"}
           showsHorizontalScrollIndicator={false}
-          renderItem={({ item }) => {
-            const isSelected = selectedCategory === item;
+          data={allCategoriesList}
+          keyExtractor={(item, index) => item.id || `all-${index}`}
+          renderItem={({ item, index }) => {
+            const isSelected =
+              item.type === "group"
+                ? selectedGroupId === item.id
+                : item.type === "category"
+                ? selectedCategory === item.id
+                : selectedCategory === null && selectedGroupId === null;
             return (
               <Pressable
                 style={[
                   styles.mobileCategoryTab,
                   isSelected && { backgroundColor: colors.primary },
                 ]}
-                onPress={() => setSelectedCategory(item)}
+                onPress={() => handleSelectFilterItem(item, index)}
               >
-                <Text style={{ color: isSelected ? colors.white : colors.text }}>
-                  {item || "All"}
+                <Text
+                  style={{
+                    color: isSelected ? colors.textInverted || "#12131C" : colors.text,
+                    fontWeight: isSelected ? "bold" : "normal",
+                  }}
+                >
+                  {item.label}
                 </Text>
               </Pressable>
             );
@@ -493,6 +742,10 @@ export default function ChannelsScreen() {
           <Pressable
             style={[styles.mobileChannelCard, { borderBottomColor: colors.border }]}
             onPress={() => handleChannelPress(item.id)}
+            onLongPress={() => {
+              setSelectedMenuChannel(item);
+              setMenuModalVisible(true);
+            }}
           >
             {item.logo ? (
               <Image source={{ uri: item.logo }} style={styles.mobileLogo} contentFit="contain" />
@@ -505,8 +758,36 @@ export default function ChannelsScreen() {
               <Text style={{ color: colors.text, fontWeight: "bold" }}>{item.name}</Text>
               <Text style={{ color: "#888", fontSize: 12 }}>{item.category || "General"}</Text>
             </View>
+            <Pressable
+              style={styles.mobileOptionsBtn}
+              onPress={() => {
+                setSelectedMenuChannel(item);
+                setMenuModalVisible(true);
+              }}
+              hitSlop={8}
+            >
+              <MoreVertical size={20} color={colors.textSecondary} />
+            </Pressable>
           </Pressable>
         )}
+      />
+
+      <ChannelContextMenuModal
+        visible={menuModalVisible}
+        channel={selectedMenuChannel}
+        currentGroupId={selectedGroupId}
+        onClose={() => setMenuModalVisible(false)}
+        onPlay={(ch) => handleChannelPress(ch.id)}
+        onOpenGroupModal={(ch) => {
+          setSelectedGroupChannel(ch);
+          setGroupModalVisible(true);
+        }}
+      />
+
+      <AddToGroupModal
+        visible={groupModalVisible}
+        channel={selectedGroupChannel}
+        onClose={() => setGroupModalVisible(false)}
       />
     </SafeAreaView>
   );
@@ -530,29 +811,33 @@ const styles = StyleSheet.create({
     flexDirection: "row",
   },
   categoriesLeftBar: {
-    width: 240,
+    width: 256,
     height: "100%",
     borderRightWidth: 1,
     paddingVertical: 12,
-    paddingLeft: 70,
+    paddingLeft: 78,
   },
   sidebarHeader: {
-    paddingHorizontal: 16,
-    marginBottom: 12,
+    paddingHorizontal: 10,
+    marginBottom: 8,
   },
   sidebarTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "bold",
   },
+  listPadding: {
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+  },
   categoryItem: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    height: CATEGORY_ITEM_HEIGHT - 4,
+    justifyContent: "center",
+    paddingHorizontal: 12,
     marginVertical: 2,
-    marginHorizontal: 8,
-    borderRadius: 8,
+    borderRadius: 10,
   },
   categoryItemText: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: "500",
   },
   contentRightColumn: {
@@ -560,24 +845,30 @@ const styles = StyleSheet.create({
     height: "100%",
   },
   previewTopHalf: {
-    flex: 1,
-    padding: 16,
+    flex: 0.44,
+    padding: 14,
   },
   previewContainer: {
     flex: 1,
     flexDirection: "row",
-    gap: 16,
+    gap: 14,
   },
   previewVideoBox: {
     height: "100%",
     aspectRatio: 16 / 9,
     backgroundColor: "#000",
-    borderRadius: 8,
+    borderRadius: 10,
     overflow: "hidden",
   },
   previewVideo: {
     width: "100%",
     height: "100%",
+  },
+  previewPausedPlaceholder: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#12131C",
   },
   previewDetails: {
     flex: 1,
@@ -586,13 +877,13 @@ const styles = StyleSheet.create({
   detailsHeader: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    marginBottom: 8,
+    gap: 10,
+    marginBottom: 6,
   },
   detailsLogo: {
-    width: 50,
-    height: 38,
-    borderRadius: 4,
+    width: 46,
+    height: 34,
+    borderRadius: 6,
     backgroundColor: "rgba(0,0,0,0.1)",
   },
   detailsName: {
@@ -606,11 +897,11 @@ const styles = StyleSheet.create({
   epgTitle: {
     fontSize: 14,
     fontWeight: "600",
-    marginVertical: 4,
+    marginVertical: 3,
   },
   epgDescription: {
     fontSize: 12,
-    color: "#888",
+    color: "#A59E98",
     lineHeight: 16,
   },
   noFocusedChannel: {
@@ -619,12 +910,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   listBottomHalf: {
-    height: 350, // Exactly accommodates 5 items of 70px each
+    flex: 0.56,
     borderTopWidth: 1,
   },
   tivimateChannelItem: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
+    marginVertical: 2,
     justifyContent: "center",
+    borderRadius: 10,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(255, 255, 255, 0.03)",
   },
@@ -633,15 +926,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   channelLogo: {
-    width: 48,
-    height: 36,
+    width: 44,
+    height: 34,
     marginRight: 12,
     borderRadius: 4,
     backgroundColor: "rgba(0,0,0,0.2)",
   },
   channelLogoPlaceholder: {
-    width: 48,
-    height: 36,
+    width: 44,
+    height: 34,
     marginRight: 12,
     borderRadius: 4,
     backgroundColor: "rgba(255,255,255,0.05)",
@@ -652,13 +945,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   channelName: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: "bold",
   },
   epgShortText: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 2,
+    fontSize: 11,
+    color: "#A59E98",
+    marginTop: 1,
   },
   playIcon: {
     marginLeft: 8,
@@ -696,5 +989,12 @@ const styles = StyleSheet.create({
   },
   mobileTextCol: {
     flex: 1,
+  },
+  channelItemOptions: {
+    padding: 8,
+    marginRight: 4,
+  },
+  mobileOptionsBtn: {
+    padding: 8,
   },
 });
