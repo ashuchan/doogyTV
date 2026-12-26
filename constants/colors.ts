@@ -7,7 +7,7 @@ export const lightColors = {
   surface: "#FFFFFF",
   card: "#FFFFFF",
   text: "#12131C",
-  textInverted: "#FFF8F0",
+  textInverted: "#12131C",
   textSecondary: "#7A726B",
   textMuted: "#7A726B",
   border: "#EADFD5",

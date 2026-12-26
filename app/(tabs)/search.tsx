@@ -1,78 +1,210 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { StyleSheet, View, Text, TextInput, FlatList, ActivityIndicator, Pressable } from "react-native";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { StyleSheet, View, TextInput, FlatList, ActivityIndicator, Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { ChannelListItem } from "@/components/ChannelListItem";
 import { Search, X } from "lucide-react-native";
 import { Channel } from "@/types/channel";
 import { Footer } from "@/components/Footer";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 import { CuteEmptyState } from "@/components/CuteEmptyState";
 
+type SearchFocusSlot = "input" | "clear" | "empty-clear" | number;
+
 export default function SearchScreen() {
   const router = useRouter();
   const { colors } = useTheme();
-  const { playlists } = usePlaylistStore();
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const isScreenFocused = useIsFocused();
+
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Channel[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const isTV = isTVDevice();
-  const isLarge = isLargeScreen();
+  const [focusSlot, setFocusSlot] = useState<SearchFocusSlot>("input");
 
-  // Get all channels once and memoize them
-  const allChannels = React.useMemo(() => {
-    return playlists.flatMap(playlist => playlist.channels || []);
-  }, [playlists]);
+  const inputRef = useRef<TextInput>(null);
+  const flatListRef = useRef<FlatList<Channel>>(null);
+
+  const isTV = isTVDevice() || isGoogleTV();
+  const isLarge = isLargeScreen();
+  const numColumns = isLarge ? 2 : 1;
+
+  const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
+  const allChannels = useMemo(
+    () =>
+      safePlaylists.flatMap((playlist) =>
+        Array.isArray(playlist?.channels) ? playlist.channels : []
+      ),
+    [safePlaylists]
+  );
 
   // Debounced search function
-  const performSearch = useCallback((query: string) => {
-    if (query.trim().length > 0) {
-      setIsSearching(true);
-      
-      // Simulate search delay
-      setTimeout(() => {
-        const results = allChannels.filter(channel => 
-          channel.name.toLowerCase().includes(query.toLowerCase()) ||
-          channel.category.toLowerCase().includes(query.toLowerCase())
-        );
-        setSearchResults(results);
+  const performSearch = useCallback(
+    (query: string) => {
+      if (query.trim().length > 0) {
+        setIsSearching(true);
+        const lowered = query.trim().toLowerCase();
+        const timer = setTimeout(() => {
+          const results = allChannels.filter(
+            (channel) =>
+              channel.name.toLowerCase().includes(lowered) ||
+              channel.category.toLowerCase().includes(lowered)
+          );
+          setSearchResults(results);
+          setIsSearching(false);
+        }, 250);
+        return timer;
+      } else {
+        setSearchResults([]);
         setIsSearching(false);
-      }, 300);
-    } else {
-      setSearchResults([]);
-      setIsSearching(false);
-    }
-  }, [allChannels]);
+        return undefined;
+      }
+    },
+    [allChannels]
+  );
 
-  // Handle search query changes
   useEffect(() => {
-    performSearch(searchQuery);
+    const timer = performSearch(searchQuery);
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }, [searchQuery, performSearch]);
 
-  const handleChannelPress = (channelId: string) => {
-    router.push(`/player?id=${channelId}`);
-  };
+  const hasQuery = searchQuery.trim().length > 0;
 
-  const clearSearch = () => {
+  useEffect(() => {
+    if (typeof focusSlot === "number" && focusSlot >= searchResults.length) {
+      setFocusSlot(searchResults.length > 0 ? searchResults.length - 1 : "input");
+    } else if ((focusSlot === "clear" || focusSlot === "empty-clear") && !hasQuery) {
+      setFocusSlot("input");
+    } else if (focusSlot === "empty-clear" && searchResults.length > 0) {
+      setFocusSlot(0);
+    }
+  }, [searchResults.length, hasQuery, focusSlot]);
+
+  const handleChannelPress = useCallback(
+    (channelId: string) => {
+      router.push(`/player?id=${channelId}`);
+    },
+    [router]
+  );
+
+  const clearSearch = useCallback(() => {
     setSearchQuery("");
     setSearchResults([]);
+    setFocusSlot("input");
+  }, []);
+
+  const isNavActive =
+    isTV && isScreenFocused && activeZone === "content" && focusScopeStackLength === 0;
+
+  const scrollToResult = (idx: number) => {
+    if (!flatListRef.current || searchResults.length === 0) return;
+    try {
+      flatListRef.current.scrollToIndex({
+        index: Math.floor(idx / numColumns),
+        animated: true,
+        viewPosition: 0.5,
+      });
+    } catch {
+      // Ignore
+    }
   };
 
-  // Render clear button based on platform
+  useTVRemoteControl({
+    active: isNavActive,
+    onUp: () => {
+      if (focusSlot === "empty-clear") {
+        setFocusSlot("input");
+      } else if (typeof focusSlot === "number") {
+        const prev = focusSlot - numColumns;
+        if (prev >= 0) {
+          setFocusSlot(prev);
+          scrollToResult(prev);
+        } else {
+          setFocusSlot("input");
+        }
+      }
+    },
+    onDown: () => {
+      if (focusSlot === "input" || focusSlot === "clear") {
+        if (searchResults.length > 0) {
+          setFocusSlot(0);
+          scrollToResult(0);
+        } else if (hasQuery) {
+          setFocusSlot("empty-clear");
+        }
+      } else if (typeof focusSlot === "number") {
+        const next = focusSlot + numColumns;
+        if (next < searchResults.length) {
+          setFocusSlot(next);
+          scrollToResult(next);
+        } else if (Math.floor(focusSlot / numColumns) < Math.floor((searchResults.length - 1) / numColumns)) {
+          const last = searchResults.length - 1;
+          setFocusSlot(last);
+          scrollToResult(last);
+        }
+      }
+    },
+    onLeft: () => {
+      if (focusSlot === "clear") {
+        setFocusSlot("input");
+      } else if (focusSlot === "input" || focusSlot === "empty-clear") {
+        setActiveZone("sidebar");
+        setSidebarIndex(2); // Search tab index
+      } else if (typeof focusSlot === "number") {
+        if (focusSlot % numColumns === 0) {
+          setActiveZone("sidebar");
+          setSidebarIndex(2);
+        } else {
+          setFocusSlot(focusSlot - 1);
+        }
+      }
+    },
+    onRight: () => {
+      if (focusSlot === "input" && hasQuery) {
+        setFocusSlot("clear");
+      } else if (
+        typeof focusSlot === "number" &&
+        focusSlot % numColumns < numColumns - 1 &&
+        focusSlot + 1 < searchResults.length
+      ) {
+        setFocusSlot(focusSlot + 1);
+      }
+    },
+    onSelect: () => {
+      if (focusSlot === "input") {
+        inputRef.current?.focus();
+      } else if (focusSlot === "clear" || focusSlot === "empty-clear") {
+        clearSearch();
+      } else if (typeof focusSlot === "number" && searchResults[focusSlot]) {
+        handleChannelPress(searchResults[focusSlot].id);
+      }
+    },
+  });
+
   const renderClearButton = () => {
-    if (!searchQuery.length) return null;
-    
+    if (!hasQuery) return null;
+
     if (isTV) {
       return (
         <TVFocusable
+          isSpatialFocused={isNavActive && focusSlot === "clear"}
           style={styles.clearButton}
           onPress={clearSearch}
         >
-          <X size={24} color={colors.text} />
+          <X size={22} color={colors.text} />
         </TVFocusable>
       );
     }
@@ -87,23 +219,32 @@ export default function SearchScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["bottom"]}>
       <ResponsiveLayout>
-        <View style={[
-          styles.searchContainer, 
-          { 
-            backgroundColor: colors.card,
-            height: (isTV || isLarge) ? 60 : 48,
-            margin: (isTV || isLarge) ? getSpacing(24) : 16
-          }
-        ]}>
-          <Search size={(isTV || isLarge) ? 24 : 20} color={colors.text} style={styles.searchIcon} />
+        <View
+          style={[
+            styles.searchContainer,
+            {
+              backgroundColor: colors.card,
+              height: isTV || isLarge ? 56 : 48,
+              margin: isTV || isLarge ? getSpacing(14) : 16,
+              borderWidth: 2.5,
+              borderColor: isNavActive && focusSlot === "input" ? colors.primary : "transparent",
+            },
+          ]}
+        >
+          <Search
+            size={isTV || isLarge ? 22 : 20}
+            color={isNavActive && focusSlot === "input" ? colors.primary : colors.text}
+            style={styles.searchIcon}
+          />
           <TextInput
+            ref={inputRef}
             style={[
-              styles.searchInput, 
-              { 
+              styles.searchInput,
+              {
                 color: colors.text,
-                fontSize: (isTV || isLarge) ? getFontSize(18) : 16,
-                height: (isTV || isLarge) ? 60 : 48
-              }
+                fontSize: isTV || isLarge ? getFontSize(17) : 16,
+                height: isTV || isLarge ? 52 : 48,
+              },
             ]}
             placeholder="Search channels..."
             placeholderTextColor={colors.textSecondary}
@@ -111,42 +252,47 @@ export default function SearchScreen() {
             onChangeText={setSearchQuery}
             autoCapitalize="none"
             returnKeyType="search"
+            onFocus={() => setFocusSlot("input")}
           />
           {renderClearButton()}
         </View>
 
         {isSearching ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size={(isTV || isLarge) ? "large" : "large"} color={colors.primary} />
+            <ActivityIndicator size="large" color={colors.primary} />
           </View>
         ) : (
           <FlatList
+            ref={flatListRef}
             data={searchResults}
-            keyExtractor={item => item.id}
+            keyExtractor={(item) => item.id}
             renderItem={({ item, index }) => (
               <ChannelListItem
                 channel={item}
                 onPress={() => handleChannelPress(item.id)}
                 index={index}
+                isSpatialFocused={isNavActive && focusSlot === index}
               />
             )}
             contentContainerStyle={[
               styles.listContent,
-              (isTV || isLarge) && { 
-                padding: getSpacing(24),
-                paddingTop: 0
-              }
+              (isTV || isLarge) && {
+                padding: getSpacing(14),
+                paddingTop: 0,
+              },
             ]}
-            numColumns={isLarge ? 2 : 1}
+            numColumns={numColumns}
             key={isLarge ? "grid" : "list"}
+            onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
-              searchQuery.length > 0 ? (
+              hasQuery ? (
                 <CuteEmptyState
                   icon="🐶"
                   title="Ruff day! No channels found."
                   description="Try checking for typos or search for a broader channel name or category."
                   actionLabel="Clear Search"
                   onAction={clearSearch}
+                  isActionFocused={isNavActive && focusSlot === "empty-clear"}
                 />
               ) : (
                 <CuteEmptyState
@@ -172,12 +318,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     margin: 16,
-    paddingHorizontal: 12,
-    borderRadius: 8,
+    paddingHorizontal: 14,
+    borderRadius: 12,
     height: 48,
   },
   searchIcon: {
-    marginRight: 8,
+    marginRight: 10,
   },
   searchInput: {
     flex: 1,
@@ -185,7 +331,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   clearButton: {
-    padding: 8,
+    padding: 6,
   },
   listContent: {
     padding: 16,
@@ -195,14 +341,5 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-  },
-  emptyContainer: {
-    padding: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyText: {
-    fontSize: 16,
-    textAlign: "center",
   },
 });

@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { Platform, ScrollView } from "react-native";
+import { ScrollView } from "react-native";
 import { useTVRemoteControl } from "./useTVRemoteControl";
-import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 
 export interface SpatialGridRow {
   row: number;
   itemCount: number;
   onSelects?: Array<() => void>;
+  onMenus?: Array<() => void>;
+  onFocusCol?: (col: number) => void;
 }
 
 export interface UseSpatialNavigationOptions {
@@ -16,7 +17,10 @@ export interface UseSpatialNavigationOptions {
   initialRow?: number;
   initialCol?: number;
   onBack?: () => void;
+  onFocusChange?: (row: number, col: number) => void;
+  onMenu?: (row: number, col: number) => void;
   scrollViewRef?: React.RefObject<ScrollView | null>;
+  rowOffsetsRef?: React.RefObject<Record<number, number>>;
   onNavigateToSidebar?: () => void;
 }
 
@@ -26,7 +30,10 @@ export function useSpatialNavigation({
   initialRow = 0,
   initialCol = 0,
   onBack,
+  onFocusChange,
+  onMenu,
   scrollViewRef,
+  rowOffsetsRef,
   onNavigateToSidebar,
 }: UseSpatialNavigationOptions) {
   const [focusState, setFocusState] = useState<{ row: number; col: number }>({
@@ -34,13 +41,55 @@ export function useSpatialNavigation({
     col: initialCol,
   });
 
-  const { activeZone, setActiveZone } = useTVNavigationStore();
+  const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
 
   const focusRef = useRef(focusState);
   focusRef.current = focusState;
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+
+  const onFocusChangeRef = useRef(onFocusChange);
+  onFocusChangeRef.current = onFocusChange;
+
+  const onMenuRef = useRef(onMenu);
+  onMenuRef.current = onMenu;
+
+  // Clamp focusState whenever rows topology changes so focus never strands out of bounds
+  useEffect(() => {
+    const validRows = rows.filter((r) => r.itemCount > 0);
+    if (validRows.length === 0) return;
+
+    const { row, col } = focusRef.current;
+    const currentRow = validRows.find((r) => r.row === row);
+    if (!currentRow) {
+      const next = { row: validRows[0].row, col: 0 };
+      focusRef.current = next;
+      setFocusState(next);
+      return;
+    }
+    if (col >= currentRow.itemCount) {
+      const next = { row: currentRow.row, col: Math.max(0, currentRow.itemCount - 1) };
+      focusRef.current = next;
+      setFocusState(next);
+    }
+  }, [rows]);
+
+  const scrollToRow = useCallback(
+    (rowIdx: number) => {
+      if (!scrollViewRef?.current) return;
+      try {
+        const measuredY = rowOffsetsRef?.current?.[rowIdx];
+        const y = typeof measuredY === "number" ? Math.max(0, measuredY - 40) : Math.max(0, rowIdx * 260);
+        scrollViewRef.current.scrollTo({ y, animated: true });
+      } catch {
+        // Ignore scroll errors
+      }
+    },
+    [scrollViewRef, rowOffsetsRef]
+  );
 
   const handleRight = useCallback(() => {
     const { row, col } = focusRef.current;
@@ -51,15 +100,20 @@ export function useSpatialNavigation({
       const next = { row, col: col + 1 };
       focusRef.current = next;
       setFocusState(next);
+      currentRow.onFocusCol?.(next.col);
+      onFocusChangeRef.current?.(next.row, next.col);
     }
   }, []);
 
   const handleLeft = useCallback(() => {
     const { row, col } = focusRef.current;
     if (col > 0) {
+      const currentRow = rowsRef.current.find((r) => r.row === row);
       const next = { row, col: col - 1 };
       focusRef.current = next;
       setFocusState(next);
+      currentRow?.onFocusCol?.(next.col);
+      onFocusChangeRef.current?.(next.row, next.col);
     } else if (col === 0) {
       setActiveZone("sidebar");
       if (onNavigateToSidebar) {
@@ -71,56 +125,38 @@ export function useSpatialNavigation({
   const handleDown = useCallback(() => {
     const { row, col } = focusRef.current;
     const maxRow = rowsRef.current.reduce((max, r) => Math.max(max, r.row), 0);
-    
-    if (row < maxRow) {
-      const nextRowIdx = row + 1;
+
+    for (let nextRowIdx = row + 1; nextRowIdx <= maxRow; nextRowIdx++) {
       const targetRow = rowsRef.current.find((r) => r.row === nextRowIdx);
       if (targetRow && targetRow.itemCount > 0) {
         const nextCol = Math.min(col, targetRow.itemCount - 1);
         const next = { row: nextRowIdx, col: nextCol };
         focusRef.current = next;
         setFocusState(next);
-        
-        // Scroll row into view smoothly
-        if (scrollViewRef?.current) {
-          try {
-            scrollViewRef.current.scrollTo({
-              y: nextRowIdx * 250,
-              animated: true,
-            });
-          } catch (e) {
-            // Ignore scroll errors
-          }
-        }
+        targetRow.onFocusCol?.(nextCol);
+        onFocusChangeRef.current?.(nextRowIdx, nextCol);
+        scrollToRow(nextRowIdx);
+        return;
       }
     }
-  }, [scrollViewRef]);
+  }, [scrollToRow]);
 
   const handleUp = useCallback(() => {
     const { row, col } = focusRef.current;
-    if (row > 0) {
-      const prevRowIdx = row - 1;
+    for (let prevRowIdx = row - 1; prevRowIdx >= 0; prevRowIdx--) {
       const targetRow = rowsRef.current.find((r) => r.row === prevRowIdx);
       if (targetRow && targetRow.itemCount > 0) {
         const nextCol = Math.min(col, targetRow.itemCount - 1);
         const next = { row: prevRowIdx, col: nextCol };
         focusRef.current = next;
         setFocusState(next);
-        
-        // Scroll up smoothly
-        if (scrollViewRef?.current) {
-          try {
-            scrollViewRef.current.scrollTo({
-              y: Math.max(0, prevRowIdx * 250),
-              animated: true,
-            });
-          } catch (e) {
-            // Ignore scroll errors
-          }
-        }
+        targetRow.onFocusCol?.(nextCol);
+        onFocusChangeRef.current?.(prevRowIdx, nextCol);
+        scrollToRow(prevRowIdx);
+        return;
       }
     }
-  }, [scrollViewRef]);
+  }, [scrollToRow]);
 
   const handleSelect = useCallback(() => {
     const { row, col } = focusRef.current;
@@ -130,26 +166,45 @@ export function useSpatialNavigation({
     }
   }, []);
 
-  // TV Remote hook integration for Android TV / Fire TV & Web fallback
+  const handleMenu = useCallback(() => {
+    const { row, col } = focusRef.current;
+    const currentRow = rowsRef.current.find((r) => r.row === row);
+    if (currentRow && currentRow.onMenus && currentRow.onMenus[col]) {
+      currentRow.onMenus[col]();
+    } else if (onMenuRef.current) {
+      onMenuRef.current(row, col);
+    }
+  }, []);
+
+  // TV Remote hook: handles D-pad, Select, Menu, and Back on ALL platforms.
   useTVRemoteControl({
-    active: enabled && activeZone === "content",
+    active: enabled && activeZone === "content" && focusScopeStackLength === 0,
     onUp: handleUp,
     onDown: handleDown,
     onLeft: handleLeft,
     onRight: handleRight,
     onSelect: handleSelect,
+    onMenu: handleMenu,
     onBack: onBack,
   });
 
   const isItemFocused = useCallback(
     (rowIndex: number, colIndex: number) => {
-      return enabled && activeZone === "content" && focusState.row === rowIndex && focusState.col === colIndex;
+      return (
+        enabled &&
+        activeZone === "content" &&
+        focusScopeStackLength === 0 &&
+        focusState.row === rowIndex &&
+        focusState.col === colIndex
+      );
     },
-    [enabled, activeZone, focusState.row, focusState.col]
+    [enabled, activeZone, focusScopeStackLength, focusState.row, focusState.col]
   );
 
   const setItemFocus = useCallback((row: number, col: number) => {
-    setFocusState({ row, col });
+    const next = { row, col };
+    focusRef.current = next;
+    setFocusState(next);
   }, []);
 
   return {
@@ -162,5 +217,6 @@ export function useSpatialNavigation({
     handleLeft,
     handleRight,
     handleSelect,
+    handleMenu,
   };
 }

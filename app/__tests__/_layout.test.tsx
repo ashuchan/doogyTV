@@ -1,0 +1,160 @@
+import React from "react";
+import { DeviceEventEmitter, Platform } from "react-native";
+import { render, act, fireEvent } from "@testing-library/react-native";
+import RootLayout from "../_layout";
+import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import * as tvUtils from "@/utils/tv-utils";
+
+jest.mock("expo-router", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  const Stack = ({ children }: any) => <View testID="mock-stack">{children}</View>;
+  Stack.Screen = () => null;
+  return { Stack };
+});
+
+jest.mock("expo-splash-screen", () => ({
+  preventAutoHideAsync: jest.fn().mockResolvedValue(undefined),
+  hideAsync: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("@/utils/background-fetch", () => ({
+  setupBackgroundFetch: jest.fn(),
+}));
+
+jest.mock("@/context/theme-context", () => ({
+  ThemeProvider: ({ children }: any) => children,
+  useTheme: () => ({
+    theme: "dark",
+    colors: { background: "#12131C", text: "#FFF8F0", primary: "#FFB338" },
+    toggleTheme: jest.fn(),
+  }),
+}));
+
+jest.mock("expo-av", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    ResizeMode: { COVER: "cover", CONTAIN: "contain" },
+    Video: React.forwardRef((props: any, _ref: any) => <View testID="intro-video" {...props} />),
+  };
+});
+
+describe("RootLayout", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    usePlaylistStore.setState({ playlists: [], loading: true, error: null });
+    useTVNavigationStore.setState({ focusScopeStack: [] });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("shows intro splash with intro-splash focus scope and dismisses immediately on TV key even while loading", () => {
+    const { getByTestId, queryByTestId, unmount } = render(<RootLayout />);
+
+    expect(getByTestId("intro-splash-overlay")).toBeTruthy();
+    expect(useTVNavigationStore.getState().focusScopeStack).toContain("intro-splash");
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+
+    expect(queryByTestId("intro-splash-overlay")).toBeNull();
+    expect(useTVNavigationStore.getState().focusScopeStack).not.toContain("intro-splash");
+    unmount();
+  });
+
+  it("dismisses intro splash immediately when Video triggers onError while loading", () => {
+    const { getByTestId, queryByTestId } = render(<RootLayout />);
+    const video = getByTestId("intro-video");
+
+    act(() => {
+      fireEvent(video, "onError");
+    });
+
+    expect(queryByTestId("intro-splash-overlay")).toBeNull();
+    expect(useTVNavigationStore.getState().focusScopeStack).not.toContain("intro-splash");
+  });
+
+  it("dismisses intro splash when video finishes and data is loaded", () => {
+    usePlaylistStore.setState({
+      playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels: [], lastUpdated: 1 }],
+      loading: false,
+      error: null,
+    });
+    const { getByTestId, queryByTestId } = render(<RootLayout />);
+    const video = getByTestId("intro-video");
+
+    act(() => {
+      fireEvent(video, "onPlaybackStatusUpdate", { didJustFinish: true });
+    });
+
+    expect(queryByTestId("intro-splash-overlay")).toBeNull();
+  });
+
+  it("dismisses intro splash via 8s fallback timer when data never loads", () => {
+    const { getByTestId, queryByTestId } = render(<RootLayout />);
+    expect(getByTestId("intro-splash-overlay")).toBeTruthy();
+    const video = getByTestId("intro-video");
+
+    act(() => {
+      jest.advanceTimersByTime(8100);
+    });
+    act(() => {
+      fireEvent(video, "onPlaybackStatusUpdate", { didJustFinish: true });
+    });
+    expect(queryByTestId("intro-splash-overlay")).toBeNull();
+  });
+
+  it("handles web intro video onError skip and injects outline reset style", () => {
+    jest.replaceProperty(Platform, "OS", "web");
+    const origDoc = (global as any).document;
+    const origWin = (global as any).window;
+    const styleEl: any = { id: "", textContent: "" };
+    (global as any).document = {
+      getElementById: jest.fn().mockReturnValue(null),
+      createElement: jest.fn().mockReturnValue(styleEl),
+      head: { appendChild: jest.fn() },
+    };
+    (global as any).window = { addEventListener: jest.fn(), removeEventListener: jest.fn() };
+
+    const { getByTestId, queryByTestId, UNSAFE_getByType } = render(<RootLayout />);
+    expect(getByTestId("intro-splash-overlay")).toBeTruthy();
+    expect(styleEl.id).toBe("doggytv-remove-browser-outline");
+
+    const webVideo = UNSAFE_getByType("video" as any);
+    act(() => {
+      webVideo.props.onError();
+    });
+    expect(queryByTestId("intro-splash-overlay")).toBeNull();
+
+    (global as any).document = origDoc;
+    (global as any).window = origWin;
+  });
+
+  it("installs URLSearchParams polyfill when global URLSearchParams is absent", () => {
+    const origUSP = (globalThis as any).URLSearchParams;
+    delete (globalThis as any).URLSearchParams;
+    jest.isolateModules(() => {
+      require("../_layout");
+      const P = (globalThis as any).URLSearchParams;
+      expect(P).toBeDefined();
+      const params = new P([["a", "1"]]);
+      params.append("b", "2");
+      params.set("a", "3");
+      expect(params.get("a")).toBe("3");
+      expect(params.getAll("a")).toEqual(["3"]);
+      expect(params.has("b")).toBe(true);
+      expect(params.get("missing")).toBeNull();
+      params.delete("b");
+      expect(params.toString()).toBe("a=3");
+    });
+    (globalThis as any).URLSearchParams = origUSP;
+  });
+});

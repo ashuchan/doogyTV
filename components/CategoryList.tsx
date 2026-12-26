@@ -1,7 +1,7 @@
-import React from "react";
-import { StyleSheet, View, Text, ScrollView, Dimensions } from "react-native";
+import React, { useRef, useEffect, useCallback } from "react";
+import { StyleSheet, View, Text, FlatList, Dimensions } from "react-native";
 import { useTheme } from "@/context/theme-context";
-import { ChannelCard } from "./ChannelCard";
+import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "./ChannelCard";
 import { Channel } from "@/types/channel";
 import { isTVDevice, isLargeScreen, getFontSize, getSpacing, isGoogleTV } from "@/utils/tv-utils";
 
@@ -9,80 +9,137 @@ type CategoryListProps = {
   category: string;
   channels: Channel[];
   onChannelPress: (channelId: string) => void;
+  onOptionsPress?: (channel: Channel) => void;
   categoryIndex?: number;
+  focusedCol?: number;
   isItemFocused?: (rowIndex: number, colIndex: number) => boolean;
 };
 
-export function CategoryList({ 
-  category, 
-  channels, 
-  onChannelPress, 
+function CategoryListInner({
+  category,
+  channels,
+  onChannelPress,
+  onOptionsPress,
   categoryIndex = 0,
+  focusedCol,
   isItemFocused,
 }: CategoryListProps) {
   const { colors } = useTheme();
+  const flatListRef = useRef<FlatList<Channel>>(null);
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const { width, height } = Dimensions.get("window");
   const isLandscape = width > height;
+
+  const itemGap = isTV && isLandscape ? TV_CARD_GAP : 12;
+  const itemWidth = isTV && isLandscape ? TV_CARD_WIDTH : isTV || isLarge ? 200 : 140;
+  const itemStep = itemWidth + itemGap;
+
+  useEffect(() => {
+    if (typeof focusedCol === "number" && focusedCol >= 0 && channels.length > 0 && flatListRef.current) {
+      const clampedIndex = Math.min(focusedCol, channels.length - 1);
+      try {
+        flatListRef.current.scrollToIndex({
+          index: clampedIndex,
+          viewPosition: 0.25,
+          animated: true,
+        });
+      } catch {
+        flatListRef.current.scrollToOffset({
+          offset: Math.max(0, clampedIndex * itemStep - 40),
+          animated: true,
+        });
+      }
+    }
+  }, [focusedCol, channels.length, itemStep]);
+
+  const renderItem = useCallback(
+    ({ item, index }: { item: Channel; index: number }) => {
+      const itemFocused =
+        typeof focusedCol === "number"
+          ? focusedCol === index
+          : isItemFocused?.(categoryIndex, index);
+      return (
+        <View style={{ marginRight: index < channels.length - 1 ? itemGap : 0 }}>
+          <ChannelCard
+            channel={item}
+            onPress={onChannelPress}
+            onOptionsPress={onOptionsPress}
+            index={index}
+            rowIndex={categoryIndex}
+            isSpatialFocused={itemFocused}
+          />
+        </View>
+      );
+    },
+    [focusedCol, isItemFocused, categoryIndex, channels.length, itemGap, onChannelPress, onOptionsPress]
+  );
 
   if (channels.length === 0) {
     return null;
   }
 
   return (
-    <View style={[
-      styles.container,
-      isTV && isLandscape && { marginBottom: getSpacing(32) }
-    ]}>
-      <Text 
+    <View
+      style={[
+        styles.container,
+        isTV && isLandscape && { marginBottom: getSpacing(14) },
+      ]}
+    >
+      <Text
         style={[
-          styles.title, 
-          { 
+          styles.title,
+          {
             color: colors.text,
-            fontSize: (isTV || isLarge) ? getFontSize(22) : 20,
-            marginBottom: (isTV || isLarge) ? getSpacing(16) : 12
-          }
+            fontSize: isTV || isLarge ? getFontSize(20) : 18,
+            marginBottom: isTV || isLarge ? 6 : 8,
+          },
         ]}
       >
         {category}
       </Text>
-      <ScrollView 
-        horizontal 
+      <FlatList
+        ref={flatListRef}
+        horizontal
+        data={channels}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={isTV && isLandscape ? { paddingBottom: getSpacing(16) } : undefined}
-      >
-        <View style={[
-          styles.channelRow,
-          (isTV || isLarge) && { gap: getSpacing(16) }
-        ]}>
-          {channels.map((channel, index) => (
-            <ChannelCard
-              key={channel.id}
-              channel={channel}
-              onPress={() => onChannelPress(channel.id)}
-              index={index}
-              rowIndex={categoryIndex}
-              isSpatialFocused={isItemFocused?.(categoryIndex, index)}
-            />
-          ))}
-        </View>
-      </ScrollView>
+        initialNumToRender={5}
+        maxToRenderPerBatch={5}
+        windowSize={5}
+        removeClippedSubviews={false}
+        getItemLayout={(_data, index) => ({
+          length: itemStep,
+          offset: itemStep * index,
+          index,
+        })}
+        onScrollToIndexFailed={({ index }) => {
+          flatListRef.current?.scrollToOffset({
+            offset: Math.max(0, index * itemStep - 40),
+            animated: true,
+          });
+        }}
+        contentContainerStyle={styles.listContent}
+      />
     </View>
   );
 }
 
+export const CategoryList = React.memo(CategoryListInner);
+
 const styles = StyleSheet.create({
   container: {
-    marginBottom: 24,
+    marginBottom: 20,
   },
   title: {
     fontSize: 20,
     fontWeight: "bold",
-    marginBottom: 12,
+    marginBottom: 8,
+    paddingHorizontal: 10,
   },
-  channelRow: {
-    flexDirection: "row",
-    gap: 12,
+  listContent: {
+    paddingVertical: 12,
+    paddingHorizontal: 10,
   },
 });

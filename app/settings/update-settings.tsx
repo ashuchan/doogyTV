@@ -1,28 +1,40 @@
 import React, { useState, useEffect } from "react";
-import { StyleSheet, View, Text, Pressable, ActivityIndicator } from "react-native";
+import { StyleSheet, View, Text, Pressable, ActivityIndicator, ScrollView } from "react-native";
+import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { 
-  getUpdateInterval, 
-  setUpdateInterval, 
+import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import {
+  getUpdateInterval,
+  setUpdateInterval,
   UPDATE_INTERVALS,
   performUpdate,
-  getLastUpdateTime
+  getLastUpdateTime,
 } from "@/utils/background-fetch";
 import { RefreshCw, Check } from "lucide-react-native";
 import { Footer } from "@/components/Footer";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 
 export default function UpdateSettingsScreen() {
+  const router = useRouter();
   const { colors } = useTheme();
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const isScreenFocused = useIsFocused();
+
   const [selectedInterval, setSelectedInterval] = useState<number | null>(null);
   const [lastUpdateTime, setLastUpdateTime] = useState<number>(0);
   const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateSuccess, setUpdateSuccess] = useState<boolean | null>(null);
-  const isTV = isTVDevice();
+  const [focusIdx, setFocusIdx] = useState(0);
+
+  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
+  const inverted = colors.textInverted || "#12131C";
+  const updateButtonIdx = UPDATE_INTERVALS.length;
 
   useEffect(() => {
     const loadSettings = async () => {
@@ -45,13 +57,12 @@ export default function UpdateSettingsScreen() {
   const handleManualUpdate = async () => {
     setUpdating(true);
     setUpdateSuccess(null);
-    
+
     try {
       const success = await performUpdate();
       setUpdateSuccess(success);
-      
+
       if (success) {
-        // Refresh the last update time
         const lastUpdate = await getLastUpdateTime();
         setLastUpdateTime(lastUpdate);
       }
@@ -63,46 +74,56 @@ export default function UpdateSettingsScreen() {
     }
   };
 
+  useTVRemoteControl({
+    active: isTV && isScreenFocused && !loading && focusScopeStackLength === 0,
+    onUp: () => setFocusIdx((i) => Math.max(0, i - 1)),
+    onDown: () => setFocusIdx((i) => Math.min(updateButtonIdx, i + 1)),
+    onSelect: () => {
+      if (focusIdx < UPDATE_INTERVALS.length) {
+        handleIntervalSelect(UPDATE_INTERVALS[focusIdx].value);
+      } else if (!updating) {
+        handleManualUpdate();
+      }
+    },
+    onBack: () => router.back(),
+  });
+
   const formatLastUpdateTime = () => {
-    if (!lastUpdateTime) {
-      return "Never";
-    }
-    
+    if (!lastUpdateTime) return "Never";
     return new Date(lastUpdateTime).toLocaleString();
   };
 
-  // Render interval option based on platform
-  const renderIntervalOption = (interval: { label: string, value: number }, index: number) => {
+  const renderIntervalOption = (interval: { label: string; value: number }, index: number) => {
     const isSelected = selectedInterval === interval.value;
-    
+
     if (isTV) {
       return (
         <TVFocusable
           key={interval.value}
+          isSpatialFocused={focusIdx === index}
           style={[
             styles.intervalOption,
-            { 
+            {
               backgroundColor: colors.card,
-              padding: getSpacing(20)
+              padding: getSpacing(14),
             },
-            isSelected && { borderColor: colors.primary, borderWidth: 2 }
+            isSelected && { borderColor: colors.primary },
           ]}
+          focusedStyle={{ borderColor: colors.primary }}
           onPress={() => handleIntervalSelect(interval.value)}
-          nextFocusUp={index === 0 ? null : undefined}
-          isDefault={index === 0}
         >
-          <Text style={[
-            styles.intervalLabel, 
-            { 
-              color: colors.text,
-              fontSize: getFontSize(18)
-            }
-          ]}>
+          <Text
+            style={[
+              styles.intervalLabel,
+              {
+                color: colors.text,
+                fontSize: getFontSize(16),
+              },
+            ]}
+          >
             {interval.label}
           </Text>
-          {isSelected && (
-            <Check size={24} color={colors.primary} />
-          )}
+          {isSelected && <Check size={22} color={colors.primary} />}
         </TVFocusable>
       );
     }
@@ -112,57 +133,60 @@ export default function UpdateSettingsScreen() {
         key={interval.value}
         style={[
           styles.intervalOption,
-          { 
+          {
             backgroundColor: colors.card,
-            padding: isLarge ? 16 : 12
+            padding: isLarge ? 16 : 12,
           },
-          isSelected && { borderColor: colors.primary, borderWidth: 2 }
+          isSelected && { borderColor: colors.primary, borderWidth: 2 },
         ]}
         onPress={() => handleIntervalSelect(interval.value)}
       >
-        <Text style={[
-          styles.intervalLabel, 
-          { 
-            color: colors.text,
-            fontSize: isLarge ? 18 : 16
-          }
-        ]}>
+        <Text
+          style={[
+            styles.intervalLabel,
+            {
+              color: colors.text,
+              fontSize: isLarge ? 18 : 16,
+            },
+          ]}
+        >
           {interval.label}
         </Text>
-        {isSelected && (
-          <Check size={isLarge ? 24 : 20} color={colors.primary} />
-        )}
+        {isSelected && <Check size={isLarge ? 24 : 20} color={colors.primary} />}
       </Pressable>
     );
   };
 
-  // Render update button based on platform
   const renderUpdateButton = () => {
     if (isTV) {
       return (
         <TVFocusable
+          isSpatialFocused={focusIdx === updateButtonIdx}
           style={[
-            styles.updateButton, 
-            { 
+            styles.updateButton,
+            {
               backgroundColor: colors.primary,
-              padding: getSpacing(16)
-            }
+              padding: getSpacing(14),
+            },
           ]}
+          focusedStyle={{ borderColor: colors.text }}
           onPress={handleManualUpdate}
           disabled={updating}
         >
           {updating ? (
-            <ActivityIndicator size="small" color={colors.white} />
+            <ActivityIndicator size="small" color={inverted} />
           ) : (
             <>
-              <RefreshCw size={24} color={colors.white} style={styles.buttonIcon} />
-              <Text style={[
-                styles.updateButtonText, 
-                { 
-                  color: colors.white,
-                  fontSize: getFontSize(18)
-                }
-              ]}>
+              <RefreshCw size={22} color={inverted} style={styles.buttonIcon} />
+              <Text
+                style={[
+                  styles.updateButtonText,
+                  {
+                    color: inverted,
+                    fontSize: getFontSize(16),
+                  },
+                ]}
+              >
                 Update Now
               </Text>
             </>
@@ -174,27 +198,29 @@ export default function UpdateSettingsScreen() {
     return (
       <Pressable
         style={[
-          styles.updateButton, 
-          { 
+          styles.updateButton,
+          {
             backgroundColor: colors.primary,
-            padding: isLarge ? 16 : 12
-          }
+            padding: isLarge ? 16 : 12,
+          },
         ]}
         onPress={handleManualUpdate}
         disabled={updating}
       >
         {updating ? (
-          <ActivityIndicator size="small" color={colors.white} />
+          <ActivityIndicator size="small" color={inverted} />
         ) : (
           <>
-            <RefreshCw size={isLarge ? 24 : 20} color={colors.white} style={styles.buttonIcon} />
-            <Text style={[
-              styles.updateButtonText, 
-              { 
-                color: colors.white,
-                fontSize: isLarge ? 18 : 16
-              }
-            ]}>
+            <RefreshCw size={isLarge ? 24 : 20} color={inverted} style={styles.buttonIcon} />
+            <Text
+              style={[
+                styles.updateButtonText,
+                {
+                  color: inverted,
+                  fontSize: isLarge ? 18 : 16,
+                },
+              ]}
+            >
               Update Now
             </Text>
           </>
@@ -206,97 +232,106 @@ export default function UpdateSettingsScreen() {
   if (loading) {
     return (
       <View style={[styles.loadingContainer, { backgroundColor: colors.background }]}>
-        <ActivityIndicator size={(isTV || isLarge) ? "large" : "large"} color={colors.primary} />
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
 
   return (
-    <View style={[
-      styles.container, 
-      { 
-        backgroundColor: colors.background,
-        padding: (isTV || isLarge) ? getSpacing(24) : 16
-      }
-    ]}>
-      <ResponsiveLayout>
-        <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(32) }]}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? getFontSize(22) : 18,
-              marginBottom: (isTV || isLarge) ? getSpacing(16) : 8
-            }
-          ]}>
+    <ScrollView
+      style={[
+        styles.container,
+        {
+          backgroundColor: colors.background,
+        },
+      ]}
+      contentContainerStyle={{ padding: isTV || isLarge ? getSpacing(18) : 16 }}
+    >
+      <ResponsiveLayout includeSidebarOffset={false}>
+        <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(20) }]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              {
+                color: colors.text,
+                fontSize: isTV || isLarge ? getFontSize(20) : 18,
+                marginBottom: 8,
+              },
+            ]}
+          >
             Update Frequency
           </Text>
-          <Text style={[
-            styles.sectionDescription, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? getFontSize(16) : 14,
-              marginBottom: (isTV || isLarge) ? getSpacing(16) : 16
-            }
-          ]}>
+          <Text
+            style={[
+              styles.sectionDescription,
+              {
+                color: colors.textSecondary,
+                fontSize: isTV || isLarge ? getFontSize(14) : 14,
+                marginBottom: 12,
+              },
+            ]}
+          >
             Choose how often the app should check for playlist updates
           </Text>
-          
+
           {UPDATE_INTERVALS.map((interval, index) => renderIntervalOption(interval, index))}
         </View>
 
         <View style={styles.section}>
-          <Text style={[
-            styles.sectionTitle, 
-            { 
-              color: colors.text,
-              fontSize: (isTV || isLarge) ? getFontSize(22) : 18,
-              marginBottom: (isTV || isLarge) ? getSpacing(8) : 8
-            }
-          ]}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              {
+                color: colors.text,
+                fontSize: isTV || isLarge ? getFontSize(20) : 18,
+                marginBottom: 8,
+              },
+            ]}
+          >
             Manual Update
           </Text>
-          <Text style={[
-            styles.sectionDescription, 
-            { 
-              color: colors.textSecondary,
-              fontSize: (isTV || isLarge) ? getFontSize(16) : 14,
-              marginBottom: (isTV || isLarge) ? getSpacing(16) : 16
-            }
-          ]}>
+          <Text
+            style={[
+              styles.sectionDescription,
+              {
+                color: colors.textSecondary,
+                fontSize: isTV || isLarge ? getFontSize(14) : 14,
+                marginBottom: 12,
+              },
+            ]}
+          >
             Last checked: {formatLastUpdateTime()}
           </Text>
-          
+
           {renderUpdateButton()}
-          
+
           {updateSuccess !== null && (
-            <Text 
+            <Text
               style={[
-                styles.updateStatus, 
-                { 
+                styles.updateStatus,
+                {
                   color: updateSuccess ? colors.success : colors.error,
-                  fontSize: (isTV || isLarge) ? getFontSize(16) : 14,
-                  marginTop: (isTV || isLarge) ? getSpacing(16) : 16
-                }
+                  fontSize: isTV || isLarge ? getFontSize(15) : 14,
+                  marginTop: 14,
+                },
               ]}
             >
-              {updateSuccess 
-                ? "Playlists updated successfully!" 
+              {updateSuccess
+                ? "Playlists updated successfully!"
                 : "Failed to update playlists. Please try again."}
             </Text>
           )}
         </View>
-        
+
         <Footer />
       </ResponsiveLayout>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    padding: 16,
   },
   loadingContainer: {
     flex: 1,
@@ -320,7 +355,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     padding: 16,
-    borderRadius: 8,
+    borderRadius: 12,
     marginBottom: 8,
   },
   intervalLabel: {
@@ -331,7 +366,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     padding: 12,
-    borderRadius: 8,
+    borderRadius: 12,
     marginTop: 8,
   },
   buttonIcon: {
@@ -339,7 +374,7 @@ const styles = StyleSheet.create({
   },
   updateButtonText: {
     fontSize: 16,
-    fontWeight: "600",
+    fontWeight: "700",
   },
   updateStatus: {
     marginTop: 16,

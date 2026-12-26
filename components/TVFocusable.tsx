@@ -1,13 +1,11 @@
 import React, { useState, useRef, useImperativeHandle, useEffect } from "react";
-import { 
-  Pressable, 
-  StyleSheet, 
-  ViewStyle, 
+import {
+  Pressable,
+  StyleSheet,
+  ViewStyle,
   StyleProp,
   Animated,
   Platform,
-  View,
-  findNodeHandle
 } from "react-native";
 import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
 
@@ -26,12 +24,13 @@ interface TVFocusableProps {
   nextFocusLeft?: number | null | undefined;
   nextFocusRight?: number | null | undefined;
   testID?: string;
+  accessibilityLabel?: string;
 }
 
 interface FocusAnimatedContainerProps {
   isFocused: boolean;
-  style?: any;
-  focusedStyle?: any;
+  style?: StyleProp<ViewStyle>;
+  focusedStyle?: StyleProp<ViewStyle>;
   disabled?: boolean;
   testID?: string;
   children: React.ReactNode;
@@ -51,10 +50,10 @@ function FocusAnimatedContainer({
     Animated.spring(scaleAnim, {
       toValue: isFocused ? 1.05 : 1.0,
       friction: 7,
-      tension: 100,
+      tension: 110,
       useNativeDriver: true,
     }).start();
-  }, [isFocused]);
+  }, [isFocused, scaleAnim]);
 
   const animatedContainerStyle = {
     transform: [{ scale: scaleAnim }],
@@ -72,180 +71,212 @@ function FocusAnimatedContainer({
         disabled && { opacity: 0.5 },
       ]}
     >
-      <View style={styles.innerClippingContainer}>
-        {children}
-      </View>
+      {children}
     </Animated.View>
   );
 }
 
-export const TVFocusable = React.forwardRef<any, TVFocusableProps>(({
-  children,
-  style,
-  focusedStyle,
-  isDefault = false,
-  isSpatialFocused,
-  disabled = false,
-  onFocus,
-  onBlur,
-  onPress,
-  nextFocusDown,
-  nextFocusUp,
-  nextFocusLeft,
-  nextFocusRight,
-  testID,
-  ...props
-}: TVFocusableProps, ref) => {
-  const [isFocused, setIsFocused] = useState(false);
-  const localRef = useRef<any>(null);
-
-  useImperativeHandle(ref, () => ({
-    requestTVFocus: () => {
-      try {
-        console.log("[DOGGYTV] requestTVFocus called. Has requestTVFocus:", !!localRef.current?.requestTVFocus, "Has focus:", !!localRef.current?.focus);
-        if (localRef.current?.requestTVFocus) {
-          localRef.current.requestTVFocus();
-        } else if (localRef.current?.focus) {
-          localRef.current.focus();
-        }
-      } catch (e) {
-        console.log("Failed to request TV focus via imperative handle", e);
-      }
-    },
-    focus: () => {
-      try {
-        console.log("[DOGGYTV] focus called. Has requestTVFocus:", !!localRef.current?.requestTVFocus, "Has focus:", !!localRef.current?.focus);
-        if (localRef.current?.requestTVFocus) {
-          localRef.current.requestTVFocus();
-        } else if (localRef.current?.focus) {
-          localRef.current.focus();
-        }
-      } catch (e) {
-        console.log("Failed to focus via imperative handle", e);
-      }
-    },
-    getNativeTag: () => {
-      try {
-        return findNodeHandle(localRef.current);
-      } catch (e) {
-        console.log("Failed to find node handle in getNativeTag", e);
-        return null;
-      }
-    }
-  }));
-
-  const handleFocus = () => {
-    setIsFocused(true);
-    if (onFocus) onFocus();
+function splitFlexStyle(style: StyleProp<ViewStyle>): {
+  outerFlexStyle?: ViewStyle;
+  innerStyle: StyleProp<ViewStyle>;
+} {
+  const flat = StyleSheet.flatten(style);
+  if (!flat) return { innerStyle: style };
+  const outer: ViewStyle = {};
+  const rest: Record<string, any> = { ...flat };
+  if (flat.flex !== undefined) {
+    outer.flex = flat.flex;
+    delete rest.flex;
+  }
+  if (flat.flexGrow !== undefined) {
+    outer.flexGrow = flat.flexGrow;
+    delete rest.flexGrow;
+  }
+  if (flat.flexShrink !== undefined) {
+    outer.flexShrink = flat.flexShrink;
+    delete rest.flexShrink;
+  }
+  if (flat.flexBasis !== undefined) {
+    outer.flexBasis = flat.flexBasis;
+    delete rest.flexBasis;
+  }
+  if (flat.alignSelf !== undefined) {
+    outer.alignSelf = flat.alignSelf;
+    delete rest.alignSelf;
+  }
+  const hasOuterFlex = Object.keys(outer).length > 0;
+  if (outer.flex !== undefined || outer.flexGrow !== undefined) {
+    rest.alignSelf = "stretch";
+  }
+  return {
+    outerFlexStyle: hasOuterFlex ? outer : undefined,
+    innerStyle: rest as ViewStyle,
   };
+}
 
-  const handleBlur = () => {
-    setIsFocused(false);
-    if (onBlur) onBlur();
-  };
-
-  const isTV = isTVDevice() || isGoogleTV();
-
-  // Keep native DOM and TV focus strictly in sync with spatial focus state
-  useEffect(() => {
-    if (isSpatialFocused && localRef.current) {
-      if (Platform.OS === "web") {
-        try {
-          localRef.current.focus?.();
-        } catch (e) {}
-      } else if (isTV) {
-        try {
-          localRef.current.requestTVFocus?.();
-        } catch (e) {}
-      }
-    }
-  }, [isSpatialFocused, isTV]);
-
-  if (isTV) {
-    const tvPressableProps: any = {
-      ref: localRef,
-      focusable: !disabled,
-      accessible: true,
-      hasTVPreferredFocus: isDefault,
-      disabled,
-      onFocus: handleFocus,
-      onBlur: handleBlur,
-      onPress: disabled ? undefined : onPress,
+export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
+  (
+    {
+      children,
+      style,
+      focusedStyle,
+      isDefault = false,
+      isSpatialFocused,
+      disabled = false,
+      onFocus,
+      onBlur,
+      onPress,
+      nextFocusDown,
+      nextFocusUp,
+      nextFocusLeft,
+      nextFocusRight,
       testID,
-      nextFocusDown: nextFocusDown ?? undefined,
-      nextFocusUp: nextFocusUp ?? undefined,
-      nextFocusLeft: nextFocusLeft ?? undefined,
-      nextFocusRight: nextFocusRight ?? undefined,
-      style: styles.pressableWrapper,
-      ...props,
+      ...props
+    }: TVFocusableProps,
+    ref
+  ) => {
+    const [isFocused, setIsFocused] = useState(false);
+    const localRef = useRef<any>(null);
+
+    useImperativeHandle(ref, () => ({
+      focus: () => {
+        if (Platform.OS === "web") {
+          try {
+            localRef.current?.focus?.();
+          } catch {
+            // Ignore web focus error
+          }
+        }
+      },
+    }));
+
+    const handleFocus = () => {
+      setIsFocused(true);
+      if (onFocus) onFocus();
     };
 
+    const handleBlur = () => {
+      setIsFocused(false);
+      if (onBlur) onBlur();
+    };
+
+    const isTV = isTVDevice() || isGoogleTV();
+    const { outerFlexStyle, innerStyle } = splitFlexStyle(style);
+
+    // Sync DOM focus on web when spatial focus moves.
+    // On native Android TV, D-pad events are owned by the JS Focus Scope engine
+    // via MainActivity.kt dispatchKeyEvent, so we do NOT fight it with native focus calls.
+    useEffect(() => {
+      if (isSpatialFocused && Platform.OS === "web" && localRef.current) {
+        try {
+          localRef.current.focus?.();
+        } catch {
+          // Ignore focus errors
+        }
+      }
+    }, [isSpatialFocused]);
+
+    if (isTV) {
+      const tvPressableProps: any = {
+        ref: localRef,
+        focusable: !disabled,
+        accessible: true,
+        hasTVPreferredFocus: isDefault,
+        disabled,
+        onFocus: handleFocus,
+        onBlur: handleBlur,
+        onPress: disabled ? undefined : onPress,
+        testID,
+        nextFocusDown: nextFocusDown ?? undefined,
+        nextFocusUp: nextFocusUp ?? undefined,
+        nextFocusLeft: nextFocusLeft ?? undefined,
+        nextFocusRight: nextFocusRight ?? undefined,
+        style: outerFlexStyle
+          ? [styles.pressableWrapper, outerFlexStyle]
+          : styles.pressableWrapper,
+        ...props,
+      };
+
+      return (
+        <Pressable {...tvPressableProps}>
+          {({ focused }: { focused?: boolean }) => {
+            const nativeFocused = typeof focused === "boolean" ? focused : isFocused;
+            const activeFocus =
+              typeof isSpatialFocused === "boolean"
+                ? isSpatialFocused
+                : Boolean(nativeFocused);
+            return (
+              <FocusAnimatedContainer
+                isFocused={activeFocus}
+                style={innerStyle}
+                focusedStyle={focusedStyle}
+                disabled={disabled}
+                testID={testID}
+              >
+                {typeof children === "function"
+                  ? children({ focused: activeFocus })
+                  : children}
+              </FocusAnimatedContainer>
+            );
+          }}
+        </Pressable>
+      );
+    }
+
     return (
-      <Pressable {...tvPressableProps}>
-        {({ focused }: { focused?: boolean }) => {
-          const activeFocus = isSpatialFocused !== undefined 
-            ? isSpatialFocused 
-            : (typeof focused === "boolean" ? focused : isFocused);
-          return (
-            <FocusAnimatedContainer
-              isFocused={activeFocus}
-              style={style}
-              focusedStyle={focusedStyle}
-              disabled={disabled}
-              testID={testID}
-            >
-              {typeof children === "function" ? children({ focused: activeFocus }) : children}
-            </FocusAnimatedContainer>
-          );
+      <Pressable
+        ref={localRef}
+        style={(state: any) => {
+          const nativeFocused = typeof state?.focused === "boolean" ? state.focused : isFocused;
+          const activeFocus = Boolean(isSpatialFocused || nativeFocused);
+          return [
+            styles.container,
+            style,
+            activeFocus && styles.activeFocusedContainer,
+            activeFocus && focusedStyle,
+            disabled && { opacity: 0.5 },
+          ];
+        }}
+        onPress={disabled ? undefined : onPress}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+        disabled={disabled}
+        testID={testID}
+        {...props}
+      >
+        {(state: any) => {
+          const nativeFocused = typeof state?.focused === "boolean" ? state.focused : isFocused;
+          const activeFocus = Boolean(isSpatialFocused || nativeFocused);
+          return typeof children === "function"
+            ? children({ focused: activeFocus })
+            : children;
         }}
       </Pressable>
     );
   }
+);
 
-  return (
-    <Pressable
-      ref={localRef}
-      style={[
-        styles.container,
-        style,
-        disabled && { opacity: 0.5 },
-      ]}
-      onPress={disabled ? undefined : onPress}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      disabled={disabled}
-      testID={testID}
-      {...props}
-    >
-      {typeof children === "function" ? children({ focused: false }) : children}
-    </Pressable>
-  );
-});
+TVFocusable.displayName = "TVFocusable";
 
 const styles = StyleSheet.create({
   pressableWrapper: {
-    // Pressable wrapper must be visible so that children aren't clipped during scale
     overflow: "visible",
     ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : {}),
   },
   container: {
     borderWidth: 2.5,
     borderColor: "transparent",
-    borderRadius: 16,
-    backgroundColor: "transparent",
+    borderRadius: 14,
     overflow: "visible",
     ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : {}),
   },
   activeFocusedContainer: {
     borderColor: "#FFB338", // Puppy Honey Gold (10.1:1 AAA)
     borderWidth: 2.5,
-    borderRadius: 16,
-    backgroundColor: "rgba(255, 179, 56, 0.08)",
-    ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : {}),
-  },
-  innerClippingContainer: {
-    width: "100%",
     borderRadius: 14,
-    overflow: "hidden",
+    zIndex: 20,
+    ...(Platform.OS === "web"
+      ? { outlineStyle: "none", outlineWidth: 0 }
+      : {}),
   },
 });

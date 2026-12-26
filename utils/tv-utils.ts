@@ -6,11 +6,33 @@ export function isTVDevice(): boolean {
     return true;
   }
   
-  // Additional check for Android TV/Google TV
+  // Detection for Android TV, Fire TV, Google TV
   if (Platform.OS === "android") {
-    const { width, height } = Dimensions.get("window");
-    // Most TV screens are large and have specific aspect ratios
-    return width >= 960 && height >= 540;
+    const constants = (Platform.constants as any) || {};
+    const brand = (constants.Brand || "").toLowerCase();
+    const model = (constants.Model || "").toLowerCase();
+    const manufacturer = (constants.Manufacturer || "").toLowerCase();
+    const uiMode = (constants.uiMode || "").toLowerCase();
+    
+    // Explicit Fire TV detection (AFT* models, Amazon brand/manufacturer)
+    if (
+      brand.includes("amazon") || 
+      manufacturer.includes("amazon") || 
+      model.startsWith("aft") || 
+      uiMode === "tv"
+    ) {
+      return true;
+    }
+
+    const { width: windowWidth, height: windowHeight } = Dimensions.get("window");
+    const { width: screenWidth, height: screenHeight } = Dimensions.get("screen");
+    const w = Math.max(windowWidth, screenWidth);
+    const h = Math.min(windowHeight, screenHeight);
+    
+    // Landscape Android with wide aspect ratio (typical 16:9 TV/set-top box)
+    if (w >= 800 && h >= 400 && (w / h) >= 1.4) {
+      return true;
+    }
   }
 
   // Support TV simulation on Web for local desktop testing
@@ -42,12 +64,13 @@ export function isGoogleTV(): boolean {
     return true;
   }
   
-  // Additional heuristics for Google TV
+  // Additional heuristics for Google TV / Fire TV (960x540 dp at xhdpi)
   if (Platform.OS === "android") {
     const { width, height } = Dimensions.get("window");
-    // Google TV typically has 16:9 aspect ratio and large screen
-    const aspectRatio = width / height;
-    return (width >= 1280 && aspectRatio >= 1.7 && aspectRatio <= 1.8);
+    const w = Math.max(width, height);
+    const h = Math.min(width, height);
+    const aspectRatio = h > 0 ? w / h : 0;
+    return width >= 900 && aspectRatio >= 1.5;
   }
   
   return false;
