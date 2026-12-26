@@ -1,10 +1,28 @@
 import { renderHook, act } from "@testing-library/react-native";
+import { Platform } from "react-native";
 import { useSpatialNavigation } from "../useSpatialNavigation";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
 
 jest.mock("@/utils/tv-utils", () => ({
   isTVDevice: jest.fn().mockReturnValue(true),
   isGoogleTV: jest.fn().mockReturnValue(false),
 }));
+
+beforeAll(() => {
+  global.window = {
+    addEventListener: jest.fn(),
+    removeEventListener: jest.fn(),
+  } as any;
+});
+
+beforeEach(() => {
+  jest.replaceProperty(Platform, "OS", "web");
+  useTVNavigationStore.setState({
+    activeZone: "content",
+    sidebarIndex: 0,
+    focusScopeStack: [],
+  });
+});
 
 describe("useSpatialNavigation hook", () => {
   const mockOnSelect00 = jest.fn();
@@ -92,5 +110,93 @@ describe("useSpatialNavigation hook", () => {
       result.current.handleSelect();
     });
     expect(mockOnSelect01).toHaveBeenCalledTimes(1);
+  });
+
+  it("should clamp focus when rows shrink", () => {
+    const initialRows = [
+      { row: 0, itemCount: 5, onSelects: [] },
+      { row: 1, itemCount: 4, onSelects: [] },
+    ];
+    const { result, rerender } = renderHook(
+      ({ rows }) => useSpatialNavigation({ enabled: true, rows, initialRow: 1, initialCol: 3 }),
+      { initialProps: { rows: initialRows } }
+    );
+
+    expect(result.current.focusedRow).toBe(1);
+    expect(result.current.focusedCol).toBe(3);
+
+    rerender({ rows: [{ row: 0, itemCount: 2, onSelects: [] }] });
+    expect(result.current.focusedRow).toBe(0);
+    expect(result.current.focusedCol).toBe(0);
+  });
+
+  it("should call onFocusCol and onMenu callbacks", () => {
+    const onFocusCol = jest.fn();
+    const onMenu01 = jest.fn();
+    const rows = [
+      {
+        row: 0,
+        itemCount: 3,
+        onFocusCol,
+        onMenus: [jest.fn(), onMenu01, jest.fn()],
+      },
+    ];
+
+    const { result } = renderHook(() => useSpatialNavigation({ enabled: true, rows }));
+
+    act(() => {
+      result.current.handleRight();
+    });
+    expect(onFocusCol).toHaveBeenCalledWith(1);
+
+    act(() => {
+      result.current.handleMenu();
+    });
+    expect(onMenu01).toHaveBeenCalledTimes(1);
+  });
+
+  it("should pause item focus reporting when a modal focusScope is pushed", () => {
+    const { result } = renderHook(() =>
+      useSpatialNavigation({ enabled: true, rows: testRows })
+    );
+    expect(result.current.isItemFocused(0, 0)).toBe(true);
+
+    act(() => {
+      useTVNavigationStore.getState().pushFocusScope("channel-context-menu");
+    });
+    expect(result.current.isItemFocused(0, 0)).toBe(false);
+
+    act(() => {
+      useTVNavigationStore.getState().popFocusScope("channel-context-menu");
+    });
+    expect(result.current.isItemFocused(0, 0)).toBe(true);
+  });
+
+  it("should navigate to sidebar from col 0, scroll with rowOffsetsRef, and invoke fallback onMenu", () => {
+    const onNavigateToSidebar = jest.fn();
+    const onMenu = jest.fn();
+    const scrollTo = jest.fn();
+    const scrollViewRef = { current: { scrollTo } } as any;
+    const rowOffsetsRef = { current: { 0: 0, 1: 420 } };
+
+    const { result } = renderHook(() =>
+      useSpatialNavigation({
+        enabled: true,
+        rows: testRows,
+        scrollViewRef,
+        rowOffsetsRef,
+        onNavigateToSidebar,
+        onMenu,
+      })
+    );
+
+    act(() => { result.current.handleDown(); });
+    expect(scrollTo).toHaveBeenCalledWith({ y: 380, animated: true });
+    act(() => { result.current.handleMenu(); });
+    expect(onMenu).toHaveBeenCalledWith(1, 0);
+    act(() => { result.current.handleLeft(); });
+    expect(onNavigateToSidebar).toHaveBeenCalledTimes(1);
+    act(() => { result.current.setItemFocus(0, 2); });
+    expect(result.current.focusedCol).toBe(2);
   });
 });

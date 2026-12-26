@@ -4,6 +4,9 @@ import {
   isLargeScreen, 
   isLandscapeMode, 
   isGoogleTV, 
+  isLeanbackSupported,
+  getTVFocusProperties,
+  getPlatformStyles,
   getFontSize, 
   getSpacing,
   getGridColumns,
@@ -148,6 +151,31 @@ describe("tv-utils", () => {
     it("should return column for mobile", () => {
       (Dimensions.get as jest.Mock).mockReturnValue({ width: 360 });
       expect(getLayoutDirection()).toBe("column");
+    });
+  });
+
+  describe("Fire TV constants, leanback, focus props, and platform styles", () => {
+    it("detects Amazon Fire TV via Platform.constants", () => {
+      Platform.isTV = false;
+      (Platform as any).constants = { Brand: "Amazon", Model: "AFTMM" };
+      expect(isTVDevice()).toBe(true);
+      expect(isLeanbackSupported()).toBe(true);
+      expect(getTVFocusProperties(true)).toMatchObject({ hasTVPreferredFocus: true, accessible: true });
+      expect(getPlatformStyles("tv", "mob")).toBe("tv");
+      delete (Platform as any).constants;
+    });
+
+    it("returns empty focus props and mobile styles on phone", () => {
+      Platform.isTV = false;
+      expect(getTVFocusProperties(false)).toEqual({});
+      expect(getPlatformStyles("tv", "mob")).toBe("mob");
+    });
+
+    it("detects Fire TV 960x540dp in isGoogleTV", () => {
+      Platform.OS = "android";
+      Platform.isTV = false;
+      (Dimensions.get as jest.Mock).mockReturnValue({ width: 960, height: 540 });
+      expect(isGoogleTV()).toBe(true);
     });
   });
 });

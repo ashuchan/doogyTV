@@ -1,0 +1,168 @@
+import {
+  parseM3u,
+  fetchM3uPlaylist,
+  isSafeHttpUrl,
+  isPrivateOrLoopbackHost,
+  canUseCorsProxy,
+} from "../m3u-parser";
+
+describe("m3u-parser", () => {
+  const sampleM3u = `#EXTM3U
+#EXTINF:-1 tvg-logo="https://example.com/a.png" tvg-id="a1" tvg-name="Alpha" group-title="News",Alpha News
+https://example.com/alpha.m3u8
+#EXTINF:-1 group-title="",Beta Sports
+#EXTGRP:Sports
+https://example.com/beta.m3u8
+#EXTINF:-1,
+https://example.com/unnamed.m3u8
+#EXTINF:-1 group-title="News",Alpha News
+https://example.com/alpha.m3u8`;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("generates deterministic channel IDs across repeated parses", () => {
+    const first = parseM3u(sampleM3u);
+    const second = parseM3u(sampleM3u);
+
+    expect(first).toHaveLength(4);
+    expect(first.map((c) => c.id)).toEqual(second.map((c) => c.id));
+    expect(first[0].id.startsWith("ch-")).toBe(true);
+    expect(first[1].category).toBe("Sports");
+    expect(first[2].name).toBe("Live Stream 3");
+  });
+
+  it("assigns distinct IDs for duplicate entries with the same URL and name", () => {
+    const parsed = parseM3u(sampleM3u);
+    expect(parsed[0].id).not.toBe(parsed[3].id);
+  });
+
+  it("throws on invalid M3U format and respects maxChannels", () => {
+    expect(() => parseM3u("not a playlist")).toThrow("Invalid M3U format");
+    expect(parseM3u(sampleM3u, 2)).toHaveLength(2);
+  });
+
+  it("validates URL schemes strictly", () => {
+    expect(isSafeHttpUrl("https://example.com/p.m3u")).toBe(true);
+    expect(isSafeHttpUrl("http://example.com/p.m3u")).toBe(true);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeHttpUrl("not-a-url")).toBe(false);
+  });
+
+  it("drops non-http(s) stream URLs and unsafe tvg-logo values during parseM3u", () => {
+    const mixed = `#EXTM3U
+#EXTINF:-1 tvg-logo="javascript:alert(1)" group-title="News",Unsafe Logo
+https://example.com/safe.m3u8
+#EXTINF:-1,JS Stream
+javascript:alert(1)
+#EXTINF:-1,File Stream
+file:///etc/passwd
+#EXTINF:-1,Data Stream
+data:text/plain,evil
+#EXTINF:-1 tvg-logo="https://example.com/ok.png",Safe Both
+http://example.com/ok.m3u8`;
+
+    const parsed = parseM3u(mixed);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].name).toBe("Unsafe Logo");
+    expect(parsed[0].logo).toBeUndefined();
+    expect(parsed[1].name).toBe("Safe Both");
+    expect(parsed[1].logo).toBe("https://example.com/ok.png");
+  });
+
+  it("blocks corsproxy fallback for credentialed, tokenized, private, loopback, or unsafe URLs", () => {
+    expect(canUseCorsProxy("https://iptv-org.github.io/iptv/index.m3u")).toBe(true);
+    expect(canUseCorsProxy("https://user:pass@example.com/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?token=secret")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?access_token=abc")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?jwt=abc")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?sig=abc")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?secret=abc")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?session=abc")).toBe(false);
+    expect(canUseCorsProxy("https://example.com/list.m3u?sid=abc")).toBe(false);
+    expect(canUseCorsProxy("https://corsproxy.io/?url=https://a.com")).toBe(false);
+    expect(canUseCorsProxy("https://sub.corsproxy.io/x.m3u")).toBe(false);
+    expect(canUseCorsProxy("file:///etc/passwd")).toBe(false);
+    expect(canUseCorsProxy("http://localhost:8080/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://127.0.0.1/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://192.168.1.5/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://10.0.0.1/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://172.16.0.1/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::1]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::ffff:127.0.0.1]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::ffff:192.168.1.5]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::ffff:10.0.0.1]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::ffff:172.16.0.1]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("http://[::ffff:169.254.169.254]/list.m3u")).toBe(false);
+    expect(canUseCorsProxy("https://fc2.com/list.m3u")).toBe(true);
+    expect(canUseCorsProxy("https://fcdn.example.com/list.m3u")).toBe(true);
+    expect(canUseCorsProxy("invalid")).toBe(false);
+    expect(isPrivateOrLoopbackHost("")).toBe(true);
+    expect(isPrivateOrLoopbackHost("printer.local")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fe80::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fc00::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fd12::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fcdn.example.com")).toBe(false);
+    expect(isPrivateOrLoopbackHost("fc2.com")).toBe(false);
+    expect(isPrivateOrLoopbackHost("example.com")).toBe(false);
+  });
+
+  it("fetchM3uPlaylist rejects invalid schemes before fetching", async () => {
+    await expect(fetchM3uPlaylist("file:///secret.m3u")).rejects.toThrow(
+      "Invalid playlist URL"
+    );
+  });
+
+  it("fetchM3uPlaylist fetches and parses a valid playlist", async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      text: async () => sampleM3u,
+    });
+    (global as any).fetch = mockFetch;
+
+    const playlist = await fetchM3uPlaylist("https://example.com/my_list.m3u", undefined, "p1");
+    expect(playlist.id).toBe("p1");
+    expect(playlist.name).toBe("my list");
+    expect(playlist.channels).toHaveLength(4);
+  });
+
+  it("fetchM3uPlaylist throws on non-ok HTTP status", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    (global as any).fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      statusText: "Not Found",
+    });
+
+    await expect(fetchM3uPlaylist("https://example.com/missing.m3u")).rejects.toThrow("404");
+  });
+
+  it("fetchM3uPlaylist does not proxy credentialed URL on network error", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const mockFetch = jest.fn().mockRejectedValue(new Error("CORS"));
+    (global as any).fetch = mockFetch;
+
+    await expect(
+      fetchM3uPlaylist("https://alice:secret@example.com/private.m3u")
+    ).rejects.toThrow("CORS");
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetchM3uPlaylist falls back to corsproxy for public URL on web network error", async () => {
+    (global as any).window = (global as any).window || {};
+    const mockFetch = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("CORS"))
+      .mockResolvedValueOnce({ ok: true, text: async () => sampleM3u });
+    (global as any).fetch = mockFetch;
+
+    const playlist = await fetchM3uPlaylist("https://iptv-org.github.io/iptv/index.m3u");
+    expect(playlist.channels).toHaveLength(4);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1][0]).toContain("corsproxy.io");
+  });
+});

@@ -1,0 +1,194 @@
+import React from "react";
+import { DeviceEventEmitter, Platform } from "react-native";
+import { render, act } from "@testing-library/react-native";
+import SettingsScreen from "../(tabs)/settings";
+import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import * as tvUtils from "@/utils/tv-utils";
+
+const mockPush = jest.fn();
+const mockToggleTheme = jest.fn();
+
+jest.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+}));
+
+jest.mock("expo-router", () => ({
+  useRouter: () => ({ push: mockPush }),
+}));
+
+jest.mock("@/context/theme-context", () => ({
+  useTheme: () => ({
+    theme: "dark",
+    toggleTheme: mockToggleTheme,
+    colors: {
+      background: "#12131C",
+      card: "#1E1F2E",
+      border: "rgba(255,255,255,0.1)",
+      primary: "#FFB338",
+      error: "#FF5C5C",
+      text: "#FFF8F0",
+      textSecondary: "#A59E98",
+      textInverted: "#12131C",
+      white: "#FFFFFF",
+    },
+  }),
+}));
+
+describe("SettingsScreen", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p1",
+          name: "Main List",
+          url: "https://example.com/list.m3u",
+          channels: [],
+          lastUpdated: Date.now(),
+        },
+      ],
+      loading: false,
+      error: null,
+    });
+  });
+
+  it("supports TV D-pad navigation across theme, add playlist, playlist actions, update settings, and about", () => {
+    const { getByText } = render(<SettingsScreen />);
+    expect(getByText("Dark Mode: On")).toBeTruthy();
+
+    // Row 0: toggle dark mode
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockToggleTheme).toHaveBeenCalledTimes(1);
+
+    // Row 1: Add Playlist
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/settings/add-playlist");
+
+    // Row 2: playlist row (refresh/delete) -> right (Col 1) -> left (Col 0) -> right (Col 1) -> delete removes playlist
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(usePlaylistStore.getState().playlists).toHaveLength(0);
+
+    // Left escapes to sidebar index 4
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    expect(useTVNavigationStore.getState().activeZone).toBe("sidebar");
+    expect(useTVNavigationStore.getState().sidebarIndex).toBe(4);
+  });
+
+  it("renders Restore Demo Playlist when empty and mobile layout", () => {
+    usePlaylistStore.setState({ playlists: [] });
+    const { getByText } = render(<SettingsScreen />);
+    expect(getByText("Restore Demo Playlist")).toBeTruthy();
+
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [
+          { id: "p1", name: "Mobile List", url: "https://a.com/m.m3u", channels: [], lastUpdated: 0 },
+        ],
+      });
+    });
+    const mobile = render(<SettingsScreen />);
+    expect(mobile.getByText("Mobile List")).toBeTruthy();
+    expect(mobile.getByText("Dark Mode")).toBeTruthy();
+  });
+
+  it("navigates to Update Settings and About via TV D-pad and handles Restore Demo press", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    const fetchMock = jest.fn().mockResolvedValue(undefined);
+    usePlaylistStore.setState({ playlists: [], fetchPlaylists: fetchMock });
+
+    const { getByText } = render(<SettingsScreen />);
+    fireEvent.press(getByText("Restore Demo Playlist"));
+    expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+
+    // Move Down across Theme (0) -> Add (1) -> Playlist (2) -> Update Settings (3) -> Select
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(mockPush).toHaveBeenCalledWith("/settings/update-settings");
+
+    // Down to About (4) -> Select
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(mockPush).toHaveBeenCalledWith("/settings/about");
+
+    // Mobile playlist refresh & delete
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [{ id: "p-m", name: "Mob", url: "https://a.com/m.m3u", channels: [], lastUpdated: 1 }],
+        fetchPlaylists: fetchMock,
+      });
+    });
+    const mob = render(<SettingsScreen />);
+    expect(mob.getByText("Mob")).toBeTruthy();
+    fireEvent.press(mob.getByText("Update Settings"));
+    expect(mockPush).toHaveBeenCalledWith("/settings/update-settings");
+  });
+
+  it("refreshes playlist via TV Select (Row 2 Col 0) and restores demo playlist on mobile", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    const fetchMock = jest.fn().mockResolvedValue(undefined);
+    usePlaylistStore.setState({
+      playlists: [
+        { id: "p1", name: "Main List", url: "https://example.com/list.m3u", channels: [], lastUpdated: Date.now() },
+      ],
+      loading: false,
+      fetchPlaylists: fetchMock,
+    });
+
+    const tv = render(<SettingsScreen />);
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(fetchMock).toHaveBeenCalledWith("p1");
+    tv.unmount();
+
+    // Mobile Restore Demo Playlist button press
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+    usePlaylistStore.setState({ playlists: [] });
+    const mob = render(<SettingsScreen />);
+    fireEvent.press(mob.getByText("Restore Demo Playlist"));
+    expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+    mob.unmount();
+  });
+});

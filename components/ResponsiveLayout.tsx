@@ -5,45 +5,58 @@ import { isLargeScreen, getContentMaxWidth, isTVDevice, isGoogleTV } from "@/uti
 interface ResponsiveLayoutProps {
   children: React.ReactNode;
   style?: ViewStyle;
+  includeSidebarOffset?: boolean;
 }
 
-export function ResponsiveLayout({ children, style }: ResponsiveLayoutProps) {
+export function ResponsiveLayout({
+  children,
+  style,
+  includeSidebarOffset = true,
+}: ResponsiveLayoutProps) {
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const isLarge = isLargeScreen();
   const isTV = isTVDevice() || isGoogleTV();
-  const isLandscape = dimensions.width > dimensions.height;
-  
+
   // Listen for dimension changes
   useEffect(() => {
     const subscription = Dimensions.addEventListener("change", ({ window }) => {
       setDimensions(window);
     });
-    
+
     return () => subscription.remove();
   }, []);
-  
-  // For TV devices, we want to use the full width but shift content right to fit the collapsed vertical sidebar
+
+  // For TV devices: offset left by the collapsed 70px sidebar when mounted inside tabs,
+  // or use symmetric TV overscan-safe horizontal padding on standalone stack screens.
   const tvStyle: ViewStyle = {
+    flex: 1,
     width: "100%",
     maxWidth: "100%",
-    paddingLeft: 70, // Clear the collapsed sidebar space
-    paddingRight: 10,
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingLeft: includeSidebarOffset ? 76 : 32,
+    paddingRight: includeSidebarOffset ? 24 : 32,
+    paddingTop: 12,
+    paddingBottom: 16,
   };
-  
+
+  // Prevent unused-var lint warnings while reacting to window resizes
+  void dimensions;
+
   return (
-    <View style={[
-      styles.container,
-      isLarge && !isTV && styles.largeContainer,
-      isTV && tvStyle,
-      style
-    ]}>
-      <View style={[
-        styles.content,
-        isLarge && !isTV && { maxWidth: getContentMaxWidth() },
-        isTV && { width: "100%" },
-      ]}>
+    <View
+      style={[
+        styles.container,
+        isLarge && !isTV && styles.largeContainer,
+        isTV && tvStyle,
+        style,
+      ]}
+    >
+      <View
+        style={[
+          styles.content,
+          isLarge && !isTV && { maxWidth: getContentMaxWidth() },
+          isTV && { width: "100%" },
+        ]}
+      >
         {children}
       </View>
     </View>
@@ -73,43 +86,25 @@ interface ResponsiveGridProps {
 export function ResponsiveGrid({ children, style, itemStyle }: ResponsiveGridProps) {
   const isLarge = isLargeScreen();
   const isTV = isTVDevice() || isGoogleTV();
-  
-  // Convert children to array
+
   const childrenArray = React.Children.toArray(children);
-  
-  const gridStyles = StyleSheet.create({
-    grid: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-    },
-    largeGrid: {
-      justifyContent: "flex-start",
-    },
-    tvGrid: {
-      justifyContent: "space-between",
-    },
-    gridItem: {
-      padding: 8,
-    },
-    tvGridItem: {
-      padding: 12,
-    }
-  });
-  
+
   return (
-    <View style={[
-      gridStyles.grid,
-      isLarge && gridStyles.largeGrid,
-      isTV && gridStyles.tvGrid,
-      style
-    ]}>
+    <View
+      style={[
+        gridStyles.grid,
+        isLarge && gridStyles.largeGrid,
+        isTV && gridStyles.tvGrid,
+        style,
+      ]}
+    >
       {childrenArray.map((child, index) => (
-        <View 
-          key={index} 
+        <View
+          key={index}
           style={[
-            gridStyles.gridItem, 
+            gridStyles.gridItem,
             isTV && gridStyles.tvGridItem,
-            itemStyle
+            itemStyle,
           ]}
         >
           {child}
@@ -118,3 +113,22 @@ export function ResponsiveGrid({ children, style, itemStyle }: ResponsiveGridPro
     </View>
   );
 }
+
+const gridStyles = StyleSheet.create({
+  grid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+  },
+  largeGrid: {
+    justifyContent: "flex-start",
+  },
+  tvGrid: {
+    justifyContent: "space-between",
+  },
+  gridItem: {
+    padding: 8,
+  },
+  tvGridItem: {
+    padding: 12,
+  },
+});

@@ -1,6 +1,6 @@
 import { renderHook } from "@testing-library/react-native";
 import { useTVRemoteControl } from "../useTVRemoteControl";
-import { Platform } from "react-native";
+import { Platform, DeviceEventEmitter } from "react-native";
 
 // Mock the window global for react-native environment
 const mockAddEventListener = jest.fn();
@@ -14,13 +14,6 @@ beforeAll(() => {
 });
 
 describe("useTVRemoteControl", () => {
-  const mockEnable = jest.fn();
-  const mockDisable = jest.fn();
-  const mockEventHandler = {
-    enable: mockEnable,
-    disable: mockDisable,
-  };
-
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -76,15 +69,13 @@ describe("useTVRemoteControl", () => {
     renderHook(() =>
       useTVRemoteControl({
         active: false,
-        eventHandler: mockEventHandler,
       })
     );
 
     expect(mockAddEventListener).not.toHaveBeenCalled();
-    expect(mockEnable).not.toHaveBeenCalled();
   });
 
-  it("should setup and trigger TVEventHandler on Native platforms", () => {
+  it("should setup DeviceEventEmitter listener on Native platforms and handle TV key events", () => {
     jest.replaceProperty(Platform, "OS", "android");
 
     const onUp = jest.fn();
@@ -93,6 +84,13 @@ describe("useTVRemoteControl", () => {
     const onRight = jest.fn();
     const onSelect = jest.fn();
     const onBack = jest.fn();
+    const onMenu = jest.fn();
+
+    // Spy on DeviceEventEmitter.addListener to capture the registered callback
+    const mockRemove = jest.fn();
+    const addListenerSpy = jest.spyOn(DeviceEventEmitter, "addListener").mockReturnValue({
+      remove: mockRemove,
+    } as any);
 
     const { unmount } = renderHook(() =>
       useTVRemoteControl({
@@ -102,13 +100,13 @@ describe("useTVRemoteControl", () => {
         onRight,
         onSelect,
         onBack,
+        onMenu,
         active: true,
-        eventHandler: mockEventHandler,
       })
     );
 
-    expect(mockEnable).toHaveBeenCalled();
-    const eventHandlerCallback = mockEnable.mock.calls[0][1];
+    expect(addListenerSpy).toHaveBeenCalledWith("onTVKeyEvent", expect.any(Function));
+    const eventCallback = addListenerSpy.mock.calls[0][1];
 
     const nativeEvents = {
       up: onUp,
@@ -117,14 +115,149 @@ describe("useTVRemoteControl", () => {
       right: onRight,
       select: onSelect,
       back: onBack,
+      menu: onMenu,
     };
 
     Object.entries(nativeEvents).forEach(([eventType, callback]) => {
-      eventHandlerCallback(null, { eventType });
+      eventCallback({ eventType, keyCode: 0 });
       expect(callback).toHaveBeenCalled();
     });
 
     unmount();
-    expect(mockDisable).toHaveBeenCalled();
+    expect(mockRemove).toHaveBeenCalled();
+
+    addListenerSpy.mockRestore();
+  });
+
+  it("should make onMenu and onOptions mutually exclusive on native menu events", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const mockRemove = jest.fn();
+    const addListenerSpy = jest.spyOn(DeviceEventEmitter, "addListener").mockReturnValue({
+      remove: mockRemove,
+    } as any);
+
+    const onMenu = jest.fn();
+    const onOptions = jest.fn();
+    renderHook(() =>
+      useTVRemoteControl({ onMenu, onOptions, active: true })
+    );
+
+    const cb = addListenerSpy.mock.calls[0][1];
+    cb({ eventType: "menu", keyCode: 82 });
+    expect(onMenu).toHaveBeenCalledTimes(1);
+    expect(onOptions).not.toHaveBeenCalled();
+
+    addListenerSpy.mockRestore();
+  });
+
+  it("should handle web menu/options/space/backspace keys and ignore input targets", () => {
+    jest.replaceProperty(Platform, "OS", "web");
+    const onMenu = jest.fn();
+    const onOptions = jest.fn();
+    const onSelect = jest.fn();
+    const onBack = jest.fn();
+
+    renderHook(() =>
+      useTVRemoteControl({ onMenu, onOptions, onSelect, onBack, active: true })
+    );
+
+    const cb = mockAddEventListener.mock.calls[0][1];
+    // Input element should be ignored
+    cb({ key: "ArrowUp", target: { tagName: "INPUT" }, preventDefault: jest.fn() });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    cb({ key: "m", preventDefault: jest.fn() });
+    cb({ key: "o", preventDefault: jest.fn() });
+    cb({ key: " ", preventDefault: jest.fn() });
+    cb({ key: "Backspace", preventDefault: jest.fn() });
+
+    expect(onMenu).toHaveBeenCalledTimes(1);
+    expect(onOptions).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("should handle native media keys and onOptions fallback when onMenu is absent", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const addListenerSpy = jest.spyOn(DeviceEventEmitter, "addListener").mockReturnValue({
+      remove: jest.fn(),
+    } as any);
+
+    const onOptions = jest.fn();
+    const onPlayPause = jest.fn();
+    const onRewind = jest.fn();
+    const onFastForward = jest.fn();
+
+    renderHook(() =>
+      useTVRemoteControl({ onOptions, onPlayPause, onRewind, onFastForward, active: true })
+    );
+
+    const cb = addListenerSpy.mock.calls[0][1];
+    cb({ eventType: "menu", keyCode: 82 });
+    cb({ eventType: "playPause", keyCode: 85 });
+    cb({ eventType: "rewind", keyCode: 89 });
+    cb({ eventType: "fastForward", keyCode: 90 });
+
+    expect(onOptions).toHaveBeenCalledTimes(1);
+    expect(onPlayPause).toHaveBeenCalledTimes(1);
+    expect(onRewind).toHaveBeenCalledTimes(1);
+    expect(onFastForward).toHaveBeenCalledTimes(1);
+    addListenerSpy.mockRestore();
+  });
+
+  it("should not re-subscribe DeviceEventEmitter when callbacks change identity", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const mockRemove = jest.fn();
+    const addListenerSpy = jest.spyOn(DeviceEventEmitter, "addListener").mockReturnValue({
+      remove: mockRemove,
+    } as any);
+
+    const firstOnUp = jest.fn();
+    const secondOnUp = jest.fn();
+
+    const { rerender, unmount } = renderHook(
+      ({ onUp }: { onUp: () => void }) => useTVRemoteControl({ onUp, active: true }),
+      { initialProps: { onUp: firstOnUp } }
+    );
+
+    expect(addListenerSpy).toHaveBeenCalledTimes(1);
+    const eventCallback = addListenerSpy.mock.calls[0][1];
+
+    rerender({ onUp: secondOnUp });
+    expect(addListenerSpy).toHaveBeenCalledTimes(1);
+    expect(mockRemove).not.toHaveBeenCalled();
+
+    eventCallback({ eventType: "up", keyCode: 19 });
+    expect(firstOnUp).not.toHaveBeenCalled();
+    expect(secondOnUp).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    addListenerSpy.mockRestore();
+  });
+
+  it("should register BackHandler listener on Android when onBack is provided", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const { BackHandler } = require("react-native");
+    const mockBackRemove = jest.fn();
+    const backSpy = jest.spyOn(BackHandler, "addEventListener").mockReturnValue({
+      remove: mockBackRemove,
+    } as any);
+    const onBack = jest.fn();
+
+    const { unmount } = renderHook(() =>
+      useTVRemoteControl({ onBack, active: true })
+    );
+
+    expect(backSpy).toHaveBeenCalledWith("hardwareBackPress", expect.any(Function));
+    const backCallback = backSpy.mock.calls[0][1] as () => boolean;
+    const handled = backCallback();
+    expect(handled).toBe(true);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(mockBackRemove).toHaveBeenCalledTimes(1);
+    backSpy.mockRestore();
   });
 });
+

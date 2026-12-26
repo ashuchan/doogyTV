@@ -148,21 +148,13 @@ describe("TVFocusable component", () => {
 
   it("should request TV focus if isDefault and isTV are true", () => {
     (isTVDevice as jest.Mock).mockReturnValue(true);
-    jest.useFakeTimers();
-    
-    render(
+    const { getByTestId } = render(
       <TVFocusable testID="focusable-node" isDefault={true}>
         <Text>Default Node</Text>
       </TVFocusable>
     );
 
-    act(() => {
-      jest.runAllTimers();
-    });
-    
-    jest.useRealTimers();
-    // Verify execution completed without crashing
-    expect(true).toBe(true);
+    expect(getByTestId("focusable-node").props.hasTVPreferredFocus).toBe(true);
   });
 
   it("should dynamically move focus highlight between multiple items without sticking", () => {
@@ -211,5 +203,74 @@ describe("TVFocusable component", () => {
     // Item 1 MUST lose its highlight, Item 2 MUST gain it
     expect(styles1.some((s: any) => s && s.borderColor === "#FFB338")).toBe(false);
     expect(styles2.some((s: any) => s && s.borderColor === "#FFB338")).toBe(true);
+  });
+
+  it("should preserve caller width and flexDirection without adding shadow/elevation", () => {
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+
+    const { getByTestId } = render(
+      <TVFocusable
+        testID="layout-node"
+        isSpatialFocused={true}
+        style={{ width: 220, flexDirection: "row", alignItems: "center" }}
+      >
+        <Text>Row Child</Text>
+      </TVFocusable>
+    );
+
+    const container = getByTestId("layout-node-container");
+    const mergedStyle = Object.assign({}, ...[container.props.style].flat(Infinity).filter(Boolean));
+    expect(mergedStyle.width).toBe(220);
+    expect(mergedStyle.flexDirection).toBe("row");
+    expect(mergedStyle.borderColor).toBe("#FFB338");
+    expect(mergedStyle.borderWidth).toBe(2.5);
+    expect(mergedStyle.elevation).toBeUndefined();
+    expect(mergedStyle.shadowRadius).toBeUndefined();
+  });
+
+  it("should forward flex layout props onto the outer Pressable and strip them from inner Animated.View", () => {
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+
+    const { getByTestId } = render(
+      <TVFocusable
+        testID="flex-node"
+        style={{ flex: 1, flexGrow: 1, flexShrink: 0, flexBasis: 0, alignSelf: "flex-start" }}
+      >
+        <Text>Flex Child</Text>
+      </TVFocusable>
+    );
+
+    const pressable = getByTestId("flex-node");
+    const outerStyle = Object.assign({}, ...[pressable.props.style].flat(Infinity).filter(Boolean));
+    expect(outerStyle.flex).toBe(1);
+    expect(outerStyle.flexGrow).toBe(1);
+    expect(outerStyle.flexShrink).toBe(0);
+    expect(outerStyle.flexBasis).toBe(0);
+    expect(outerStyle.alignSelf).toBe("flex-start");
+
+    const innerContainer = getByTestId("flex-node-container");
+    const innerStyle = Object.assign({}, ...[innerContainer.props.style].flat(Infinity).filter(Boolean));
+    expect(innerStyle.flex).toBeUndefined();
+    expect(innerStyle.flexGrow).toBeUndefined();
+    expect(innerStyle.flexShrink).toBeUndefined();
+    expect(innerStyle.flexBasis).toBeUndefined();
+    expect(innerStyle.alignSelf).toBe("stretch");
+  });
+
+  it("should support ref.focus() and spatial focus sync on web", () => {
+    const { Platform } = require("react-native");
+    jest.replaceProperty(Platform, "OS", "web");
+    (isTVDevice as jest.Mock).mockReturnValue(false);
+    const ref = React.createRef<any>();
+
+    const { getByText } = render(
+      <TVFocusable ref={ref} isSpatialFocused={true}>
+        {({ focused }) => <Text>{focused ? "Web Focused" : "Not Focused"}</Text>}
+      </TVFocusable>
+    );
+
+    expect(getByText("Web Focused")).toBeTruthy();
+    expect(() => ref.current?.focus()).not.toThrow();
+    jest.replaceProperty(Platform, "OS", "android");
   });
 });

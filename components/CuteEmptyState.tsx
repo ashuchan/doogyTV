@@ -10,6 +10,7 @@ interface CuteEmptyStateProps {
   description?: string;
   actionLabel?: string;
   onAction?: () => void;
+  isActionFocused?: boolean;
   testID?: string;
 }
 
@@ -19,6 +20,7 @@ export function CuteEmptyState({
   description,
   actionLabel,
   onAction,
+  isActionFocused,
   testID = "cute-empty-state",
 }: CuteEmptyStateProps) {
   const { colors } = useTheme();
@@ -41,6 +43,7 @@ export function CuteEmptyState({
           {isTV ? (
             <TVFocusable
               isDefault={true}
+              isSpatialFocused={isActionFocused}
               onPress={onAction}
               style={[
                 styles.actionButton,

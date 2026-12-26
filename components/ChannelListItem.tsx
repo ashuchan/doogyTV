@@ -1,10 +1,10 @@
-import React, { useRef } from "react";
+import React from "react";
 import { StyleSheet, View, Text, Pressable } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
 import { Channel } from "@/types/channel";
 import { Heart, Play } from "lucide-react-native";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 
 type ChannelListItemProps = {
@@ -12,23 +12,27 @@ type ChannelListItemProps = {
   onPress: () => void;
   isFavorite?: boolean;
   index?: number;
+  isSpatialFocused?: boolean;
 };
 
-export function ChannelListItem({ channel, onPress, isFavorite, index = 0 }: ChannelListItemProps) {
+export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpatialFocused }: ChannelListItemProps) {
   const { colors } = useTheme();
-  const isTV = isTVDevice();
+  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
 
   // Use TVFocusable for TV devices, regular Pressable for mobile
   if (isTV) {
     return (
       <TVFocusable
+        isSpatialFocused={isSpatialFocused}
         style={[
           styles.container, 
           { 
             backgroundColor: colors.card,
-            padding: getSpacing(16),
-            marginBottom: getSpacing(12)
+            padding: getSpacing(14),
+            marginBottom: getSpacing(10),
+            marginHorizontal: 6,
+            flex: 1,
           }
         ]}
         focusedStyle={{ borderColor: colors.primary }}
@@ -80,10 +84,10 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0 }: Cha
         
         <View style={styles.actions}>
           {isFavorite && (
-            <Heart size={24} color={colors.primary} fill={colors.primary} style={styles.favoriteIcon} />
+            <Heart size={22} color={colors.accent || colors.primary} fill={colors.accent || colors.primary} style={styles.favoriteIcon} />
           )}
-          <View style={[styles.playButton, { backgroundColor: colors.primary, width: 40, height: 40 }]}>
-            <Play size={20} color={colors.white} fill={colors.white} />
+          <View style={[styles.playButton, { backgroundColor: colors.primary, width: 38, height: 38 }]}>
+            <Play size={18} color={colors.textInverted || "#12131C"} fill={colors.textInverted || "#12131C"} />
           </View>
         </View>
       </TVFocusable>
@@ -171,8 +175,8 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0 }: Cha
         ]}>
           <Play 
             size={isLarge ? 20 : 16} 
-            color={colors.white} 
-            fill={colors.white} 
+            color={colors.textInverted || "#12131C"} 
+            fill={colors.textInverted || "#12131C"} 
           />
         </View>
       </View>

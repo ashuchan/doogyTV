@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState } from "react";
-import { View, Text, StyleSheet, Animated } from "react-native";
+import { View, Text, StyleSheet, Animated, Platform } from "react-native";
 import { useTheme } from "@/context/theme-context";
 import { TVFocusable } from "@/components/TVFocusable";
 import { Home, Tv2, Heart, Settings, Search } from "lucide-react-native";
@@ -12,46 +12,99 @@ interface TVTabSidebarProps {
   navigation: any;
 }
 
+const COLLAPSED_WIDTH = 70;
+const EXPANDED_WIDTH = 220;
+const SLIDE_OFFSET = EXPANDED_WIDTH - COLLAPSED_WIDTH;
+
 export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarProps) {
   const { colors } = useTheme();
-  const { activeZone, sidebarIndex, setSidebarIndex, setActiveZone } = useTVNavigationStore();
+  const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const sidebarIndex = useTVNavigationStore((s) => s.sidebarIndex);
+  const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
+  const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+
   const [localExpanded, setLocalExpanded] = useState(false);
-  const widthAnim = useRef(new Animated.Value(70)).current;
+  const drawerTranslateX = useRef(new Animated.Value(-SLIDE_OFFSET)).current;
   const scrimAnim = useRef(new Animated.Value(0)).current;
+  const labelOpacityAnim = useRef(new Animated.Value(0)).current;
+  const navItemRefs = useRef<any[]>([]);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isExpanded = localExpanded || activeZone === "sidebar";
 
   useEffect(() => {
     Animated.parallel([
-      Animated.timing(widthAnim, {
-        toValue: isExpanded ? 220 : 70,
+      Animated.timing(drawerTranslateX, {
+        toValue: isExpanded ? 0 : -SLIDE_OFFSET,
         duration: 180,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }),
       Animated.timing(scrimAnim, {
         toValue: isExpanded ? 1 : 0,
         duration: 180,
-        useNativeDriver: false,
+        useNativeDriver: true,
+      }),
+      Animated.timing(labelOpacityAnim, {
+        toValue: isExpanded ? 1 : 0,
+        duration: isExpanded ? 180 : 100,
+        useNativeDriver: true,
       }),
     ]).start();
-  }, [isExpanded]);
+  }, [isExpanded, drawerTranslateX, scrimAnim, labelOpacityAnim]);
+
+  // Keep DOM focus synced on web only (on Android TV JS owns focus)
+  useEffect(() => {
+    if (Platform.OS === "web" && activeZone === "sidebar" && navItemRefs.current[sidebarIndex]) {
+      try {
+        navItemRefs.current[sidebarIndex]?.focus?.();
+      } catch {
+        // Ignore focus errors
+      }
+    }
+  }, [activeZone, sidebarIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current) {
+        clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearBlurTimer = () => {
+    if (blurTimerRef.current) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
 
   const handleSidebarFocus = (index: number) => {
+    clearBlurTimer();
     setLocalExpanded(true);
     setActiveZone("sidebar");
     setSidebarIndex(index);
   };
 
   const handleSidebarBlur = () => {
-    setTimeout(() => {
+    clearBlurTimer();
+    blurTimerRef.current = setTimeout(() => {
       setLocalExpanded(false);
       setActiveZone("content");
+      blurTimerRef.current = null;
     }, 50);
   };
 
-  // TV Remote controls when sidebar is active
+  const collapseSidebar = () => {
+    clearBlurTimer();
+    setLocalExpanded(false);
+    setActiveZone("content");
+  };
+
+  // TV Remote controls when sidebar is active and no modal scope is open
   useTVRemoteControl({
-    active: isExpanded,
+    active: isExpanded && focusScopeStackLength === 0,
     onUp: () => {
       if (sidebarIndex > 0) {
         setSidebarIndex(sidebarIndex - 1);
@@ -62,16 +115,13 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
         setSidebarIndex(sidebarIndex + 1);
       }
     },
-    onRight: () => {
-      setLocalExpanded(false);
-      setActiveZone("content");
-    },
+    onRight: collapseSidebar,
+    onBack: collapseSidebar,
     onSelect: () => {
       const route = state.routes[sidebarIndex];
       if (route) {
         navigation.navigate({ name: route.name, merge: true });
-        setLocalExpanded(false);
-        setActiveZone("content");
+        collapseSidebar();
       }
     },
   });
@@ -84,9 +134,11 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     settings: Settings,
   };
 
+  const bgColor = colors.surface || "#1E1F2E";
+
   return (
     <>
-      {/* Dimming Backdrop Scrim */}
+      {/* Dimming Backdrop Scrim (GPU opacity animation) */}
       <Animated.View
         pointerEvents={isExpanded ? "auto" : "none"}
         style={[
@@ -98,18 +150,33 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
         ]}
       />
 
-      <Animated.View 
+      {/* Sliding expanded background panel (GPU transform animation) */}
+      <Animated.View
+        pointerEvents="none"
         style={[
-          styles.sidebar, 
-          { 
-            width: widthAnim, 
-            backgroundColor: colors.surface || "#1E1F2E", 
-            borderRightColor: colors.border 
-          }
+          styles.slidingPanelBg,
+          {
+            backgroundColor: bgColor,
+            borderRightColor: colors.border,
+            transform: [{ translateX: drawerTranslateX }],
+          },
+        ]}
+      />
+
+      {/* Static hit-target & icon rail overlay */}
+      <View
+        style={[
+          styles.sidebarOverlay,
+          {
+            width: isExpanded ? EXPANDED_WIDTH : COLLAPSED_WIDTH,
+          },
         ]}
       >
         <View style={styles.logoContainer}>
-          <Text style={[styles.logoText, { color: colors.primary }]}>
+          <Text
+            style={[styles.logoText, { color: colors.primary }]}
+            numberOfLines={1}
+          >
             {isExpanded ? "doggyTV" : "dTV"}
           </Text>
         </View>
@@ -120,10 +187,11 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
             const label = options.title !== undefined ? options.title : route.name;
             const isTabActive = state.index === index;
             const isItemSpatialFocused = isExpanded && sidebarIndex === index;
-            
+
             const Icon = icons[route.name as keyof typeof icons] || Tv2;
 
             const onPress = () => {
+              clearBlurTimer();
               setSidebarIndex(index);
               const event = navigation.emit({
                 type: "tabPress",
@@ -134,18 +202,20 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
               if (!isTabActive && !event.defaultPrevented) {
                 navigation.navigate({ name: route.name, merge: true });
               }
-              setLocalExpanded(false);
-              setActiveZone("content");
+              collapseSidebar();
             };
 
-            const itemHighlightColor = isItemSpatialFocused 
-              ? colors.primary 
-              : isTabActive 
-                ? colors.primary 
-                : colors.text;
+            const itemHighlightColor = isItemSpatialFocused
+              ? colors.primary
+              : isTabActive
+              ? colors.primary
+              : colors.text;
 
             return (
               <TVFocusable
+                ref={(el) => {
+                  navItemRefs.current[index] = el;
+                }}
                 key={route.key}
                 testID={`sidebar-nav-${route.name}`}
                 onPress={onPress}
@@ -154,32 +224,33 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 isSpatialFocused={isItemSpatialFocused}
                 style={[
                   styles.navItem,
-                  isTabActive && { backgroundColor: "rgba(255, 179, 56, 0.12)" }
+                  !isExpanded && styles.navItemCollapsed,
+                  isTabActive && { backgroundColor: "rgba(255, 179, 56, 0.12)" },
                 ]}
-                focusedStyle={{ borderColor: colors.primary }}
+                focusedStyle={{
+                  borderColor: colors.primary,
+                  backgroundColor: "rgba(255, 179, 56, 0.16)",
+                }}
               >
-                <View style={styles.navItemContent}>
-                  <Icon 
-                    size={24} 
-                    color={itemHighlightColor} 
-                  />
+                <View style={[styles.navItemContent, !isExpanded && styles.navItemContentCollapsed]}>
+                  <Icon size={24} color={itemHighlightColor} />
                   {isExpanded && (
-                    <Text 
+                    <Animated.Text
                       style={[
-                        styles.navLabel, 
-                        { color: itemHighlightColor }
+                        styles.navLabel,
+                        { color: itemHighlightColor, opacity: labelOpacityAnim },
                       ]}
                       numberOfLines={1}
                     >
                       {label}
-                    </Text>
+                    </Animated.Text>
                   )}
                 </View>
               </TVFocusable>
             );
           })}
         </View>
-      </Animated.View>
+      </View>
     </>
   );
 }
@@ -193,23 +264,32 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 90,
   },
-  sidebar: {
+  slidingPanelBg: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: EXPANDED_WIDTH,
+    zIndex: 95,
+    borderRightWidth: 1,
+  },
+  sidebarOverlay: {
     position: "absolute",
     left: 0,
     top: 0,
     bottom: 0,
     zIndex: 100,
-    borderRightWidth: 1,
     paddingVertical: 20,
-    alignItems: "flex-start",
-    overflow: "hidden",
+    alignItems: "stretch",
+    overflow: "visible",
   },
   logoContainer: {
-    height: 60,
+    height: 52,
     width: "100%",
     justifyContent: "center",
-    paddingHorizontal: 20,
-    marginBottom: 30,
+    alignItems: "flex-start",
+    paddingHorizontal: 14,
+    marginBottom: 24,
   },
   logoText: {
     fontSize: 18,
@@ -219,23 +299,32 @@ const styles = StyleSheet.create({
   navItemsContainer: {
     flex: 1,
     width: "100%",
-    paddingHorizontal: 10,
-    gap: 15,
+    paddingHorizontal: 6,
+    gap: 12,
+    overflow: "visible",
   },
   navItem: {
     width: "100%",
     borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    justifyContent: "center",
+  },
+  navItemCollapsed: {
+    paddingHorizontal: 0,
+    alignItems: "center",
   },
   navItemContent: {
     flexDirection: "row",
     alignItems: "center",
-    width: "100%",
+  },
+  navItemContentCollapsed: {
+    justifyContent: "center",
   },
   navLabel: {
     fontSize: 16,
     fontWeight: "600",
-    marginLeft: 15,
+    marginLeft: 14,
+    flexShrink: 1,
   },
 });

@@ -68,4 +68,26 @@ describe("CategoryList component", () => {
     fireEvent.press(getByText("Channel 1"));
     expect(onChannelPress).toHaveBeenCalledWith("c1");
   });
+
+  it("should return null for empty channels and support focusedCol scrolling", () => {
+    const empty = render(
+      <CategoryList
+        category="Empty"
+        channels={[]}
+        onChannelPress={jest.fn()}
+      />
+    );
+    expect(empty.toJSON()).toBeNull();
+
+    const { getByText } = render(
+      <CategoryList
+        category="Sports"
+        channels={mockChannels}
+        onChannelPress={jest.fn()}
+        categoryIndex={1}
+        focusedCol={1}
+      />
+    );
+    expect(getByText("Channel 2")).toBeTruthy();
+  });
 });

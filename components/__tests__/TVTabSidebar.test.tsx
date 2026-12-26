@@ -1,6 +1,8 @@
 import React from "react";
+import { DeviceEventEmitter, Platform } from "react-native";
 import { render, fireEvent, act } from "@testing-library/react-native";
 import { TVTabSidebar } from "../TVTabSidebar";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
 
 jest.mock("react-native", () => {
   const reactNative = jest.requireActual("react-native");
@@ -146,5 +148,73 @@ describe("TVTabSidebar component", () => {
     expect(queryByText("Home")).toBeNull();
 
     jest.useRealTimers();
+  });
+
+  it("should stay expanded when focus moves from one nav item to another", () => {
+    jest.useFakeTimers();
+
+    const { getByTestId, getByText } = render(
+      <TVTabSidebar
+        state={mockState}
+        descriptors={mockDescriptors}
+        navigation={mockNavigation}
+      />
+    );
+
+    const indexItem = getByTestId("sidebar-nav-index");
+    const channelsItem = getByTestId("sidebar-nav-channels");
+
+    act(() => {
+      fireEvent(indexItem, "onFocus");
+    });
+    expect(getByText("doggyTV")).toBeTruthy();
+
+    // Blur item 0 and immediately focus item 1
+    act(() => {
+      fireEvent(indexItem, "onBlur");
+      fireEvent(channelsItem, "onFocus");
+    });
+
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    // Blur timer must have been cancelled
+    expect(getByText("doggyTV")).toBeTruthy();
+    expect(getByText("Channels")).toBeTruthy();
+
+    jest.useRealTimers();
+  });
+
+  it("should navigate Up/Down/Select and collapse on Back via TV remote", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    useTVNavigationStore.setState({ activeZone: "sidebar", sidebarIndex: 0, focusScopeStack: [] });
+
+    render(
+      <TVTabSidebar
+        state={mockState}
+        descriptors={mockDescriptors}
+        navigation={mockNavigation}
+      />
+    );
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    expect(useTVNavigationStore.getState().sidebarIndex).toBe(1);
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockNavigation.navigate).toHaveBeenCalledWith({ name: "channels", merge: true });
+    expect(useTVNavigationStore.getState().activeZone).toBe("content");
+
+    act(() => {
+      useTVNavigationStore.getState().setActiveZone("sidebar");
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(useTVNavigationStore.getState().activeZone).toBe("content");
   });
 });
