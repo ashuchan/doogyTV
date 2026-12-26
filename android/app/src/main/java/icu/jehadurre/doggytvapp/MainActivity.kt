@@ -1,22 +1,25 @@
 package icu.jehadurre.doggytvapp
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.ReactApplication
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.facebook.react.modules.core.DeviceEventManagerModule
 
 import expo.modules.ReactActivityDelegateWrapper
 
 class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    // Set the theme to AppTheme BEFORE onCreate to support
-    // coloring the background, status bar, and navigation bar.
-    // This is required for expo-splash-screen.
-    // setTheme(R.style.AppTheme);
     // @generated begin expo-splashscreen - expo prebuild (DO NOT MODIFY) sync-f3ff59a738c56c9a6119210cb55f0b613eb8b6af
     SplashScreenManager.registerOnActivity(this)
     // @generated end expo-splashscreen
@@ -24,15 +27,98 @@ class MainActivity : ReactActivity() {
   }
 
   /**
-   * Returns the name of the main component registered from JavaScript. This is used to schedule
-   * rendering of the component.
+   * Intercept TV remote / D-pad key events before any view handles them,
+   * and bridge them to React Native JS via DeviceEventEmitter.
+   *
+   * Back is NOT intercepted here so it flows strictly once via BackHandler / Expo Router.
+   * When an EditText is focused, DPAD_UP/DOWN hides the IME, parks focus on decorView
+   * to prevent focus bounce-back, and emits the event into JS spatial navigation.
    */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val focusedView = currentFocus
+    if (focusedView is android.widget.EditText) {
+      val keyCode = event.keyCode
+      if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+          imm?.hideSoftInputFromWindow(focusedView.windowToken, 0)
+          window?.decorView?.let { decor ->
+            decor.isFocusable = true
+            decor.isFocusableInTouchMode = true
+            decor.requestFocus()
+          }
+          focusedView.clearFocus()
+          emitTVKeyEvent(if (keyCode == KeyEvent.KEYCODE_DPAD_UP) "up" else "down", keyCode)
+        }
+        return true
+      }
+      return super.dispatchKeyEvent(event)
+    }
+
+    val keyCode = event.keyCode
+    val eventType = when (keyCode) {
+      KeyEvent.KEYCODE_DPAD_UP -> "up"
+      KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+      KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+      KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+      KeyEvent.KEYCODE_DPAD_CENTER,
+      KeyEvent.KEYCODE_ENTER,
+      KeyEvent.KEYCODE_NUMPAD_ENTER -> "select"
+      KeyEvent.KEYCODE_MENU,
+      KeyEvent.KEYCODE_BUTTON_X,
+      KeyEvent.KEYCODE_INFO,
+      KeyEvent.KEYCODE_TV_CONTENTS_MENU,
+      KeyEvent.KEYCODE_SETTINGS -> "menu"
+      KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "playPause"
+      KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind"
+      KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fastForward"
+      else -> null
+    }
+
+    if (eventType != null) {
+      val isActionKey = eventType == "select" || eventType == "menu" || eventType == "playPause"
+      val shouldEmit = event.action == KeyEvent.ACTION_DOWN && (!isActionKey || event.repeatCount == 0)
+      if (shouldEmit) {
+        emitTVKeyEvent(eventType, keyCode)
+      }
+
+      // Consume DPAD, Select, and Menu keys for both ACTION_DOWN and ACTION_UP
+      // so Android's native focus system does NOT move focus underneath JS spatial navigation.
+      return when (eventType) {
+        "up", "down", "left", "right", "select", "menu" -> true
+        else -> super.dispatchKeyEvent(event)
+      }
+    }
+
+    return super.dispatchKeyEvent(event)
+  }
+
+  private fun emitTVKeyEvent(eventType: String, keyCode: Int) {
+    try {
+      val mainApp = application as? MainApplication
+      val reactContext: ReactContext? = mainApp?.reactHost?.currentReactContext
+        ?: (application as? ReactApplication)?.reactNativeHost?.reactInstanceManager?.currentReactContext
+
+      if (reactContext == null) {
+        android.util.Log.w("DoggyTV", "emitTVKeyEvent: reactContext is null, event dropped")
+        return
+      }
+
+      val params = Arguments.createMap().apply {
+        putString("eventType", eventType)
+        putInt("keyCode", keyCode)
+      }
+
+      reactContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("onTVKeyEvent", params)
+    } catch (e: Exception) {
+      android.util.Log.e("DoggyTV", "emitTVKeyEvent error: ${e.message}", e)
+    }
+  }
+
   override fun getMainComponentName(): String = "main"
 
-  /**
-   * Returns the instance of the [ReactActivityDelegate]. We use [DefaultReactActivityDelegate]
-   * which allows you to enable New Architecture with a single boolean flags [fabricEnabled]
-   */
   override fun createReactActivityDelegate(): ReactActivityDelegate {
     return ReactActivityDelegateWrapper(
           this,
@@ -44,22 +130,13 @@ class MainActivity : ReactActivity() {
           ){})
   }
 
-  /**
-    * Align the back button behavior with Android S
-    * where moving root activities to background instead of finishing activities.
-    * @see <a href="https://developer.android.com/reference/android/app/Activity#onBackPressed()">onBackPressed</a>
-    */
   override fun invokeDefaultOnBackPressed() {
       if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
           if (!moveTaskToBack(false)) {
-              // For non-root activities, use the default implementation to finish them.
               super.invokeDefaultOnBackPressed()
           }
           return
       }
-
-      // Use the default back button implementation on Android S
-      // because it's doing more than [Activity.moveTaskToBack] in fact.
       super.invokeDefaultOnBackPressed()
   }
 }

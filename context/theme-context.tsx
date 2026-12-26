@@ -3,6 +3,8 @@ import { useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { lightColors, darkColors } from "@/constants/colors";
 
+import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
+
 type Theme = "light" | "dark";
 
 type ThemeContextType = {
@@ -12,8 +14,8 @@ type ThemeContextType = {
 };
 
 const ThemeContext = createContext<ThemeContextType>({
-  theme: "light",
-  colors: lightColors,
+  theme: "dark",
+  colors: darkColors,
   toggleTheme: () => {},
 });
 
@@ -25,7 +27,8 @@ type ThemeProviderProps = {
 
 export const ThemeProvider = ({ children }: ThemeProviderProps) => {
   const systemColorScheme = useColorScheme() as Theme;
-  const [theme, setTheme] = useState<Theme>("light");
+  const isTV = isTVDevice() || isGoogleTV();
+  const [theme, setTheme] = useState<Theme>(isTV ? "dark" : "light");
   const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
@@ -35,7 +38,7 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
         if (savedTheme) {
           setTheme(savedTheme as Theme);
         } else {
-          setTheme(systemColorScheme || "light");
+          setTheme(isTV ? "dark" : (systemColorScheme || "light"));
         }
       } catch (error) {
         console.error("Failed to load theme:", error);
@@ -45,7 +48,7 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
     };
 
     loadTheme();
-  }, [systemColorScheme]);
+  }, [systemColorScheme, isTV]);
 
   const toggleTheme = async () => {
     const newTheme = theme === "light" ? "dark" : "light";

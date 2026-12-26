@@ -1,6 +1,5 @@
-import { useEffect } from "react";
-import { Platform } from "react-native";
-import * as ReactNative from "react-native";
+import { useEffect, useRef } from "react";
+import { Platform, DeviceEventEmitter, BackHandler } from "react-native";
 
 interface RemoteControlConfig {
   onUp?: () => void;
@@ -9,8 +8,12 @@ interface RemoteControlConfig {
   onRight?: () => void;
   onSelect?: () => void;
   onBack?: () => void;
+  onMenu?: () => void;
+  onOptions?: () => void;
+  onPlayPause?: () => void;
+  onRewind?: () => void;
+  onFastForward?: () => void;
   active?: boolean;
-  eventHandler?: any;
 }
 
 export function useTVRemoteControl({
@@ -20,53 +23,116 @@ export function useTVRemoteControl({
   onRight,
   onSelect,
   onBack,
+  onMenu,
+  onOptions,
+  onPlayPause,
+  onRewind,
+  onFastForward,
   active = true,
-  eventHandler,
 }: RemoteControlConfig) {
+  const handlersRef = useRef({
+    onUp,
+    onDown,
+    onLeft,
+    onRight,
+    onSelect,
+    onBack,
+    onMenu,
+    onOptions,
+    onPlayPause,
+    onRewind,
+    onFastForward,
+  });
+
+  handlersRef.current = {
+    onUp,
+    onDown,
+    onLeft,
+    onRight,
+    onSelect,
+    onBack,
+    onMenu,
+    onOptions,
+    onPlayPause,
+    onRewind,
+    onFastForward,
+  };
+
+  const hasBackHandler = Boolean(onBack);
+
   useEffect(() => {
     if (!active) return;
 
     if (Platform.OS === "web") {
       const handleKeyDown = (e: KeyboardEvent) => {
+        const handlers = handlersRef.current;
+        // Prevent key capture if typing into an input field
+        const target = e.target as HTMLElement;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+          return;
+        }
+
         switch (e.key) {
           case "ArrowUp":
-            if (onUp) {
+            if (handlers.onUp) {
               e.preventDefault();
-              onUp();
+              handlers.onUp();
             }
             break;
           case "ArrowDown":
-            if (onDown) {
+            if (handlers.onDown) {
               e.preventDefault();
-              onDown();
+              handlers.onDown();
             }
             break;
           case "ArrowLeft":
-            if (onLeft) {
+            if (handlers.onLeft) {
               e.preventDefault();
-              onLeft();
+              handlers.onLeft();
             }
             break;
           case "ArrowRight":
-            if (onRight) {
+            if (handlers.onRight) {
               e.preventDefault();
-              onRight();
+              handlers.onRight();
             }
             break;
           case "Enter":
           case " ":
           case "NumpadEnter":
           case "Select":
-            if (onSelect) {
+            if (handlers.onSelect) {
               e.preventDefault();
-              onSelect();
+              handlers.onSelect();
             }
             break;
           case "Escape":
           case "Backspace":
-            if (onBack) {
+            if (handlers.onBack) {
               e.preventDefault();
-              onBack();
+              handlers.onBack();
+            }
+            break;
+          case "m":
+          case "M":
+          case "ContextMenu":
+          case "F10":
+            if (handlers.onMenu) {
+              e.preventDefault();
+              handlers.onMenu();
+            } else if (handlers.onOptions) {
+              e.preventDefault();
+              handlers.onOptions();
+            }
+            break;
+          case "o":
+          case "O":
+            if (handlers.onOptions) {
+              e.preventDefault();
+              handlers.onOptions();
+            } else if (handlers.onMenu) {
+              e.preventDefault();
+              handlers.onMenu();
             }
             break;
         }
@@ -77,46 +143,66 @@ export function useTVRemoteControl({
         window.removeEventListener("keydown", handleKeyDown);
       };
     } else {
-      // Prevent crash on standard react-native where TVEventHandler is undefined
-      const TVEventHandlerClass = 
-        (ReactNative as any).TVEventHandler || 
-        (ReactNative as any).default?.TVEventHandler || 
-        (typeof require === "function" ? (require("react-native") as any)?.TVEventHandler : undefined);
-      
-      const tvHandler = eventHandler || (TVEventHandlerClass ? new TVEventHandlerClass() : null);
-      if (tvHandler) {
-        try {
-          tvHandler.enable(null, (_cmp: any, evt: any) => {
-            if (!evt) return;
-            switch (evt.eventType) {
-              case "up":
-                onUp?.();
-                break;
-              case "down":
-                onDown?.();
-                break;
-              case "left":
-                onLeft?.();
-                break;
-              case "right":
-                onRight?.();
-                break;
-              case "select":
-                onSelect?.();
-                break;
-              case "back":
-                onBack?.();
-                break;
-            }
-          });
-
-          return () => {
-            tvHandler.disable?.();
-          };
-        } catch (e) {
-          console.warn("Failed to initialize TVEventHandler", e);
+      // Native Android TV / Fire TV: Listen for key events emitted by
+      // MainActivity.kt dispatchKeyEvent bridge via DeviceEventEmitter.
+      const subscription = DeviceEventEmitter.addListener(
+        "onTVKeyEvent",
+        (evt: { eventType: string; keyCode: number }) => {
+          if (!evt) return;
+          const handlers = handlersRef.current;
+          switch (evt.eventType) {
+            case "up":
+              handlers.onUp?.();
+              break;
+            case "down":
+              handlers.onDown?.();
+              break;
+            case "left":
+              handlers.onLeft?.();
+              break;
+            case "right":
+              handlers.onRight?.();
+              break;
+            case "select":
+              handlers.onSelect?.();
+              break;
+            case "back":
+              handlers.onBack?.();
+              break;
+            case "menu":
+            case "more":
+            case "settings":
+              if (handlers.onMenu) {
+                handlers.onMenu();
+              } else if (handlers.onOptions) {
+                handlers.onOptions();
+              }
+              break;
+            case "playPause":
+              handlers.onPlayPause?.();
+              break;
+            case "rewind":
+              handlers.onRewind?.();
+              break;
+            case "fastForward":
+              handlers.onFastForward?.();
+              break;
+          }
         }
+      );
+
+      let backSub: { remove: () => void } | undefined;
+      if (hasBackHandler && typeof BackHandler?.addEventListener === "function") {
+        backSub = BackHandler.addEventListener("hardwareBackPress", () => {
+          handlersRef.current.onBack?.();
+          return true;
+        });
       }
+
+      return () => {
+        subscription.remove();
+        backSub?.remove();
+      };
     }
-  }, [onUp, onDown, onLeft, onRight, onSelect, onBack, active, eventHandler]);
+  }, [active, hasBackHandler]);
 }

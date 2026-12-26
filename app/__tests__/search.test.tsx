@@ -1,0 +1,179 @@
+import React from "react";
+import { DeviceEventEmitter, Platform } from "react-native";
+import { render, fireEvent, act } from "@testing-library/react-native";
+import SearchScreen from "../(tabs)/search";
+import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import * as tvUtils from "@/utils/tv-utils";
+
+const mockPush = jest.fn();
+
+jest.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+}));
+
+jest.mock("expo-router", () => ({
+  useRouter: () => ({ push: mockPush }),
+}));
+
+jest.mock("@/context/theme-context", () => ({
+  useTheme: () => ({
+    colors: {
+      background: "#12131C",
+      card: "#1E1F2E",
+      primary: "#FFB338",
+      accent: "#FF7582",
+      text: "#FFF8F0",
+      textSecondary: "#A59E98",
+      textInverted: "#12131C",
+      white: "#FFFFFF",
+    },
+  }),
+}));
+
+describe("SearchScreen", () => {
+  const channels = [
+    { id: "c1", name: "Puppy News", url: "https://a.com/1.m3u8", category: "News" },
+    { id: "c2", name: "Kitten Sports", url: "https://a.com/2.m3u8", category: "Sports" },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
+    usePlaylistStore.setState({
+      playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
+      loading: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("navigates to distinct empty-clear slot on Down without double-highlighting header X", () => {
+    const { getByPlaceholderText, getByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+
+    act(() => {
+      fireEvent.changeText(input, "zzzznoresults");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+
+    expect(getByText("Ruff day! No channels found.")).toBeTruthy();
+
+    // Down from input moves to "empty-clear" and Select clears the query
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+
+    expect(getByText("Find your favorite channels")).toBeTruthy();
+  });
+
+  it("finds matching channels including padded whitespace queries and supports TV D-pad Down + Select to play", () => {
+    const { getByPlaceholderText, getByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+
+    act(() => {
+      fireEvent.changeText(input, "  Puppy  ");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+
+    expect(getByText("Puppy News")).toBeTruthy();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
+  });
+
+  it("opens sidebar on Left from search input", () => {
+    render(<SearchScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+    });
+    expect(useTVNavigationStore.getState().activeZone).toBe("sidebar");
+    expect(useTVNavigationStore.getState().sidebarIndex).toBe(2);
+  });
+
+  it("treats whitespace-only queries as empty and handles clear/2-column grid/mobile", () => {
+    const { getByPlaceholderText, getByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+
+    act(() => {
+      fireEvent.changeText(input, "   ");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(getByText("Find your favorite channels")).toBeTruthy();
+
+    // Valid search -> Right to clear -> Left to input -> Right to clear -> Select clears
+    act(() => {
+      fireEvent.changeText(input, "a");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(getByText("Find your favorite channels")).toBeTruthy();
+
+    // 2-column grid navigation with matching results
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [
+          {
+            id: "p1",
+            name: "Main",
+            url: "https://a.com/p.m3u",
+            channels: [
+              { id: "c1", name: "News 1", url: "https://a.com/1.m3u8", category: "News" },
+              { id: "c2", name: "News 2", url: "https://a.com/2.m3u8", category: "News" },
+              { id: "c3", name: "News 3", url: "https://a.com/3.m3u8", category: "News" },
+            ],
+            lastUpdated: 1,
+          },
+        ],
+      });
+    });
+    act(() => {
+      fireEvent.changeText(input, "News");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 }); });
+    // Mobile layout clear & result press
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+    const mob = render(<SearchScreen />);
+    act(() => { fireEvent.changeText(mob.getByPlaceholderText("Search channels..."), "News"); });
+    act(() => { jest.advanceTimersByTime(300); });
+    fireEvent.press(mob.getByText("News 1"));
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
+  });
+});

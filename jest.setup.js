@@ -14,3 +14,34 @@ if (!rn.TVEventHandler) {
     writable: true,
   });
 }
+
+// Run Animated timing/spring synchronously in Jest to prevent dangling timer act(...) warnings
+if (rn.Animated) {
+  jest.spyOn(rn.Animated, "timing").mockImplementation((value, config) => ({
+    start: (cb) => {
+      if (value && typeof value.setValue === "function" && typeof config?.toValue === "number") {
+        value.setValue(config.toValue);
+      }
+      if (cb) cb({ finished: true });
+    },
+    stop: jest.fn(),
+    reset: jest.fn(),
+  }));
+
+  jest.spyOn(rn.Animated, "spring").mockImplementation((value, config) => ({
+    start: (cb) => {
+      if (value && typeof value.setValue === "function" && typeof config?.toValue === "number") {
+        value.setValue(config.toValue);
+      }
+      if (cb) cb({ finished: true });
+    },
+    stop: jest.fn(),
+    reset: jest.fn(),
+  }));
+
+  jest.spyOn(rn.Animated, "loop").mockImplementation(() => ({
+    start: jest.fn(),
+    stop: jest.fn(),
+    reset: jest.fn(),
+  }));
+}

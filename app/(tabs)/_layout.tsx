@@ -6,12 +6,13 @@ import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
 import { TVTabSidebar } from "@/components/TVTabSidebar";
 
 export default function TabLayout() {
-  const { theme, colors } = useTheme();
+  const { colors } = useTheme();
   const isTV = isTVDevice() || isGoogleTV();
 
   return (
     <Tabs
       screenOptions={{
+        headerShown: false,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.text,
         tabBarStyle: isTV ? { display: "none" } : {
