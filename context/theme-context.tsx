@@ -31,12 +31,14 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
   const [theme, setTheme] = useState<Theme>(isTV ? "dark" : "light");
   const [isLoaded, setIsLoaded] = useState(false);
 
+  const themeStorageKey = isTV ? "tv-theme" : "theme";
+
   useEffect(() => {
     const loadTheme = async () => {
       try {
-        const savedTheme = await AsyncStorage.getItem("theme");
-        if (savedTheme) {
-          setTheme(savedTheme as Theme);
+        const savedTheme = await AsyncStorage.getItem(themeStorageKey);
+        if (savedTheme === "light" || savedTheme === "dark") {
+          setTheme(savedTheme);
         } else {
           setTheme(isTV ? "dark" : (systemColorScheme || "light"));
         }
@@ -48,13 +50,13 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
     };
 
     loadTheme();
-  }, [systemColorScheme, isTV]);
+  }, [systemColorScheme, isTV, themeStorageKey]);
 
   const toggleTheme = async () => {
     const newTheme = theme === "light" ? "dark" : "light";
     setTheme(newTheme);
     try {
-      await AsyncStorage.setItem("theme", newTheme);
+      await AsyncStorage.setItem(themeStorageKey, newTheme);
     } catch (error) {
       console.error("Failed to save theme:", error);
     }

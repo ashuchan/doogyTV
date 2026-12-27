@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
+import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import {
@@ -56,13 +56,18 @@ export default function SettingsScreen() {
   const handleAbout = () => router.push("/settings/about");
   const handleUpdateSettings = () => router.push("/settings/update-settings");
 
+  const handleRestoreDefaultPlaylist = () => {
+    resetToDefaultPlaylist();
+    fetchPlaylists(DEFAULT_DEMO_PLAYLIST.id);
+  };
+
   const navRows: SettingsRow[] = useMemo(() => {
     const rows: SettingsRow[] = [
       { actions: [{ id: "theme", onPress: toggleTheme }] },
       { actions: [{ id: "add-playlist", onPress: handleAddPlaylist }] },
     ];
     if (safePlaylists.length === 0) {
-      rows.push({ actions: [{ id: "restore-demo", onPress: resetToDefaultPlaylist }] });
+      rows.push({ actions: [{ id: "restore-demo", onPress: handleRestoreDefaultPlaylist }] });
     } else {
       safePlaylists.forEach((p) => {
         rows.push({
@@ -76,7 +81,7 @@ export default function SettingsScreen() {
     rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
     rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
     return rows;
-  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists, removePlaylist]);
+  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists]);
 
   useEffect(() => {
     if (focusedRow >= navRows.length) {
@@ -392,21 +397,21 @@ export default function SettingsScreen() {
                     isSpatialFocused={isFocusedId("restore-demo")}
                     style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 18, paddingVertical: 10 }]}
                     focusedStyle={{ borderColor: colors.text }}
-                    onPress={resetToDefaultPlaylist}
+                    onPress={handleRestoreDefaultPlaylist}
                   >
                     <RefreshCw size={16} color={colors.textInverted || "#12131C"} />
                     <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C", marginLeft: 8 }]}>
-                      Restore Demo Playlist
+                      Restore Default Playlist
                     </Text>
                   </TVFocusable>
                 ) : (
                   <Pressable
                     style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 20 }]}
-                    onPress={resetToDefaultPlaylist}
+                    onPress={handleRestoreDefaultPlaylist}
                   >
                     <RefreshCw size={16} color={colors.textInverted || "#12131C"} />
                     <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C", marginLeft: 8 }]}>
-                      Restore Demo Playlist
+                      Restore Default Playlist
                     </Text>
                   </Pressable>
                 )}

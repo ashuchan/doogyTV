@@ -82,7 +82,7 @@ export function TVConfirmModal({
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const confirmBg =
-    variant === "danger" ? colors.error || "#FF5C5C" : colors.primary;
+    variant === "danger" ? colors.error || "#E86E6E" : colors.primary;
   const confirmTextColor =
     variant === "danger"
       ? pickContrastText(confirmBg, colors.textInverted || "#12131C")

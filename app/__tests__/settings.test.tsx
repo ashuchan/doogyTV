@@ -23,12 +23,12 @@ jest.mock("@/context/theme-context", () => ({
     toggleTheme: mockToggleTheme,
     colors: {
       background: "#12131C",
-      card: "#1E1F2E",
-      border: "rgba(255,255,255,0.1)",
-      primary: "#FFB338",
-      error: "#FF5C5C",
-      text: "#FFF8F0",
-      textSecondary: "#A59E98",
+      card: "#1B1C2A",
+      border: "rgba(230,226,220,0.1)",
+      primary: "#E0A138",
+      error: "#E86E6E",
+      text: "#E6E2DC",
+      textSecondary: "#9D9791",
       textInverted: "#12131C",
       white: "#FFFFFF",
     },
@@ -120,10 +120,10 @@ describe("SettingsScreen", () => {
     expect(useTVNavigationStore.getState().sidebarIndex).toBe(4);
   });
 
-  it("renders Restore Demo Playlist when empty and mobile layout", () => {
+  it("renders Restore Default Playlist when empty and mobile layout", () => {
     usePlaylistStore.setState({ playlists: [] });
     const { getByText } = render(<SettingsScreen />);
-    expect(getByText("Restore Demo Playlist")).toBeTruthy();
+    expect(getByText("Restore Default Playlist")).toBeTruthy();
 
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
@@ -139,14 +139,15 @@ describe("SettingsScreen", () => {
     expect(mobile.getByText("Dark Mode")).toBeTruthy();
   });
 
-  it("navigates to Update Settings and About via TV D-pad and handles Restore Demo press", () => {
+  it("navigates to Update Settings and About via TV D-pad and handles Restore Default press", () => {
     const { fireEvent } = require("@testing-library/react-native");
     const fetchMock = jest.fn().mockResolvedValue(undefined);
     usePlaylistStore.setState({ playlists: [], fetchPlaylists: fetchMock });
 
     const { getByText } = render(<SettingsScreen />);
-    fireEvent.press(getByText("Restore Demo Playlist"));
+    fireEvent.press(getByText("Restore Default Playlist"));
     expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith("default-iptv-org");
 
     // Move Down across Theme (0) -> Add (1) -> Playlist (2) -> Update Settings (3) -> Select
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
@@ -175,7 +176,7 @@ describe("SettingsScreen", () => {
     expect(mockPush).toHaveBeenCalledWith("/settings/update-settings");
   });
 
-  it("refreshes playlist via TV Select (Row 2 Col 0) and restores demo playlist on mobile", () => {
+  it("refreshes playlist via TV Select (Row 2 Col 0) and restores default playlist on mobile", () => {
     const { fireEvent } = require("@testing-library/react-native");
     const fetchMock = jest.fn().mockResolvedValue(undefined);
     usePlaylistStore.setState({
@@ -193,13 +194,14 @@ describe("SettingsScreen", () => {
     expect(fetchMock).toHaveBeenCalledWith("p1");
     tv.unmount();
 
-    // Mobile Restore Demo Playlist button press
+    // Mobile Restore Default Playlist button press
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
-    usePlaylistStore.setState({ playlists: [] });
+    usePlaylistStore.setState({ playlists: [], fetchPlaylists: fetchMock });
     const mob = render(<SettingsScreen />);
-    fireEvent.press(mob.getByText("Restore Demo Playlist"));
+    fireEvent.press(mob.getByText("Restore Default Playlist"));
     expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith("default-iptv-org");
     mob.unmount();
   });
 });

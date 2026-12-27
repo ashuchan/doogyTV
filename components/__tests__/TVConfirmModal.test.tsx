@@ -9,13 +9,13 @@ jest.mock("@/context/theme-context", () => ({
   useTheme: () => ({
     colors: {
       background: "#12131C",
-      surface: "#1E1F2E",
-      card: "#1E1F2E",
-      border: "rgba(255,255,255,0.1)",
-      primary: "#FFB338",
-      error: "#FF5C5C",
-      text: "#FFF8F0",
-      textSecondary: "#A59E98",
+      surface: "#1B1C2A",
+      card: "#1B1C2A",
+      border: "rgba(230,226,220,0.1)",
+      primary: "#E0A138",
+      error: "#E86E6E",
+      text: "#E6E2DC",
+      textSecondary: "#9D9791",
       textInverted: "#12131C",
     },
   }),
@@ -123,7 +123,7 @@ describe("TVConfirmModal", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("picks WCAG-compliant foreground contrast text on dark danger button (#FF5C5C -> #12131C)", () => {
+  it("picks WCAG-compliant foreground contrast text on dark danger button (#E86E6E -> #12131C)", () => {
     const { getByText } = render(
       <TVConfirmModal
         visible={true}

@@ -960,7 +960,7 @@ const styles = StyleSheet.create({
   },
   epgDescription: {
     fontSize: 14,
-    color: "#A59E98",
+    color: "#9D9791",
     lineHeight: 19,
   },
   noFocusedChannel: {
@@ -1009,7 +1009,7 @@ const styles = StyleSheet.create({
   },
   epgShortText: {
     fontSize: 14,
-    color: "#A59E98",
+    color: "#9D9791",
     marginTop: 1,
   },
   playIcon: {

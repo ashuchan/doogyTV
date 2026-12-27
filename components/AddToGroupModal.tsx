@@ -307,7 +307,7 @@ export function AddToGroupModal({
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const inverted = colors.textInverted || "#12131C";
-  const dangerColor = colors.error || "#FF7582";
+  const dangerColor = colors.error || "#E86E6E";
 
   const renderGroupRow = useCallback(
     ({ item: group, index }: { item: CustomGroup; index: number }) => {

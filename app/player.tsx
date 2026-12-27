@@ -879,7 +879,7 @@ export default function PlayerScreen() {
                     <Heart
                       size={isTV ? 26 : 24}
                       color={colors.white}
-                      fill={isFavorite ? colors.accent || "#FF7582" : "none"}
+                      fill={isFavorite ? colors.accent || "#D96B78" : "none"}
                     />,
                     handleFavoriteToggle
                   )}
@@ -966,7 +966,7 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   errorText: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 16,
     textAlign: "center",
     marginBottom: 16,
@@ -1009,7 +1009,7 @@ const styles = StyleSheet.create({
   },
   channelTitle: {
     flex: 1,
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 18,
     fontWeight: "bold",
     marginHorizontal: 12,
@@ -1033,7 +1033,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   errorTitle: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 20,
     fontWeight: "bold",
     marginBottom: 8,
@@ -1065,13 +1065,13 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   hudTitle: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 16,
     fontWeight: "bold",
     flexShrink: 1,
   },
   resolutionBadge: {
-    backgroundColor: "#FFB338",
+    backgroundColor: "#E0A138",
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 6,
@@ -1083,7 +1083,7 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
   },
   epgText: {
-    color: "#A59E98",
+    color: "#9D9791",
     fontSize: 14,
     marginBottom: 2,
   },
@@ -1101,7 +1101,7 @@ const styles = StyleSheet.create({
     zIndex: 200,
   },
   guideTitle: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 20,
     fontWeight: "bold",
     marginBottom: 14,
@@ -1138,12 +1138,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   guideItemPlaceholderText: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 14,
     fontWeight: "bold",
   },
   guideItemName: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 16,
     fontWeight: "500",
     flex: 1,
