@@ -130,7 +130,7 @@ export default function FavoritesScreen() {
           renderItem={({ item, index }) => (
             <ChannelListItem
               channel={item}
-              onPress={() => handleChannelPress(item.id)}
+              onPress={handleChannelPress}
               isFavorite={true}
               index={index}
               isSpatialFocused={isNavActive && focusedIndex === index}

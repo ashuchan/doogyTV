@@ -176,4 +176,13 @@ describe("SearchScreen", () => {
     fireEvent.press(mob.getByText("News 1"));
     expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
   });
+
+  it("dismisses keyboard on search submitEditing", () => {
+    const { Keyboard } = require("react-native");
+    const dismissSpy = jest.spyOn(Keyboard, "dismiss");
+    const { getByPlaceholderText } = render(<SearchScreen />);
+    fireEvent(getByPlaceholderText("Search channels..."), "submitEditing");
+    expect(dismissSpy).toHaveBeenCalled();
+    dismissSpy.mockRestore();
+  });
 });

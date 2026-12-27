@@ -42,6 +42,7 @@ describe("ChannelListItem", () => {
     expect(getByText("Doggy Sports HD")).toBeTruthy();
     fireEvent.press(getByText("Doggy Sports HD"));
     expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onPress).toHaveBeenCalledWith("ch-1");
   });
 
   it("renders TV layout with logo and spatial focus styling", () => {
@@ -59,5 +60,6 @@ describe("ChannelListItem", () => {
     expect(getByText("Doggy Sports HD")).toBeTruthy();
     fireEvent.press(getByText("Doggy Sports HD"));
     expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onPress).toHaveBeenCalledWith("ch-1");
   });
 });

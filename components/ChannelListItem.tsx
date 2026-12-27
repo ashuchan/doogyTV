@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback } from "react";
 import { StyleSheet, View, Text, Pressable } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
@@ -9,16 +9,19 @@ import { TVFocusable } from "@/components/TVFocusable";
 
 type ChannelListItemProps = {
   channel: Channel;
-  onPress: () => void;
+  onPress: (channelId: string) => void;
   isFavorite?: boolean;
   index?: number;
   isSpatialFocused?: boolean;
 };
 
-export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpatialFocused }: ChannelListItemProps) {
+function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpatialFocused }: ChannelListItemProps) {
   const { colors } = useTheme();
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
+  const handlePress = useCallback(() => {
+    onPress(channel.id);
+  }, [onPress, channel.id]);
 
   // Use TVFocusable for TV devices, regular Pressable for mobile
   if (isTV) {
@@ -36,7 +39,7 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpa
           }
         ]}
         focusedStyle={{ borderColor: colors.primary }}
-        onPress={onPress}
+        onPress={handlePress}
         nextFocusUp={index === 0 ? null : undefined}
       >
         <View style={[styles.logoContainer, { width: 70, height: 70 }]}>
@@ -45,7 +48,9 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpa
               source={{ uri: channel.logo }}
               style={styles.logo}
               contentFit="contain"
-              transition={200}
+              transition={0}
+              cachePolicy="memory-disk"
+              recyclingKey={channel.id}
             />
           ) : (
             <View style={[styles.placeholderLogo, { backgroundColor: colors.border }]}>
@@ -104,7 +109,7 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpa
           padding: isLarge ? 16 : 12
         }
       ]}
-      onPress={onPress}
+      onPress={handlePress}
     >
       <View style={[
         styles.logoContainer, 
@@ -118,7 +123,9 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpa
             source={{ uri: channel.logo }}
             style={styles.logo}
             contentFit="contain"
-            transition={200}
+            transition={0}
+            cachePolicy="memory-disk"
+            recyclingKey={channel.id}
           />
         ) : (
           <View style={[styles.placeholderLogo, { backgroundColor: colors.border }]}>
@@ -183,6 +190,8 @@ export function ChannelListItem({ channel, onPress, isFavorite, index = 0, isSpa
     </Pressable>
   );
 }
+
+export const ChannelListItem = React.memo(ChannelListItemInner);
 
 const styles = StyleSheet.create({
   container: {

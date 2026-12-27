@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { StyleSheet, View, TextInput, FlatList, ActivityIndicator, Pressable } from "react-native";
+import { StyleSheet, View, TextInput, FlatList, ActivityIndicator, Pressable, Keyboard } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
@@ -252,6 +252,12 @@ export default function SearchScreen() {
             onChangeText={setSearchQuery}
             autoCapitalize="none"
             returnKeyType="search"
+            disableFullscreenUI={true}
+            blurOnSubmit={true}
+            onSubmitEditing={() => {
+              inputRef.current?.blur();
+              Keyboard.dismiss();
+            }}
             onFocus={() => setFocusSlot("input")}
           />
           {renderClearButton()}
@@ -269,7 +275,7 @@ export default function SearchScreen() {
             renderItem={({ item, index }) => (
               <ChannelListItem
                 channel={item}
-                onPress={() => handleChannelPress(item.id)}
+                onPress={handleChannelPress}
                 index={index}
                 isSpatialFocused={isNavActive && focusSlot === index}
               />

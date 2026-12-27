@@ -7,6 +7,7 @@ import {
   TextInput,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
 } from "react-native";
 import { useTheme } from "@/context/theme-context";
@@ -75,6 +76,7 @@ export function AddPlaylistModal({
     }
 
     const reqId = ++requestIdRef.current;
+    Keyboard.dismiss();
 
     try {
       setLoading(true);
@@ -99,6 +101,7 @@ export function AddPlaylistModal({
 
   const handleCancel = () => {
     requestIdRef.current += 1;
+    Keyboard.dismiss();
     setName("");
     setUrl("");
     setError(null);
@@ -198,6 +201,12 @@ export function AddPlaylistModal({
                   value={name}
                   onChangeText={setName}
                   editable={!loading}
+                  disableFullscreenUI={true}
+                  blurOnSubmit={true}
+                  onSubmitEditing={() => {
+                    nameRef.current?.blur();
+                    Keyboard.dismiss();
+                  }}
                   onFocus={() => setFocusIdx(0)}
                 />
               </View>
@@ -225,6 +234,12 @@ export function AddPlaylistModal({
                   autoCapitalize="none"
                   autoCorrect={false}
                   editable={!loading}
+                  disableFullscreenUI={true}
+                  blurOnSubmit={true}
+                  onSubmitEditing={() => {
+                    urlRef.current?.blur();
+                    Keyboard.dismiss();
+                  }}
                   onFocus={() => setFocusIdx(1)}
                 />
               </View>

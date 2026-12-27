@@ -17,10 +17,10 @@ Follow-up items from **Fresh Review Pass 4 (`APPROVED`)** and subsequent PR prep
 ### BL-08 — AndroidManifest hardening & `.env` untracking
 - **Status:** Resolved
 - **Changes:**
-  - `android/app/src/main/AndroidManifest.xml`: set `android:allowBackup="false"`, stripped 8 unused release permissions (`ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `MODIFY_AUDIO_SETTINGS`, `READ_EXTERNAL_STORAGE`, `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`, `VIBRATE`, `WRITE_EXTERNAL_STORAGE`) leaving only `INTERNET` (debug retains `SYSTEM_ALERT_WINDOW` in `android/app/src/debug/AndroidManifest.xml`), kept TV `uses-feature`/`banner`, and documented keeping `android:usesCleartextTraffic="true"` because `http://` IPTV streams (e.g., `iptv-org` and LAN playlists) require cleartext traffic.
-  - `app.json`: added `android.blockedPermissions` for the 8 removed permissions so future `expo prebuild` runs do not re-add them.
+  - `android/app/src/main/AndroidManifest.xml`: set `android:allowBackup="false"`, added `tools:node="remove"` for all 9 unneeded release permissions (`ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `CAMERA`, `MODIFY_AUDIO_SETTINGS`, `READ_EXTERNAL_STORAGE`, `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`, `VIBRATE`, `WRITE_EXTERNAL_STORAGE`) leaving only `INTERNET` (debug retains `SYSTEM_ALERT_WINDOW` in `android/app/src/debug/AndroidManifest.xml`), kept TV `uses-feature`/`banner`, and documented keeping `android:usesCleartextTraffic="true"` because `http://` IPTV streams (e.g., `iptv-org` and LAN playlists) require cleartext traffic.
+  - `app.json`: added `android.blockedPermissions` for all 9 removed permissions (including `CAMERA`) so future `expo prebuild` runs do not re-add them.
+  - `package.json` / `package-lock.json`: uninstalled unused `expo-location`, `expo-image-picker`, and `expo-haptics` packages to eliminate transitive `ACTIVITY_RECOGNITION`, `READ_GSERVICES`, `ACCESS_COARSE/FINE_LOCATION`, `CAMERA`, `VIBRATE`, and `WRITE_EXTERNAL_STORAGE` manifest merges.
   - `.gitignore` & git index: added `.env` to `.gitignore` and untracked it via `git rm --cached .env` (contents not read). *Note: rotate any sensitive values if `.env` ever held secrets.*
-- **Optional Future Cleanup:** Remove unused `expo-location`, `expo-image-picker`, and `expo-haptics` packages from `package.json`.
 
 ---
 
