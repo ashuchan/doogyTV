@@ -7,6 +7,7 @@ import {
   TextInput,
   ScrollView,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
 } from "react-native";
 import { useTheme } from "@/context/theme-context";
@@ -100,6 +101,16 @@ export function AddToGroupModal({
     const newGroup = createGroup(trimmed);
     toggleChannelInGroup(newGroup.id, channel.id);
     setNewGroupName("");
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
+  };
+
+  const handleClose = () => {
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
+    onClose();
   };
 
   const handleToggle = (groupId: string) => {
@@ -118,6 +129,9 @@ export function AddToGroupModal({
       rowIndex !== undefined
         ? rowIndex
         : groups.findIndex((g) => g.id === editingGroupId);
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
     setEditingGroupId(null);
     setEditingName("");
     if (groups.length === 0) {
@@ -130,6 +144,9 @@ export function AddToGroupModal({
   const confirmRename = (groupId: string, rowIndex: number) => {
     const trimmed = editingName.trim();
     if (!trimmed) return;
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
     renameGroup(groupId, trimmed);
     setEditingGroupId(null);
     setEditingName("");
@@ -242,14 +259,14 @@ export function AddToGroupModal({
           handleDeleteGroup(targetGroup.id, focusTarget.row);
         }
       } else if (focusTarget === "done") {
-        onClose();
+        handleClose();
       }
     },
     onBack: () => {
       if (editingGroupId !== null) {
         cancelRename();
       } else {
-        onClose();
+        handleClose();
       }
     },
   });
@@ -267,7 +284,7 @@ export function AddToGroupModal({
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <Pressable style={styles.backdrop} onPress={onClose}>
+        <Pressable style={styles.backdrop} onPress={handleClose}>
           <Pressable
             style={[
               styles.dialog,
@@ -316,6 +333,8 @@ export function AddToGroupModal({
                   onChangeText={setNewGroupName}
                   onSubmitEditing={handleCreateAndAdd}
                   returnKeyType="done"
+                  disableFullscreenUI={true}
+                  blurOnSubmit={true}
                   onFocus={() => setFocusTarget("input")}
                 />
                 {isTV ? (
@@ -403,6 +422,8 @@ export function AddToGroupModal({
                           onChangeText={setEditingName}
                           onSubmitEditing={() => confirmRename(group.id, index)}
                           returnKeyType="done"
+                          disableFullscreenUI={true}
+                          blurOnSubmit={true}
                           onFocus={() => setFocusTarget("edit-input")}
                         />
                         {isTV ? (
@@ -613,7 +634,7 @@ export function AddToGroupModal({
                   isSpatialFocused={focusTarget === "done"}
                   style={[styles.doneButton, { backgroundColor: colors.primary }]}
                   focusedStyle={{ borderColor: colors.text }}
-                  onPress={onClose}
+                  onPress={handleClose}
                 >
                   <Text
                     style={[
@@ -627,7 +648,7 @@ export function AddToGroupModal({
               ) : (
                 <Pressable
                   style={[styles.doneButton, { backgroundColor: colors.primary }]}
-                  onPress={onClose}
+                  onPress={handleClose}
                 >
                   <Text
                     style={[

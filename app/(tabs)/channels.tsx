@@ -439,7 +439,14 @@ export default function ChannelsScreen() {
       >
         <View style={styles.channelRow}>
           {item.logo ? (
-            <Image source={{ uri: item.logo }} style={styles.channelLogo} contentFit="contain" />
+            <Image
+              source={{ uri: item.logo }}
+              style={styles.channelLogo}
+              contentFit="contain"
+              transition={0}
+              cachePolicy="memory-disk"
+              recyclingKey={item.id}
+            />
           ) : (
             <View style={styles.channelLogoPlaceholder}>
               <Tv2 size={18} color={colors.text} />
@@ -568,6 +575,9 @@ export default function ChannelsScreen() {
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
               removeClippedSubviews={false}
+              initialNumToRender={8}
+              maxToRenderPerBatch={8}
+              windowSize={7}
               getItemLayout={(_data, index) => ({
                 length: CATEGORY_ITEM_HEIGHT,
                 offset: CATEGORY_ITEM_HEIGHT * index,
@@ -624,6 +634,9 @@ export default function ChannelsScreen() {
                           source={{ uri: focusedChannel.logo }}
                           style={styles.detailsLogo}
                           contentFit="contain"
+                          transition={0}
+                          cachePolicy="memory-disk"
+                          recyclingKey={focusedChannel.id}
                         />
                       )}
                       <View style={{ flex: 1 }}>
@@ -659,6 +672,9 @@ export default function ChannelsScreen() {
                 renderItem={renderTivimateChannelItem}
                 showsVerticalScrollIndicator={true}
                 removeClippedSubviews={false}
+                initialNumToRender={8}
+                maxToRenderPerBatch={8}
+                windowSize={7}
                 getItemLayout={(_data, index) => ({
                   length: CHANNEL_ITEM_HEIGHT,
                   offset: CHANNEL_ITEM_HEIGHT * index,
@@ -670,7 +686,7 @@ export default function ChannelsScreen() {
                     animated: true,
                   });
                 }}
-                contentContainerStyle={styles.listPadding}
+                contentContainerStyle={styles.channelListPadding}
               />
             </View>
           </View>
@@ -748,7 +764,14 @@ export default function ChannelsScreen() {
             }}
           >
             {item.logo ? (
-              <Image source={{ uri: item.logo }} style={styles.mobileLogo} contentFit="contain" />
+              <Image
+                source={{ uri: item.logo }}
+                style={styles.mobileLogo}
+                contentFit="contain"
+                transition={0}
+                cachePolicy="memory-disk"
+                recyclingKey={item.id}
+              />
             ) : (
               <View style={styles.mobileLogoPlaceholder}>
                 <Tv2 size={24} color={colors.text} />
@@ -827,7 +850,11 @@ const styles = StyleSheet.create({
   },
   listPadding: {
     paddingVertical: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: 12,
+  },
+  channelListPadding: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
   },
   categoryItem: {
     height: CATEGORY_ITEM_HEIGHT - 4,

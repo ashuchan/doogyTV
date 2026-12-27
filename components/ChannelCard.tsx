@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { StyleSheet, View, Text, Pressable, Dimensions } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
@@ -40,6 +40,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
       (s) => s.groups.filter((g) => g.channelIds.includes(channel.id)).length
     );
     const setLastFocusedCardKey = useTVNavigationStore((s) => s.setLastFocusedCardKey);
+    const [logoFailed, setLogoFailed] = useState(false);
+
+    useEffect(() => {
+      setLogoFailed(false);
+    }, [channel.logo]);
 
     const isTV = isTVDevice() || isGoogleTV();
     const isLarge = isLargeScreen();
@@ -88,12 +93,15 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
           onPress={handlePress}
         >
           <View style={[styles.imageContainer, { height: Math.round(cardWidth * 0.5625) }]}>
-            {channel.logo ? (
+            {channel.logo && !logoFailed ? (
               <Image
                 source={{ uri: channel.logo }}
                 style={styles.logo}
                 contentFit="contain"
-                transition={150}
+                transition={0}
+                cachePolicy="memory-disk"
+                recyclingKey={channel.id}
+                onError={() => setLogoFailed(true)}
               />
             ) : (
               <View
@@ -191,12 +199,15 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             { height: (isLarge ? 180 : 140) * 0.5625 },
           ]}
         >
-          {channel.logo ? (
+          {channel.logo && !logoFailed ? (
             <Image
               source={{ uri: channel.logo }}
               style={styles.logo}
               contentFit="contain"
-              transition={200}
+              transition={0}
+              cachePolicy="memory-disk"
+              recyclingKey={channel.id}
+              onError={() => setLogoFailed(true)}
             />
           ) : (
             <View
