@@ -177,12 +177,38 @@ describe("SearchScreen", () => {
     expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
   });
 
-  it("dismisses keyboard on search submitEditing", () => {
+  it("dismisses keyboard on search submitEditing and opens context menu on TV Menu key", () => {
     const { Keyboard } = require("react-native");
     const dismissSpy = jest.spyOn(Keyboard, "dismiss");
-    const { getByPlaceholderText } = render(<SearchScreen />);
-    fireEvent(getByPlaceholderText("Search channels..."), "submitEditing");
+    const { getByPlaceholderText, getByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+    fireEvent(input, "submitEditing");
     expect(dismissSpy).toHaveBeenCalled();
     dismissSpy.mockRestore();
+
+    act(() => {
+      fireEvent.changeText(input, "Puppy");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+    });
+    expect(getByText("🐾 CHANNEL OPTIONS")).toBeTruthy();
+    fireEvent.press(getByText("Watch Live Stream"));
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+    });
+    fireEvent.press(getByText("Add to Custom Group"));
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
+    expect(getByText("📁 CUSTOM GROUPS")).toBeTruthy();
+    fireEvent.press(getByText("Done"));
   });
 });

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { StyleSheet, View, Text, Pressable, Platform, Dimensions, FlatList } from "react-native";
+import { AppState, StyleSheet, View, Text, Pressable, Platform, Dimensions, FlatList } from "react-native";
 import { Video, ResizeMode } from "expo-av";
 import { StatusBar } from "expo-status-bar";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -24,7 +24,7 @@ import {
 } from "lucide-react-native";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { isTVDevice, isLargeScreen, isGoogleTV } from "@/utils/tv-utils";
+import { isTVDevice, isLargeScreen, isGoogleTV, TV_SAFE_MARGIN_X, TV_SAFE_MARGIN_Y } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { CuteLoadingIndicator } from "@/components/CuteLoadingIndicator";
@@ -194,6 +194,32 @@ export default function PlayerScreen() {
     showControls();
   };
 
+  const ensurePlaying = async () => {
+    if (Platform.OS === "web") {
+      const video = webVideoRef.current;
+      if (video && video.paused) {
+        await video.play().catch(() => {});
+        setStatus({ isPlaying: true });
+      }
+    } else if (!status.isPlaying) {
+      await videoRef.current?.playAsync().catch(() => {});
+    }
+    showControls();
+  };
+
+  const ensurePaused = async () => {
+    if (Platform.OS === "web") {
+      const video = webVideoRef.current;
+      if (video && !video.paused) {
+        video.pause();
+        setStatus({ isPlaying: false });
+      }
+    } else if (status.isPlaying) {
+      await videoRef.current?.pauseAsync().catch(() => {});
+    }
+    showControls();
+  };
+
   const toggleMute = async () => {
     const newMuted = !muted;
     setMuted(newMuted);
@@ -263,6 +289,8 @@ export default function PlayerScreen() {
     }
   };
 
+  const minHudIdx = isTV ? HUD_PLAY_PAUSE : HUD_BACK;
+
   // Single unified TV remote handler (gated on focus and modal scope stack)
   useTVRemoteControl({
     active: isScreenFocused && focusScopeStackLength === 0,
@@ -309,7 +337,7 @@ export default function PlayerScreen() {
       if (!controlsVisible) {
         openGuide();
       } else {
-        setHudFocusIdx((idx) => Math.max(0, idx - 1));
+        setHudFocusIdx((idx) => Math.max(minHudIdx, idx - 1));
         showControls();
       }
     },
@@ -358,7 +386,26 @@ export default function PlayerScreen() {
       }
     },
     onPlayPause: togglePlayPause,
+    onPlay: ensurePlaying,
+    onPause: ensurePaused,
+    onChannelUp: playNextChannel,
+    onChannelDown: playPreviousChannel,
   });
+
+  // Pause playback automatically when app moves to background/inactive
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background" || nextState === "inactive") {
+        if (Platform.OS === "web") {
+          webVideoRef.current?.pause();
+        } else {
+          videoRef.current?.pauseAsync().catch(() => {});
+        }
+        setStatus((prev: any) => ({ ...prev, isPlaying: false }));
+      }
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     const subscription = Dimensions.addEventListener("change", ({ window }) => {
@@ -579,6 +626,59 @@ export default function PlayerScreen() {
     );
   };
 
+  const renderGuideItem = useCallback(
+    ({ item, index }: { item: any; index: number }) => {
+      const isCurrent = item.id === currentChannelId;
+      const isSpatialFocused = guideVisible && focusedGuideIdx === index;
+      return (
+        <TVFocusable
+          style={[
+            styles.guideItem,
+            isCurrent && { backgroundColor: "rgba(255, 179, 56, 0.18)" },
+          ]}
+          focusedStyle={{ borderColor: colors.primary }}
+          isSpatialFocused={isSpatialFocused}
+          onPress={() => {
+            setError(null);
+            setLoading(true);
+            setCurrentChannelId(item.id);
+            setGuideVisible(false);
+            showControls();
+          }}
+        >
+          <View style={styles.guideItemContent}>
+            {item.logo ? (
+              <Image
+                source={{ uri: item.logo }}
+                style={styles.guideItemLogo}
+                contentFit="contain"
+                transition={0}
+                cachePolicy="memory-disk"
+                recyclingKey={item.id}
+              />
+            ) : (
+              <View style={styles.guideItemLogoPlaceholder}>
+                <Text style={styles.guideItemPlaceholderText}>
+                  {(item.name || "").substring(0, 2).toUpperCase()}
+                </Text>
+              </View>
+            )}
+            <Text
+              style={[
+                styles.guideItemName,
+                isCurrent && { color: colors.primary },
+              ]}
+              numberOfLines={1}
+            >
+              {item.name}
+            </Text>
+          </View>
+        </TVFocusable>
+      );
+    },
+    [currentChannelId, guideVisible, focusedGuideIdx, colors.primary, showControls]
+  );
+
   if (!channel) {
     return (
       <View
@@ -690,9 +790,15 @@ export default function PlayerScreen() {
               colors={["rgba(18, 19, 28, 0.8)", "transparent"]}
               style={styles.topGradient}
             >
-              <SafeAreaView edges={["top"]} style={styles.topControls}>
+              <SafeAreaView
+                edges={["top"]}
+                style={[
+                  styles.topControls,
+                  isTV && { paddingHorizontal: TV_SAFE_MARGIN_X, paddingTop: TV_SAFE_MARGIN_Y },
+                ]}
+              >
                 <Text
-                  style={[styles.channelTitle, { fontSize: isTV ? 22 : isLarge ? 20 : 18 }]}
+                  style={[styles.channelTitle, { fontSize: isTV ? 24 : isLarge ? 20 : 18 }]}
                   numberOfLines={1}
                 >
                   {channel.name}
@@ -704,7 +810,13 @@ export default function PlayerScreen() {
               colors={["transparent", "rgba(18, 19, 28, 0.94)"]}
               style={styles.bottomGradient}
             >
-              <SafeAreaView edges={["bottom"]} style={styles.bottomControls}>
+              <SafeAreaView
+                edges={["bottom"]}
+                style={[
+                  styles.bottomControls,
+                  isTV && { paddingHorizontal: TV_SAFE_MARGIN_X, paddingBottom: TV_SAFE_MARGIN_Y },
+                ]}
+              >
                 <View style={styles.hudContainer}>
                   {channel.logo && (
                     <Image
@@ -718,23 +830,23 @@ export default function PlayerScreen() {
                       <Text style={styles.hudTitle} numberOfLines={1}>
                         {channel.name}
                       </Text>
-                      <View style={styles.resolutionBadge}>
-                        <Text style={styles.resolutionText}>HD 1080p</Text>
+                      <View testID="live-badge" style={styles.resolutionBadge}>
+                        <Text style={styles.resolutionText}>LIVE</Text>
                       </View>
                     </View>
-                    <Text style={styles.epgText}>Now Playing: Live Broadcast</Text>
-                    <View style={styles.epgProgressBarBg}>
-                      <View style={[styles.epgProgressBarFill, { width: "45%" }]} />
-                    </View>
+                    <Text style={styles.epgText}>
+                      {status.isPlaying ? "Live Broadcast • Playing" : "Live Broadcast • Paused"}
+                    </Text>
                   </View>
                 </View>
 
                 <View style={styles.playbackControls}>
-                  {renderControlButton(
-                    HUD_BACK,
-                    <ArrowLeft size={isTV ? 26 : 24} color={colors.white} />,
-                    handleBack
-                  )}
+                  {!isTV &&
+                    renderControlButton(
+                      HUD_BACK,
+                      <ArrowLeft size={24} color={colors.white} />,
+                      handleBack
+                    )}
 
                   {renderControlButton(
                     HUD_PLAY_PAUSE,
@@ -790,7 +902,16 @@ export default function PlayerScreen() {
         )}
 
         {guideVisible && (
-          <View style={styles.guideContainer}>
+          <View
+            style={[
+              styles.guideContainer,
+              isTV && {
+                paddingLeft: TV_SAFE_MARGIN_X,
+                paddingTop: TV_SAFE_MARGIN_Y,
+                paddingBottom: TV_SAFE_MARGIN_Y,
+              },
+            ]}
+          >
             <Text style={styles.guideTitle}>Channel Guide</Text>
             <FlatList
               ref={guideFlatListRef}
@@ -809,52 +930,7 @@ export default function PlayerScreen() {
                   animated: true,
                 });
               }}
-              renderItem={({ item, index }) => {
-                const isCurrent = item.id === currentChannelId;
-                const isSpatialFocused = guideVisible && focusedGuideIdx === index;
-                return (
-                  <TVFocusable
-                    style={[
-                      styles.guideItem,
-                      isCurrent && { backgroundColor: "rgba(255, 179, 56, 0.18)" },
-                    ]}
-                    focusedStyle={{ borderColor: colors.primary }}
-                    isSpatialFocused={isSpatialFocused}
-                    onPress={() => {
-                      setError(null);
-                      setLoading(true);
-                      setCurrentChannelId(item.id);
-                      setGuideVisible(false);
-                      showControls();
-                    }}
-                  >
-                    <View style={styles.guideItemContent}>
-                      {item.logo ? (
-                        <Image
-                          source={{ uri: item.logo }}
-                          style={styles.guideItemLogo}
-                          contentFit="contain"
-                        />
-                      ) : (
-                        <View style={styles.guideItemLogoPlaceholder}>
-                          <Text style={styles.guideItemPlaceholderText}>
-                            {item.name.substring(0, 2).toUpperCase()}
-                          </Text>
-                        </View>
-                      )}
-                      <Text
-                        style={[
-                          styles.guideItemName,
-                          isCurrent && { color: colors.primary },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {item.name}
-                      </Text>
-                    </View>
-                  </TVFocusable>
-                );
-              }}
+              renderItem={renderGuideItem}
               contentContainerStyle={styles.guideListContent}
             />
           </View>
@@ -996,37 +1072,27 @@ const styles = StyleSheet.create({
   },
   resolutionBadge: {
     backgroundColor: "#FFB338",
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
     borderRadius: 6,
     marginLeft: 10,
   },
   resolutionText: {
     color: "#12131C",
-    fontSize: 10,
+    fontSize: 14,
     fontWeight: "bold",
   },
   epgText: {
     color: "#A59E98",
-    fontSize: 11,
-    marginBottom: 6,
-  },
-  epgProgressBarBg: {
-    height: 4,
-    backgroundColor: "rgba(255, 255, 255, 0.1)",
-    borderRadius: 2,
-    overflow: "hidden",
-  },
-  epgProgressBarFill: {
-    height: "100%",
-    backgroundColor: "#FFB338",
+    fontSize: 14,
+    marginBottom: 2,
   },
   guideContainer: {
     position: "absolute",
     left: 0,
     top: 0,
     bottom: 0,
-    width: 310,
+    width: 320,
     backgroundColor: "rgba(18, 19, 28, 0.96)",
     borderRightWidth: 1,
     borderRightColor: "rgba(255, 248, 240, 0.08)",
@@ -1036,7 +1102,7 @@ const styles = StyleSheet.create({
   },
   guideTitle: {
     color: "#FFF8F0",
-    fontSize: 18,
+    fontSize: 20,
     fontWeight: "bold",
     marginBottom: 14,
     paddingHorizontal: 6,
@@ -1073,12 +1139,12 @@ const styles = StyleSheet.create({
   },
   guideItemPlaceholderText: {
     color: "#FFF8F0",
-    fontSize: 10,
+    fontSize: 14,
     fontWeight: "bold",
   },
   guideItemName: {
     color: "#FFF8F0",
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "500",
     flex: 1,
   },

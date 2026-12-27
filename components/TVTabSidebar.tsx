@@ -5,6 +5,11 @@ import { TVFocusable } from "@/components/TVFocusable";
 import { Home, Tv2, Heart, Settings, Search } from "lucide-react-native";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import {
+  TV_SAFE_MARGIN_Y,
+  TV_SIDEBAR_COLLAPSED_WIDTH,
+  TV_SIDEBAR_EXPANDED_WIDTH,
+} from "@/utils/tv-utils";
 
 interface TVTabSidebarProps {
   state: any;
@@ -12,8 +17,8 @@ interface TVTabSidebarProps {
   navigation: any;
 }
 
-const COLLAPSED_WIDTH = 70;
-const EXPANDED_WIDTH = 220;
+const COLLAPSED_WIDTH = TV_SIDEBAR_COLLAPSED_WIDTH;
+const EXPANDED_WIDTH = TV_SIDEBAR_EXPANDED_WIDTH;
 const SLIDE_OFFSET = EXPANDED_WIDTH - COLLAPSED_WIDTH;
 
 export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarProps) {
@@ -279,7 +284,8 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     zIndex: 100,
-    paddingVertical: 20,
+    paddingVertical: TV_SAFE_MARGIN_Y,
+    paddingLeft: 14,
     alignItems: "stretch",
     overflow: "visible",
   },
@@ -288,7 +294,7 @@ const styles = StyleSheet.create({
     width: "100%",
     justifyContent: "center",
     alignItems: "flex-start",
-    paddingHorizontal: 14,
+    paddingHorizontal: 10,
     marginBottom: 24,
   },
   logoText: {

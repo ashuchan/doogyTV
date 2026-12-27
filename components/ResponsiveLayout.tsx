@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { View, StyleSheet, ViewStyle, Dimensions } from "react-native";
-import { isLargeScreen, getContentMaxWidth, isTVDevice, isGoogleTV } from "@/utils/tv-utils";
+import {
+  isLargeScreen,
+  getContentMaxWidth,
+  isTVDevice,
+  isGoogleTV,
+  TV_SAFE_MARGIN_X,
+  TV_SAFE_MARGIN_Y,
+  TV_SIDEBAR_COLLAPSED_WIDTH,
+} from "@/utils/tv-utils";
 
 interface ResponsiveLayoutProps {
   children: React.ReactNode;
@@ -26,16 +34,16 @@ export function ResponsiveLayout({
     return () => subscription.remove();
   }, []);
 
-  // For TV devices: offset left by the collapsed 70px sidebar when mounted inside tabs,
-  // or use symmetric TV overscan-safe horizontal padding on standalone stack screens.
+  // For TV devices: offset left past the collapsed overscan-safe sidebar when inside tabs,
+  // or apply symmetric TV overscan-safe padding on standalone stack screens.
   const tvStyle: ViewStyle = {
     flex: 1,
     width: "100%",
     maxWidth: "100%",
-    paddingLeft: includeSidebarOffset ? 76 : 32,
-    paddingRight: includeSidebarOffset ? 24 : 32,
-    paddingTop: 12,
-    paddingBottom: 16,
+    paddingLeft: includeSidebarOffset ? TV_SIDEBAR_COLLAPSED_WIDTH + 8 : TV_SAFE_MARGIN_X,
+    paddingRight: TV_SAFE_MARGIN_X,
+    paddingTop: TV_SAFE_MARGIN_Y,
+    paddingBottom: TV_SAFE_MARGIN_Y,
   };
 
   // Prevent unused-var lint warnings while reacting to window resizes

@@ -89,10 +89,10 @@ describe("tv-utils", () => {
   });
 
   describe("getFontSize", () => {
-    it("should cap large font headers to 28px on TV device", () => {
+    it("should cap large font headers to 32px on TV device", () => {
       Platform.isTV = true;
-      expect(getFontSize(24)).toBeCloseTo(27.6, 2);
-      expect(getFontSize(32)).toBe(28);
+      expect(getFontSize(24)).toBe(29);
+      expect(getFontSize(32)).toBe(32);
     });
 
     it("should scale small body texts up to a minimum of 14px on TV", () => {

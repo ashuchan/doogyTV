@@ -77,19 +77,7 @@ describe("SettingsScreen", () => {
     });
     expect(mockPush).toHaveBeenCalledWith("/settings/add-playlist");
 
-    // Row 2: playlist row (refresh/delete) -> right (Col 1) -> left (Col 0) -> right (Col 1) -> delete removes playlist
-    act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
-    });
-    act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
-    });
-    act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
-    });
-    act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
-    });
+    // Row 2: playlist row (refresh/delete) -> right (Col 1) -> select opens confirm modal defaulting to Cancel
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
     });
@@ -99,7 +87,30 @@ describe("SettingsScreen", () => {
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
     });
+    // Confirm modal defaults to Cancel — pressing Select cancels and keeps playlist!
+    expect(getByText("Delete Playlist?")).toBeTruthy();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+
+    // Re-open confirm modal, press Right -> Delete -> Select actually removes playlist
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
     expect(usePlaylistStore.getState().playlists).toHaveLength(0);
+
+    // Navigate up/down clamping and verify Left escapes to sidebar index 4
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
 
     // Left escapes to sidebar index 4
     act(() => {

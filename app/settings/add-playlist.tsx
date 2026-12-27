@@ -1,5 +1,5 @@
 import React, { useState, useRef } from "react";
-import { StyleSheet, View, Text, TextInput, Pressable, ActivityIndicator } from "react-native";
+import { StyleSheet, View, Text, TextInput, Pressable, ActivityIndicator, Keyboard } from "react-native";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
@@ -176,6 +176,13 @@ export default function AddPlaylistScreen() {
             value={name}
             onChangeText={setName}
             autoCapitalize="none"
+            keyboardType="default"
+            disableFullscreenUI={true}
+            blurOnSubmit={true}
+            onSubmitEditing={() => {
+              nameRef.current?.blur();
+              Keyboard.dismiss();
+            }}
             onFocus={() => setFocusIdx(0)}
           />
 
@@ -211,6 +218,12 @@ export default function AddPlaylistScreen() {
             onChangeText={setUrl}
             autoCapitalize="none"
             keyboardType="url"
+            disableFullscreenUI={true}
+            blurOnSubmit={true}
+            onSubmitEditing={() => {
+              urlRef.current?.blur();
+              Keyboard.dismiss();
+            }}
             onFocus={() => setFocusIdx(1)}
           />
 
@@ -275,7 +288,9 @@ export default function AddPlaylistScreen() {
               },
             ]}
           >
-            3. Tap &quot;Add Playlist&quot; to import your channels
+            {isTV
+              ? '3. Select "Add Playlist" to import your channels'
+              : '3. Tap "Add Playlist" to import your channels'}
           </Text>
           <Text
             style={[

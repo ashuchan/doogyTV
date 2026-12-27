@@ -1,5 +1,5 @@
 import React, { useCallback } from "react";
-import { StyleSheet, View, Text, Pressable } from "react-native";
+import { StyleSheet, View, Text, Pressable, Platform } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
 import { Channel } from "@/types/channel";
@@ -40,7 +40,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
         ]}
         focusedStyle={{ borderColor: colors.primary }}
         onPress={handlePress}
-        nextFocusUp={index === 0 ? null : undefined}
+        {...(Platform.OS === "android" && index === 0 ? { nextFocusUp: null } : {})}
       >
         <View style={[styles.logoContainer, { width: 70, height: 70 }]}>
           {channel.logo ? (
