@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { StyleSheet, View, Text, FlatList } from "react-native";
+import { StyleSheet, Text, FlatList } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
@@ -13,6 +13,9 @@ import { Footer } from "@/components/Footer";
 import { isTVDevice, isGoogleTV, isLargeScreen, getSpacing } from "@/utils/tv-utils";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 import { CuteEmptyState } from "@/components/CuteEmptyState";
+import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
+import { AddToGroupModal } from "@/components/AddToGroupModal";
+import { Channel } from "@/types/channel";
 
 export default function FavoritesScreen() {
   const router = useRouter();
@@ -31,6 +34,11 @@ export default function FavoritesScreen() {
 
   const flatListRef = useRef<FlatList<any>>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
+  const [selectedMenuChannel, setSelectedMenuChannel] = useState<Channel | null>(null);
+  const [menuModalVisible, setMenuModalVisible] = useState(false);
+  const [selectedGroupChannel, setSelectedGroupChannel] = useState<Channel | null>(null);
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
+  const isAnyModalOpen = menuModalVisible || groupModalVisible;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
   const favoriteChannels = useMemo(() => {
@@ -56,7 +64,11 @@ export default function FavoritesScreen() {
   );
 
   const isNavActive =
-    isTV && isScreenFocused && activeZone === "content" && focusScopeStackLength === 0;
+    isTV &&
+    isScreenFocused &&
+    activeZone === "content" &&
+    focusScopeStackLength === 0 &&
+    !isAnyModalOpen;
 
   const scrollToRow = (nextIdx: number) => {
     if (!flatListRef.current || favoriteChannels.length === 0) return;
@@ -118,24 +130,41 @@ export default function FavoritesScreen() {
         handleChannelPress(favoriteChannels[focusedIndex].id);
       }
     },
+    onMenu: () => {
+      const target = favoriteChannels[focusedIndex];
+      if (target) {
+        setSelectedMenuChannel(target);
+        setMenuModalVisible(true);
+      }
+    },
   });
+
+  const renderFavoriteItem = useCallback(
+    ({ item, index }: { item: Channel; index: number }) => (
+      <ChannelListItem
+        channel={item}
+        onPress={handleChannelPress}
+        isFavorite={true}
+        index={index}
+        isSpatialFocused={isNavActive && focusedIndex === index}
+      />
+    ),
+    [handleChannelPress, isNavActive, focusedIndex]
+  );
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["bottom"]}>
       <ResponsiveLayout>
+        {isTV && favoriteChannels.length > 0 && (
+          <Text style={[styles.remoteHint, { color: colors.textSecondary }]}>
+            OK Play  •  Menu Options  •  ◀ Sidebar
+          </Text>
+        )}
         <FlatList
           ref={flatListRef}
           data={favoriteChannels}
           keyExtractor={(item) => item.id}
-          renderItem={({ item, index }) => (
-            <ChannelListItem
-              channel={item}
-              onPress={handleChannelPress}
-              isFavorite={true}
-              index={index}
-              isSpatialFocused={isNavActive && focusedIndex === index}
-            />
-          )}
+          renderItem={renderFavoriteItem}
           contentContainerStyle={[
             styles.listContent,
             (isTV || isLarge) && { padding: getSpacing(16) },
@@ -147,7 +176,11 @@ export default function FavoritesScreen() {
             <CuteEmptyState
               icon="💖"
               title="No favorites saved yet!"
-              description="Tap the heart icon on any channel card or in the player to quickly access your favorite streams."
+              description={
+                isTV
+                  ? "Press Menu on any channel card or select the heart in the player to save favorites."
+                  : "Tap the heart icon on any channel card or in the player to quickly access your favorite streams."
+              }
               actionLabel="Browse Channels"
               onAction={() => router.push("/channels")}
               isActionFocused={isNavActive}
@@ -156,6 +189,23 @@ export default function FavoritesScreen() {
           ListFooterComponent={<Footer />}
         />
       </ResponsiveLayout>
+
+      <ChannelContextMenuModal
+        visible={menuModalVisible}
+        channel={selectedMenuChannel}
+        onClose={() => setMenuModalVisible(false)}
+        onPlay={(ch) => handleChannelPress(ch.id)}
+        onOpenGroupModal={(ch) => {
+          setSelectedGroupChannel(ch);
+          setGroupModalVisible(true);
+        }}
+      />
+
+      <AddToGroupModal
+        visible={groupModalVisible}
+        channel={selectedGroupChannel}
+        onClose={() => setGroupModalVisible(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -167,5 +217,11 @@ const styles = StyleSheet.create({
   listContent: {
     padding: 16,
     flexGrow: 1,
+  },
+  remoteHint: {
+    fontSize: 14,
+    fontWeight: "600",
+    paddingHorizontal: 16,
+    marginBottom: 8,
   },
 });

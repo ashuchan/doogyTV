@@ -35,8 +35,8 @@ export function PlaylistStatus() {
         style={[styles.addButton, { backgroundColor: colors.primary }]}
         onPress={handleAddPlaylist}
       >
-        <Plus size={16} color={colors.white} />
-        <Text style={[styles.addButtonText, { color: colors.white }]}>
+        <Plus size={16} color={colors.textInverted || "#12131C"} />
+        <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C" }]}>
           Add Playlist
         </Text>
       </Pressable>

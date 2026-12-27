@@ -298,7 +298,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   badgeText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
@@ -307,7 +307,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   channelCategory: {
-    fontSize: 13,
+    fontSize: 14,
   },
   menuList: {
     gap: 10,

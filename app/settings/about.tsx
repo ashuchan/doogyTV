@@ -26,9 +26,20 @@ export default function AboutScreen() {
   const scrollViewRef = useRef<ScrollView>(null);
   const scrollYRef = useRef(0);
   const [linkFocusIdx, setLinkFocusIdx] = useState(0); // 0=GitHub, 1=Website
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
 
-  const handleOpenLink = (url: string) => {
-    Linking.openURL(url);
+  const handleOpenLink = async (url: string) => {
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (!supported) {
+        setLinkNotice(`No browser available on this device. Visit: ${url}`);
+        return;
+      }
+      setLinkNotice(null);
+      await Linking.openURL(url);
+    } catch {
+      setLinkNotice(`Could not open link on this device. Visit: ${url}`);
+    }
   };
 
   useTVRemoteControl({
@@ -165,6 +176,11 @@ export default function AboutScreen() {
               {renderLinkButton(0, "GitHub", "https://github.com/JehadurRE", Github)}
               {renderLinkButton(1, "Website", "https://www.jehadurre.me", Globe)}
             </View>
+            {linkNotice && (
+              <Text style={[styles.linkNotice, { color: colors.textSecondary }]}>
+                {linkNotice}
+              </Text>
+            )}
           </View>
         </View>
 
@@ -353,8 +369,12 @@ const styles = StyleSheet.create({
     marginRight: 6,
   },
   linkText: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "700",
+  },
+  linkNotice: {
+    fontSize: 14,
+    marginTop: 10,
   },
   section: {
     padding: 16,

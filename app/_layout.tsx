@@ -243,12 +243,14 @@ const styles = StyleSheet.create({
 });
 
 function RootLayoutNav() {
+  const isTV = isTVDevice() || isGoogleTV();
   return (
     <Stack
       screenOptions={{
         headerStyle: { backgroundColor: "#12131C" },
         headerTintColor: "#FFF8F0",
         contentStyle: { backgroundColor: "#12131C" },
+        headerBackVisible: !isTV,
       }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

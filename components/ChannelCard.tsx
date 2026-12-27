@@ -376,7 +376,7 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   groupBadgeText: {
-    fontSize: 10,
+    fontSize: 14,
     fontWeight: "700",
   },
   name: {
@@ -386,7 +386,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   category: {
-    fontSize: 12,
+    fontSize: 14,
     marginTop: 2,
     marginBottom: 10,
     paddingHorizontal: 10,

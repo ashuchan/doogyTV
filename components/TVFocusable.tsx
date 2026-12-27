@@ -181,16 +181,21 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
         ref: localRef,
         focusable: !disabled,
         accessible: true,
+        accessibilityRole: "button",
         hasTVPreferredFocus: isDefault,
         disabled,
         onFocus: handleFocus,
         onBlur: handleBlur,
         onPress: disabled ? undefined : onPress,
         testID,
-        nextFocusDown: nextFocusDown ?? undefined,
-        nextFocusUp: nextFocusUp ?? undefined,
-        nextFocusLeft: nextFocusLeft ?? undefined,
-        nextFocusRight: nextFocusRight ?? undefined,
+        ...(Platform.OS === "android"
+          ? {
+              ...(nextFocusDown !== undefined ? { nextFocusDown: nextFocusDown ?? undefined } : {}),
+              ...(nextFocusUp !== undefined ? { nextFocusUp: nextFocusUp ?? undefined } : {}),
+              ...(nextFocusLeft !== undefined ? { nextFocusLeft: nextFocusLeft ?? undefined } : {}),
+              ...(nextFocusRight !== undefined ? { nextFocusRight: nextFocusRight ?? undefined } : {}),
+            }
+          : {}),
         style: outerFlexStyle
           ? [styles.pressableWrapper, outerFlexStyle]
           : styles.pressableWrapper,
@@ -198,7 +203,10 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
       };
 
       return (
-        <Pressable {...tvPressableProps}>
+        <Pressable
+          {...tvPressableProps}
+          accessibilityState={{ selected: Boolean(isSpatialFocused || isFocused), disabled }}
+        >
           {({ focused }: { focused?: boolean }) => {
             const nativeFocused = typeof focused === "boolean" ? focused : isFocused;
             const activeFocus =
