@@ -112,6 +112,8 @@ describe("Settings Sub-screens", () => {
         getByPlaceholderText("https://example.com/playlist.m3u"),
         "https://example.com/fail.m3u"
       );
+      fireEvent(getByPlaceholderText("My doggyTV Playlist"), "submitEditing");
+      fireEvent(getByPlaceholderText("https://example.com/playlist.m3u"), "submitEditing");
       await act(async () => {
         fireEvent.press(getByText("Add Playlist"));
       });
@@ -175,7 +177,8 @@ describe("Settings Sub-screens", () => {
   });
 
   describe("AboutScreen", () => {
-    it("renders info and opens GitHub/Website via TV D-pad", () => {
+    it("renders info and opens GitHub/Website via TV D-pad", async () => {
+      const canOpenSpy = jest.spyOn(Linking, "canOpenURL").mockResolvedValue(true);
       const openSpy = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined as any);
       const { getByText } = render(<AboutScreen />);
       expect(getByText("doggyTV")).toBeTruthy();
@@ -183,9 +186,10 @@ describe("Settings Sub-screens", () => {
       act(() => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
       });
-      act(() => {
+      await act(async () => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
       });
+      expect(canOpenSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
       expect(openSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
 
       act(() => {
@@ -194,20 +198,31 @@ describe("Settings Sub-screens", () => {
       expect(mockBack).toHaveBeenCalledTimes(1);
     });
 
-    it("handles TV Up/Down scroll and mobile link press", () => {
+    it("handles TV Up/Down scroll, missing browser fallback, and mobile link press", async () => {
+      const canOpenSpy = jest.spyOn(Linking, "canOpenURL").mockResolvedValue(true);
       const openSpy = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined as any);
       const tv = render(<AboutScreen />);
       act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
       act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 }); });
       act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 }); });
-      act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+      await act(async () => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      });
       expect(openSpy).toHaveBeenCalledWith("https://github.com/JehadurRE");
+
+      canOpenSpy.mockResolvedValueOnce(false);
+      await act(async () => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      });
+      expect(tv.getByText(/No browser available/)).toBeTruthy();
       tv.unmount();
 
       jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
       jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
       const mobile = render(<AboutScreen />);
-      fireEvent.press(mobile.getByText("Website"));
+      await act(async () => {
+        fireEvent.press(mobile.getByText("Website"));
+      });
       expect(openSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
     });
   });

@@ -43,3 +43,4 @@ coverage/
 uidump*.xml
 test.bundle
 .agents/telemetry/
+e2e-artifacts/

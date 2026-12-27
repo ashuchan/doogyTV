@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   StyleSheet,
   View,
   Text,
   Pressable,
   TextInput,
-  ScrollView,
+  FlatList,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
 } from "react-native";
 import { useTheme } from "@/context/theme-context";
@@ -17,6 +18,7 @@ import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { TVFocusable } from "@/components/TVFocusable";
 import { TVModalContainer } from "@/components/TVModalContainer";
+import { TVConfirmModal } from "@/components/TVConfirmModal";
 import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
 import { Plus, CheckSquare, Square, Pencil, Trash2, Check, X } from "lucide-react-native";
 
@@ -58,9 +60,11 @@ export function AddToGroupModal({
   const [newGroupName, setNewGroupName] = useState("");
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{ group: CustomGroup; rowIndex: number } | null>(null);
   const [focusTarget, setFocusTarget] = useState<GroupFocusTarget>("done");
   const inputRef = useRef<TextInput>(null);
   const editInputRef = useRef<TextInput>(null);
+  const groupListRef = useRef<FlatList<CustomGroup>>(null);
 
   const isOpen = visible && Boolean(channel);
 
@@ -68,12 +72,15 @@ export function AddToGroupModal({
     if (isOpen) {
       setEditingGroupId(null);
       setEditingName("");
+      setPendingDelete(null);
       setFocusTarget(groups.length > 0 ? { row: 0, col: "toggle" } : "input");
       pushFocusScope(MODAL_SCOPE_ID);
       return () => {
+        setPendingDelete(null);
         popFocusScope(MODAL_SCOPE_ID);
       };
     }
+    setPendingDelete(null);
     return undefined;
   }, [isOpen, pushFocusScope, popFocusScope]);
 
@@ -88,6 +95,16 @@ export function AddToGroupModal({
         setFocusTarget("input");
       } else if (focusTarget.row >= groups.length) {
         setFocusTarget({ row: groups.length - 1, col: "toggle" });
+      } else if (groupListRef.current) {
+        try {
+          groupListRef.current.scrollToIndex({
+            index: focusTarget.row,
+            animated: true,
+            viewPosition: 0.5,
+          });
+        } catch {
+          // Ignore scroll error in tests/unmeasured lists
+        }
       }
     }
   }, [groups, focusTarget, editingGroupId]);
@@ -100,48 +117,81 @@ export function AddToGroupModal({
     const newGroup = createGroup(trimmed);
     toggleChannelInGroup(newGroup.id, channel.id);
     setNewGroupName("");
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
   };
 
-  const handleToggle = (groupId: string) => {
-    if (!channel) return;
-    toggleChannelInGroup(groupId, channel.id);
+  const handleClose = () => {
+    inputRef.current?.blur();
+    editInputRef.current?.blur();
+    Keyboard.dismiss();
+    setPendingDelete(null);
+    onClose();
   };
 
-  const startRename = (group: CustomGroup) => {
+  const handleToggle = useCallback(
+    (groupId: string) => {
+      if (!channel) return;
+      toggleChannelInGroup(groupId, channel.id);
+    },
+    [channel, toggleChannelInGroup]
+  );
+
+  const startRename = useCallback((group: CustomGroup) => {
     setEditingGroupId(group.id);
     setEditingName(group.name);
     setFocusTarget("edit-input");
-  };
+  }, []);
 
-  const cancelRename = (rowIndex?: number) => {
-    const idx =
-      rowIndex !== undefined
-        ? rowIndex
-        : groups.findIndex((g) => g.id === editingGroupId);
-    setEditingGroupId(null);
-    setEditingName("");
-    if (groups.length === 0) {
-      setFocusTarget("input");
-    } else {
-      setFocusTarget({ row: Math.max(0, Math.min(idx, groups.length - 1)), col: "toggle" });
-    }
-  };
+  const cancelRename = useCallback(
+    (rowIndex?: number) => {
+      const idx =
+        rowIndex !== undefined
+          ? rowIndex
+          : groups.findIndex((g) => g.id === editingGroupId);
+      inputRef.current?.blur();
+      editInputRef.current?.blur();
+      Keyboard.dismiss();
+      setEditingGroupId(null);
+      setEditingName("");
+      if (groups.length === 0) {
+        setFocusTarget("input");
+      } else {
+        setFocusTarget({ row: Math.max(0, Math.min(idx, groups.length - 1)), col: "toggle" });
+      }
+    },
+    [groups, editingGroupId]
+  );
 
-  const confirmRename = (groupId: string, rowIndex: number) => {
-    const trimmed = editingName.trim();
-    if (!trimmed) return;
-    renameGroup(groupId, trimmed);
-    setEditingGroupId(null);
-    setEditingName("");
-    setFocusTarget({ row: Math.max(0, Math.min(rowIndex, groups.length - 1)), col: "toggle" });
-  };
+  const confirmRename = useCallback(
+    (groupId: string, rowIndex: number) => {
+      const trimmed = editingName.trim();
+      if (!trimmed) return;
+      inputRef.current?.blur();
+      editInputRef.current?.blur();
+      Keyboard.dismiss();
+      renameGroup(groupId, trimmed);
+      setEditingGroupId(null);
+      setEditingName("");
+      setFocusTarget({ row: Math.max(0, Math.min(rowIndex, groups.length - 1)), col: "toggle" });
+    },
+    [editingName, renameGroup, groups.length]
+  );
 
-  const handleDeleteGroup = (groupId: string, rowIndex: number) => {
-    if (editingGroupId === groupId) {
+  const requestDeleteGroup = useCallback((group: CustomGroup, rowIndex: number) => {
+    setPendingDelete({ group, rowIndex });
+  }, []);
+
+  const confirmDeleteGroup = () => {
+    if (!pendingDelete) return;
+    const { group, rowIndex } = pendingDelete;
+    if (editingGroupId === group.id) {
       setEditingGroupId(null);
       setEditingName("");
     }
-    deleteGroup(groupId);
+    deleteGroup(group.id);
+    setPendingDelete(null);
     if (groups.length <= 1) {
       setFocusTarget("input");
     } else {
@@ -239,35 +289,297 @@ export function AddToGroupModal({
         } else if (focusTarget.col === "rename") {
           startRename(targetGroup);
         } else if (focusTarget.col === "delete") {
-          handleDeleteGroup(targetGroup.id, focusTarget.row);
+          requestDeleteGroup(targetGroup, focusTarget.row);
         }
       } else if (focusTarget === "done") {
-        onClose();
+        handleClose();
       }
     },
     onBack: () => {
       if (editingGroupId !== null) {
         cancelRename();
       } else {
-        onClose();
+        handleClose();
       }
     },
   });
 
-  if (!isOpen || !channel) return null;
-
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const inverted = colors.textInverted || "#12131C";
-  const dangerColor = colors.error || "#FF7582";
+  const dangerColor = colors.error || "#E86E6E";
+
+  const renderGroupRow = useCallback(
+    ({ item: group, index }: { item: CustomGroup; index: number }) => {
+      if (!channel) return null;
+      const inGroup = isChannelInGroup(group.id, channel.id);
+
+      if (editingGroupId === group.id) {
+        return (
+          <View
+            style={[
+              styles.groupRowContainer,
+              styles.editRow,
+              {
+                backgroundColor: colors.surface || colors.card,
+                borderColor: colors.primary,
+                borderWidth: 1.5,
+              },
+            ]}
+          >
+            <TextInput
+              ref={editInputRef}
+              testID={`rename-input-${group.id}`}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.background || "#12131C",
+                  color: colors.text,
+                  borderColor:
+                    isTV && focusTarget === "edit-input" ? colors.primary : colors.border,
+                  borderWidth: isTV && focusTarget === "edit-input" ? 2.5 : 1,
+                  fontSize: isTV || isLarge ? getFontSize(14) : 14,
+                  paddingVertical: 6,
+                },
+              ]}
+              value={editingName}
+              onChangeText={setEditingName}
+              onSubmitEditing={() => confirmRename(group.id, index)}
+              returnKeyType="done"
+              keyboardType="default"
+              disableFullscreenUI={true}
+              blurOnSubmit={true}
+              onFocus={() => setFocusTarget("edit-input")}
+            />
+            {isTV ? (
+              <>
+                <TVFocusable
+                  testID={`save-rename-${group.id}`}
+                  accessibilityLabel={`Save ${group.name}`}
+                  isSpatialFocused={focusTarget === "edit-save"}
+                  style={[styles.iconActionButton, { backgroundColor: colors.primary }]}
+                  focusedStyle={{ borderColor: colors.text }}
+                  onPress={() => confirmRename(group.id, index)}
+                >
+                  <Check size={16} color={inverted} />
+                </TVFocusable>
+                <TVFocusable
+                  testID={`cancel-rename-${group.id}`}
+                  accessibilityLabel="Cancel rename"
+                  isSpatialFocused={focusTarget === "edit-cancel"}
+                  style={[
+                    styles.iconActionButton,
+                    { backgroundColor: colors.background || "#12131C" },
+                  ]}
+                  focusedStyle={{ borderColor: colors.primary }}
+                  onPress={() => cancelRename(index)}
+                >
+                  <X size={16} color={colors.textSecondary} />
+                </TVFocusable>
+              </>
+            ) : (
+              <>
+                <Pressable
+                  testID={`save-rename-${group.id}`}
+                  accessibilityLabel={`Save ${group.name}`}
+                  style={[styles.iconActionButton, { backgroundColor: colors.primary }]}
+                  onPress={() => confirmRename(group.id, index)}
+                >
+                  <Check size={16} color={inverted} />
+                </Pressable>
+                <Pressable
+                  testID={`cancel-rename-${group.id}`}
+                  accessibilityLabel="Cancel rename"
+                  style={[
+                    styles.iconActionButton,
+                    { backgroundColor: colors.background || "#12131C" },
+                  ]}
+                  onPress={() => cancelRename(index)}
+                >
+                  <X size={16} color={colors.textSecondary} />
+                </Pressable>
+              </>
+            )}
+          </View>
+        );
+      }
+
+      if (isTV) {
+        return (
+          <View style={styles.groupRowContainer}>
+            <TVFocusable
+              isSpatialFocused={isRowFocused(index, "toggle")}
+              style={[
+                styles.groupRow,
+                {
+                  flex: 1,
+                  backgroundColor: inGroup
+                    ? "rgba(255, 179, 56, 0.12)"
+                    : colors.surface || colors.card,
+                  borderColor: inGroup ? colors.primary : "transparent",
+                },
+              ]}
+              focusedStyle={{ borderColor: colors.primary }}
+              onPress={() => handleToggle(group.id)}
+            >
+              <View style={styles.groupRowLeft}>
+                {inGroup ? (
+                  <CheckSquare size={20} color={colors.primary} />
+                ) : (
+                  <Square size={20} color={colors.textSecondary} />
+                )}
+                <Text style={styles.groupEmoji}>{group.icon || "🐾"}</Text>
+                <Text
+                  style={[
+                    styles.groupName,
+                    {
+                      color: colors.text,
+                      fontSize: getFontSize(16),
+                      fontWeight: inGroup ? "700" : "500",
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {group.name}
+                </Text>
+              </View>
+              <Text style={[styles.groupCount, { color: colors.textSecondary }]}>
+                {group.channelIds.length}{" "}
+                {group.channelIds.length === 1 ? "channel" : "channels"}
+              </Text>
+            </TVFocusable>
+            <TVFocusable
+              testID={`rename-group-${group.id}`}
+              accessibilityLabel={`Rename ${group.name}`}
+              isSpatialFocused={isRowFocused(index, "rename")}
+              style={[
+                styles.iconActionButton,
+                { backgroundColor: colors.surface || colors.card },
+              ]}
+              focusedStyle={{ borderColor: colors.primary }}
+              onPress={() => startRename(group)}
+            >
+              <Pencil size={16} color={colors.textSecondary} />
+            </TVFocusable>
+            <TVFocusable
+              testID={`delete-group-${group.id}`}
+              accessibilityLabel={`Delete ${group.name}`}
+              isSpatialFocused={isRowFocused(index, "delete")}
+              style={[
+                styles.iconActionButton,
+                { backgroundColor: colors.surface || colors.card },
+              ]}
+              focusedStyle={{ borderColor: dangerColor }}
+              onPress={() => requestDeleteGroup(group, index)}
+            >
+              <Trash2 size={16} color={dangerColor} />
+            </TVFocusable>
+          </View>
+        );
+      }
+
+      return (
+        <View style={styles.groupRowContainer}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.groupRow,
+              {
+                flex: 1,
+                backgroundColor: inGroup
+                  ? "rgba(255, 179, 56, 0.12)"
+                  : colors.surface || colors.card,
+                borderColor: inGroup ? colors.primary : "transparent",
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}
+            onPress={() => handleToggle(group.id)}
+          >
+            <View style={styles.groupRowLeft}>
+              {inGroup ? (
+                <CheckSquare size={18} color={colors.primary} />
+              ) : (
+                <Square size={18} color={colors.textSecondary} />
+              )}
+              <Text style={styles.groupEmoji}>{group.icon || "🐾"}</Text>
+              <Text
+                style={[
+                  styles.groupName,
+                  {
+                    color: colors.text,
+                    fontSize: isLarge ? 16 : 14,
+                    fontWeight: inGroup ? "700" : "500",
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {group.name}
+              </Text>
+            </View>
+            <Text style={[styles.groupCount, { color: colors.textSecondary }]}>
+              {group.channelIds.length}
+            </Text>
+          </Pressable>
+          <Pressable
+            testID={`rename-group-${group.id}`}
+            accessibilityLabel={`Rename ${group.name}`}
+            style={({ pressed }) => [
+              styles.iconActionButton,
+              {
+                backgroundColor: colors.surface || colors.card,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}
+            onPress={() => startRename(group)}
+          >
+            <Pencil size={15} color={colors.textSecondary} />
+          </Pressable>
+          <Pressable
+            testID={`delete-group-${group.id}`}
+            accessibilityLabel={`Delete ${group.name}`}
+            style={({ pressed }) => [
+              styles.iconActionButton,
+              {
+                backgroundColor: colors.surface || colors.card,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}
+            onPress={() => requestDeleteGroup(group, index)}
+          >
+            <Trash2 size={15} color={dangerColor} />
+          </Pressable>
+        </View>
+      );
+    },
+    [
+      channel,
+      groups,
+      isChannelInGroup,
+      editingGroupId,
+      editingName,
+      focusTarget,
+      isTV,
+      isLarge,
+      colors,
+      inverted,
+      dangerColor,
+      confirmRename,
+      cancelRename,
+      handleToggle,
+      startRename,
+      requestDeleteGroup,
+    ]
+  );
+
+  if (!isOpen || !channel) return null;
 
   return (
-    <TVModalContainer visible={visible}>
+    <>
+      <TVModalContainer visible={visible}>
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <Pressable style={styles.backdrop} onPress={onClose}>
+        <Pressable style={styles.backdrop} onPress={handleClose}>
           <Pressable
             style={[
               styles.dialog,
@@ -316,6 +628,9 @@ export function AddToGroupModal({
                   onChangeText={setNewGroupName}
                   onSubmitEditing={handleCreateAndAdd}
                   returnKeyType="done"
+                  keyboardType="default"
+                  disableFullscreenUI={true}
+                  blurOnSubmit={true}
                   onFocus={() => setFocusTarget("input")}
                 />
                 {isTV ? (
@@ -358,254 +673,23 @@ export function AddToGroupModal({
               EXISTING GROUPS ({groups.length})
             </Text>
 
-            <ScrollView style={styles.groupList} contentContainerStyle={styles.groupListContent}>
-              {groups.length === 0 ? (
+            <FlatList
+              ref={groupListRef}
+              style={styles.groupList}
+              contentContainerStyle={styles.groupListContent}
+              data={groups}
+              keyExtractor={(g) => g.id}
+              renderItem={renderGroupRow}
+              onScrollToIndexFailed={() => {}}
+              ListEmptyComponent={
                 <View style={styles.emptyState}>
                   <Text style={styles.emptyEmoji}>🐾</Text>
                   <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
                     No custom groups yet. Type a group name above to create your first collection!
                   </Text>
                 </View>
-              ) : (
-                groups.map((group, index) => {
-                  const inGroup = isChannelInGroup(group.id, channel.id);
-
-                  if (editingGroupId === group.id) {
-                    return (
-                      <View
-                        key={group.id}
-                        style={[
-                          styles.groupRowContainer,
-                          styles.editRow,
-                          {
-                            backgroundColor: colors.surface || colors.card,
-                            borderColor: colors.primary,
-                            borderWidth: 1.5,
-                          },
-                        ]}
-                      >
-                        <TextInput
-                          ref={editInputRef}
-                          testID={`rename-input-${group.id}`}
-                          style={[
-                            styles.input,
-                            {
-                              backgroundColor: colors.background || "#12131C",
-                              color: colors.text,
-                              borderColor:
-                                isTV && focusTarget === "edit-input" ? colors.primary : colors.border,
-                              borderWidth: isTV && focusTarget === "edit-input" ? 2.5 : 1,
-                              fontSize: isTV || isLarge ? getFontSize(14) : 13,
-                              paddingVertical: 6,
-                            },
-                          ]}
-                          value={editingName}
-                          onChangeText={setEditingName}
-                          onSubmitEditing={() => confirmRename(group.id, index)}
-                          returnKeyType="done"
-                          onFocus={() => setFocusTarget("edit-input")}
-                        />
-                        {isTV ? (
-                          <>
-                            <TVFocusable
-                              testID={`save-rename-${group.id}`}
-                              accessibilityLabel={`Save ${group.name}`}
-                              isSpatialFocused={focusTarget === "edit-save"}
-                              style={[styles.iconActionButton, { backgroundColor: colors.primary }]}
-                              focusedStyle={{ borderColor: colors.text }}
-                              onPress={() => confirmRename(group.id, index)}
-                            >
-                              <Check size={16} color={inverted} />
-                            </TVFocusable>
-                            <TVFocusable
-                              testID={`cancel-rename-${group.id}`}
-                              accessibilityLabel="Cancel rename"
-                              isSpatialFocused={focusTarget === "edit-cancel"}
-                              style={[
-                                styles.iconActionButton,
-                                { backgroundColor: colors.background || "#12131C" },
-                              ]}
-                              focusedStyle={{ borderColor: colors.primary }}
-                              onPress={() => cancelRename(index)}
-                            >
-                              <X size={16} color={colors.textSecondary} />
-                            </TVFocusable>
-                          </>
-                        ) : (
-                          <>
-                            <Pressable
-                              testID={`save-rename-${group.id}`}
-                              accessibilityLabel={`Save ${group.name}`}
-                              style={[styles.iconActionButton, { backgroundColor: colors.primary }]}
-                              onPress={() => confirmRename(group.id, index)}
-                            >
-                              <Check size={16} color={inverted} />
-                            </Pressable>
-                            <Pressable
-                              testID={`cancel-rename-${group.id}`}
-                              accessibilityLabel="Cancel rename"
-                              style={[
-                                styles.iconActionButton,
-                                { backgroundColor: colors.background || "#12131C" },
-                              ]}
-                              onPress={() => cancelRename(index)}
-                            >
-                              <X size={16} color={colors.textSecondary} />
-                            </Pressable>
-                          </>
-                        )}
-                      </View>
-                    );
-                  }
-
-                  if (isTV) {
-                    return (
-                      <View key={group.id} style={styles.groupRowContainer}>
-                        <TVFocusable
-                          isSpatialFocused={isRowFocused(index, "toggle")}
-                          style={[
-                            styles.groupRow,
-                            {
-                              flex: 1,
-                              backgroundColor: inGroup
-                                ? "rgba(255, 179, 56, 0.12)"
-                                : colors.surface || colors.card,
-                              borderColor: inGroup ? colors.primary : "transparent",
-                            },
-                          ]}
-                          focusedStyle={{ borderColor: colors.primary }}
-                          onPress={() => handleToggle(group.id)}
-                        >
-                          <View style={styles.groupRowLeft}>
-                            {inGroup ? (
-                              <CheckSquare size={20} color={colors.primary} />
-                            ) : (
-                              <Square size={20} color={colors.textSecondary} />
-                            )}
-                            <Text style={styles.groupEmoji}>{group.icon || "🐾"}</Text>
-                            <Text
-                              style={[
-                                styles.groupName,
-                                {
-                                  color: colors.text,
-                                  fontSize: getFontSize(16),
-                                  fontWeight: inGroup ? "700" : "500",
-                                },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {group.name}
-                            </Text>
-                          </View>
-                          <Text style={[styles.groupCount, { color: colors.textSecondary }]}>
-                            {group.channelIds.length}{" "}
-                            {group.channelIds.length === 1 ? "channel" : "channels"}
-                          </Text>
-                        </TVFocusable>
-                        <TVFocusable
-                          testID={`rename-group-${group.id}`}
-                          accessibilityLabel={`Rename ${group.name}`}
-                          isSpatialFocused={isRowFocused(index, "rename")}
-                          style={[
-                            styles.iconActionButton,
-                            { backgroundColor: colors.surface || colors.card },
-                          ]}
-                          focusedStyle={{ borderColor: colors.primary }}
-                          onPress={() => startRename(group)}
-                        >
-                          <Pencil size={16} color={colors.textSecondary} />
-                        </TVFocusable>
-                        <TVFocusable
-                          testID={`delete-group-${group.id}`}
-                          accessibilityLabel={`Delete ${group.name}`}
-                          isSpatialFocused={isRowFocused(index, "delete")}
-                          style={[
-                            styles.iconActionButton,
-                            { backgroundColor: colors.surface || colors.card },
-                          ]}
-                          focusedStyle={{ borderColor: dangerColor }}
-                          onPress={() => handleDeleteGroup(group.id, index)}
-                        >
-                          <Trash2 size={16} color={dangerColor} />
-                        </TVFocusable>
-                      </View>
-                    );
-                  }
-
-                  return (
-                    <View key={group.id} style={styles.groupRowContainer}>
-                      <Pressable
-                        style={({ pressed }) => [
-                          styles.groupRow,
-                          {
-                            flex: 1,
-                            backgroundColor: inGroup
-                              ? "rgba(255, 179, 56, 0.12)"
-                              : colors.surface || colors.card,
-                            borderColor: inGroup ? colors.primary : "transparent",
-                            opacity: pressed ? 0.8 : 1,
-                          },
-                        ]}
-                        onPress={() => handleToggle(group.id)}
-                      >
-                        <View style={styles.groupRowLeft}>
-                          {inGroup ? (
-                            <CheckSquare size={18} color={colors.primary} />
-                          ) : (
-                            <Square size={18} color={colors.textSecondary} />
-                          )}
-                          <Text style={styles.groupEmoji}>{group.icon || "🐾"}</Text>
-                          <Text
-                            style={[
-                              styles.groupName,
-                              {
-                                color: colors.text,
-                                fontSize: isLarge ? 16 : 14,
-                                fontWeight: inGroup ? "700" : "500",
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {group.name}
-                          </Text>
-                        </View>
-                        <Text style={[styles.groupCount, { color: colors.textSecondary }]}>
-                          {group.channelIds.length}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        testID={`rename-group-${group.id}`}
-                        accessibilityLabel={`Rename ${group.name}`}
-                        style={({ pressed }) => [
-                          styles.iconActionButton,
-                          {
-                            backgroundColor: colors.surface || colors.card,
-                            opacity: pressed ? 0.7 : 1,
-                          },
-                        ]}
-                        onPress={() => startRename(group)}
-                      >
-                        <Pencil size={15} color={colors.textSecondary} />
-                      </Pressable>
-                      <Pressable
-                        testID={`delete-group-${group.id}`}
-                        accessibilityLabel={`Delete ${group.name}`}
-                        style={({ pressed }) => [
-                          styles.iconActionButton,
-                          {
-                            backgroundColor: colors.surface || colors.card,
-                            opacity: pressed ? 0.7 : 1,
-                          },
-                        ]}
-                        onPress={() => handleDeleteGroup(group.id, index)}
-                      >
-                        <Trash2 size={15} color={dangerColor} />
-                      </Pressable>
-                    </View>
-                  );
-                })
-              )}
-            </ScrollView>
+              }
+            />
 
             <View style={styles.footer}>
               {isTV ? (
@@ -613,7 +697,7 @@ export function AddToGroupModal({
                   isSpatialFocused={focusTarget === "done"}
                   style={[styles.doneButton, { backgroundColor: colors.primary }]}
                   focusedStyle={{ borderColor: colors.text }}
-                  onPress={onClose}
+                  onPress={handleClose}
                 >
                   <Text
                     style={[
@@ -627,7 +711,7 @@ export function AddToGroupModal({
               ) : (
                 <Pressable
                   style={[styles.doneButton, { backgroundColor: colors.primary }]}
-                  onPress={onClose}
+                  onPress={handleClose}
                 >
                   <Text
                     style={[
@@ -643,7 +727,19 @@ export function AddToGroupModal({
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
-    </TVModalContainer>
+      </TVModalContainer>
+
+      <TVConfirmModal
+        visible={Boolean(pendingDelete)}
+        title="Delete Custom Group?"
+        message={`Delete "${pendingDelete?.group.name || "this group"}"? Channels will remain in your playlists.`}
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        variant="danger"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={confirmDeleteGroup}
+      />
+    </>
   );
 }
 
@@ -680,7 +776,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   badgeText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
@@ -689,7 +785,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   subtitle: {
-    fontSize: 13,
+    fontSize: 14,
   },
   createContainer: {
     borderRadius: 14,
@@ -721,7 +817,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   sectionTitle: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
     marginBottom: 8,
@@ -770,7 +866,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   groupCount: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "500",
     marginLeft: 8,
   },
@@ -785,9 +881,9 @@ const styles = StyleSheet.create({
     fontSize: 28,
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
     textAlign: "center",
-    lineHeight: 18,
+    lineHeight: 20,
   },
   footer: {
     marginTop: 14,

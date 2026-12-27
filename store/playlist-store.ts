@@ -133,6 +133,8 @@ export const usePlaylistStore = create<PlaylistState>()(
                 ),
                 loading: false,
               }));
+            } else {
+              set({ loading: false });
             }
           } else {
             // Update all playlists
