@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { StyleSheet, View, Text, FlatList, Pressable, ActivityIndicator, Dimensions, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -7,7 +7,14 @@ import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore } from "@/store/playlist-store";
 import { Channel } from "@/types/channel";
 import { TVFocusable } from "@/components/TVFocusable";
-import { isTVDevice, isLargeScreen, isGoogleTV } from "@/utils/tv-utils";
+import {
+  isTVDevice,
+  isLargeScreen,
+  isGoogleTV,
+  TV_SAFE_MARGIN_X,
+  TV_SAFE_MARGIN_Y,
+  TV_SIDEBAR_COLLAPSED_WIDTH,
+} from "@/utils/tv-utils";
 import { Image } from "expo-image";
 import { Play, Tv2, MoreVertical } from "lucide-react-native";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
@@ -165,11 +172,14 @@ export default function ChannelsScreen() {
     };
   }, []);
 
-  const handleChannelPress = (channelId: string) => {
-    router.push(`/player?id=${channelId}`);
-  };
+  const handleChannelPress = useCallback(
+    (channelId: string) => {
+      router.push(`/player?id=${channelId}`);
+    },
+    [router]
+  );
 
-  const debouncedSetFocusedChannel = (channel: Channel | null) => {
+  const debouncedSetFocusedChannel = useCallback((channel: Channel | null) => {
     if (debounceTimer.current) {
       clearTimeout(debounceTimer.current);
     }
@@ -182,7 +192,7 @@ export default function ChannelsScreen() {
       pendingCategoryPreviewRef.current = false;
       setFocusedChannel(channel);
     }, 600);
-  };
+  }, []);
 
   const handleChannelFocus = (channel: Channel) => {
     debouncedSetFocusedChannel(channel);
@@ -238,42 +248,41 @@ export default function ChannelsScreen() {
     }
   }, [focusedCategoryIdx, activeColumn, activeZone, isTivimateLayout, allCategoriesList.length]);
 
-  const handleSelectFilterItem = (
-    item: FilterItem,
-    index: number,
-    immediatePreview: boolean = true
-  ) => {
-    setFocusedCategoryIdx(index);
-    const updatePreview = (ch: Channel | null) => {
-      if (immediatePreview) {
-        if (debounceTimer.current) clearTimeout(debounceTimer.current);
-        pendingCategoryPreviewRef.current = false;
-        setFocusedChannel(ch);
+  const handleSelectFilterItem = useCallback(
+    (item: FilterItem, index: number, immediatePreview: boolean = true) => {
+      setFocusedCategoryIdx(index);
+      const updatePreview = (ch: Channel | null) => {
+        if (immediatePreview) {
+          if (debounceTimer.current) clearTimeout(debounceTimer.current);
+          pendingCategoryPreviewRef.current = false;
+          setFocusedChannel(ch);
+        } else {
+          pendingCategoryPreviewRef.current = Boolean(ch);
+          debouncedSetFocusedChannel(ch);
+        }
+      };
+      if (item.type === "group") {
+        setSelectedGroupId(item.id);
+        setSelectedCategory(null);
+        const group = groups.find((g) => g.id === item.id);
+        const newChannels = group ? allChannels.filter((c) => group.channelIds.includes(c.id)) : [];
+        updatePreview(newChannels[0] || null);
+        setFocusedChannelIdx(0);
+      } else if (item.type === "category") {
+        setSelectedGroupId(null);
+        setSelectedCategory(item.id);
+        const newChannels = item.id ? allChannels.filter((c) => c.category === item.id) : allChannels;
+        updatePreview(newChannels[0] || null);
+        setFocusedChannelIdx(0);
       } else {
-        pendingCategoryPreviewRef.current = Boolean(ch);
-        debouncedSetFocusedChannel(ch);
+        setSelectedGroupId(null);
+        setSelectedCategory(null);
+        updatePreview(allChannels[0] || null);
+        setFocusedChannelIdx(0);
       }
-    };
-    if (item.type === "group") {
-      setSelectedGroupId(item.id);
-      setSelectedCategory(null);
-      const group = groups.find((g) => g.id === item.id);
-      const newChannels = group ? allChannels.filter((c) => group.channelIds.includes(c.id)) : [];
-      updatePreview(newChannels[0] || null);
-      setFocusedChannelIdx(0);
-    } else if (item.type === "category") {
-      setSelectedGroupId(null);
-      setSelectedCategory(item.id);
-      const newChannels = item.id ? allChannels.filter((c) => c.category === item.id) : allChannels;
-      updatePreview(newChannels[0] || null);
-      setFocusedChannelIdx(0);
-    } else {
-      setSelectedGroupId(null);
-      setSelectedCategory(null);
-      updatePreview(allChannels[0] || null);
-      setFocusedChannelIdx(0);
-    }
-  };
+    },
+    [allChannels, groups, debouncedSetFocusedChannel, setSelectedGroupId]
+  );
 
   const handleUp = () => {
     if (activeColumn === 0) {
@@ -545,6 +554,88 @@ export default function ChannelsScreen() {
     };
   }, [focusedChannel?.url, isScreenFocused, isAnyModalOpen]);
 
+  const renderMobileCategoryItem = useCallback(
+    ({ item, index }: { item: FilterItem; index: number }) => {
+      const isSelected =
+        item.type === "group"
+          ? selectedGroupId === item.id
+          : item.type === "category"
+          ? selectedCategory === item.id
+          : selectedCategory === null && selectedGroupId === null;
+      return (
+        <Pressable
+          style={[
+            styles.mobileCategoryTab,
+            isSelected && { backgroundColor: colors.primary },
+          ]}
+          onPress={() => handleSelectFilterItem(item, index)}
+        >
+          <Text
+            style={{
+              color: isSelected ? colors.textInverted || "#12131C" : colors.text,
+              fontWeight: isSelected ? "bold" : "normal",
+            }}
+          >
+            {item.label}
+          </Text>
+        </Pressable>
+      );
+    },
+    [
+      selectedGroupId,
+      selectedCategory,
+      colors.primary,
+      colors.textInverted,
+      colors.text,
+      handleSelectFilterItem,
+    ]
+  );
+
+  const renderMobileChannelItem = useCallback(
+    ({ item }: { item: Channel }) => (
+      <Pressable
+        style={[styles.mobileChannelCard, { borderBottomColor: colors.border }]}
+        onPress={() => handleChannelPress(item.id)}
+        onLongPress={() => {
+          setSelectedMenuChannel(item);
+          setMenuModalVisible(true);
+        }}
+      >
+        {item.logo ? (
+          <Image
+            source={{ uri: item.logo }}
+            style={styles.mobileLogo}
+            contentFit="contain"
+            transition={0}
+            cachePolicy="memory-disk"
+            recyclingKey={item.id}
+          />
+        ) : (
+          <View style={styles.mobileLogoPlaceholder}>
+            <Tv2 size={24} color={colors.text} />
+          </View>
+        )}
+        <View style={styles.mobileTextCol}>
+          <Text style={{ color: colors.text, fontWeight: "bold" }}>{item.name}</Text>
+          <Text style={{ color: colors.textSecondary, fontSize: 14 }}>
+            {item.category || "General"}
+          </Text>
+        </View>
+        <Pressable
+          style={styles.mobileOptionsBtn}
+          onPress={() => {
+            setSelectedMenuChannel(item);
+            setMenuModalVisible(true);
+          }}
+          hitSlop={8}
+        >
+          <MoreVertical size={20} color={colors.textSecondary} />
+        </Pressable>
+      </Pressable>
+    ),
+    [colors.border, colors.text, colors.textSecondary, handleChannelPress]
+  );
+
   // Avoid unused warning for responsive resize state
   void dimensions;
 
@@ -722,77 +813,14 @@ export default function ChannelsScreen() {
           showsHorizontalScrollIndicator={false}
           data={allCategoriesList}
           keyExtractor={(item, index) => item.id || `all-${index}`}
-          renderItem={({ item, index }) => {
-            const isSelected =
-              item.type === "group"
-                ? selectedGroupId === item.id
-                : item.type === "category"
-                ? selectedCategory === item.id
-                : selectedCategory === null && selectedGroupId === null;
-            return (
-              <Pressable
-                style={[
-                  styles.mobileCategoryTab,
-                  isSelected && { backgroundColor: colors.primary },
-                ]}
-                onPress={() => handleSelectFilterItem(item, index)}
-              >
-                <Text
-                  style={{
-                    color: isSelected ? colors.textInverted || "#12131C" : colors.text,
-                    fontWeight: isSelected ? "bold" : "normal",
-                  }}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          }}
+          renderItem={renderMobileCategoryItem}
         />
       </View>
 
       <FlatList
         data={filteredChannels}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <Pressable
-            style={[styles.mobileChannelCard, { borderBottomColor: colors.border }]}
-            onPress={() => handleChannelPress(item.id)}
-            onLongPress={() => {
-              setSelectedMenuChannel(item);
-              setMenuModalVisible(true);
-            }}
-          >
-            {item.logo ? (
-              <Image
-                source={{ uri: item.logo }}
-                style={styles.mobileLogo}
-                contentFit="contain"
-                transition={0}
-                cachePolicy="memory-disk"
-                recyclingKey={item.id}
-              />
-            ) : (
-              <View style={styles.mobileLogoPlaceholder}>
-                <Tv2 size={24} color={colors.text} />
-              </View>
-            )}
-            <View style={styles.mobileTextCol}>
-              <Text style={{ color: colors.text, fontWeight: "bold" }}>{item.name}</Text>
-              <Text style={{ color: "#888", fontSize: 12 }}>{item.category || "General"}</Text>
-            </View>
-            <Pressable
-              style={styles.mobileOptionsBtn}
-              onPress={() => {
-                setSelectedMenuChannel(item);
-                setMenuModalVisible(true);
-              }}
-              hitSlop={8}
-            >
-              <MoreVertical size={20} color={colors.textSecondary} />
-            </Pressable>
-          </Pressable>
-        )}
+        renderItem={renderMobileChannelItem}
       />
 
       <ChannelContextMenuModal
@@ -834,18 +862,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
   },
   categoriesLeftBar: {
-    width: 256,
+    width: 272,
     height: "100%",
     borderRightWidth: 1,
-    paddingVertical: 12,
-    paddingLeft: 78,
+    paddingVertical: TV_SAFE_MARGIN_Y,
+    paddingLeft: TV_SIDEBAR_COLLAPSED_WIDTH + 8,
   },
   sidebarHeader: {
     paddingHorizontal: 10,
     marginBottom: 8,
   },
   sidebarTitle: {
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: "bold",
   },
   listPadding: {
@@ -864,16 +892,20 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   categoryItemText: {
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "500",
   },
   contentRightColumn: {
     flex: 1,
     height: "100%",
+    paddingRight: TV_SAFE_MARGIN_X,
+    paddingTop: TV_SAFE_MARGIN_Y,
+    paddingBottom: TV_SAFE_MARGIN_Y,
   },
   previewTopHalf: {
     flex: 0.44,
-    padding: 14,
+    paddingVertical: 10,
+    paddingLeft: 14,
   },
   previewContainer: {
     flex: 1,
@@ -918,18 +950,18 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
   },
   detailsCategory: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "600",
   },
   epgTitle: {
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "600",
     marginVertical: 3,
   },
   epgDescription: {
-    fontSize: 12,
-    color: "#A59E98",
-    lineHeight: 16,
+    fontSize: 14,
+    color: "#9D9791",
+    lineHeight: 19,
   },
   noFocusedChannel: {
     flex: 1,
@@ -972,12 +1004,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   channelName: {
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "bold",
   },
   epgShortText: {
-    fontSize: 11,
-    color: "#A59E98",
+    fontSize: 14,
+    color: "#9D9791",
     marginTop: 1,
   },
   playIcon: {

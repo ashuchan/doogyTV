@@ -1,6 +1,6 @@
 import { useRecentlyWatchedStore } from "../recently-watched-store";
 import { useFavoritesStore } from "../favorites-store";
-import { usePlaylistStore } from "../playlist-store";
+import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "../playlist-store";
 
 jest.mock("@react-native-async-storage/async-storage", () => ({
   getItem: jest.fn().mockResolvedValue(null),
@@ -106,6 +106,14 @@ describe("Store Tests", () => {
   });
 
   describe("usePlaylistStore", () => {
+    it("should default to https://iptv-org.github.io/iptv/index.m3u", async () => {
+      expect(DEFAULT_DEMO_PLAYLIST.id).toBe("default-iptv-org");
+      expect(DEFAULT_DEMO_PLAYLIST.url).toBe("https://iptv-org.github.io/iptv/index.m3u");
+      // Missing playlistId cleanly resets loading to false
+      await usePlaylistStore.getState().fetchPlaylists("nonexistent-id");
+      expect(usePlaylistStore.getState().loading).toBe(false);
+    });
+
     it("should have initial state with empty playlists", () => {
       const state = usePlaylistStore.getState();
       expect(state.playlists).toEqual([]);

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 
 import com.facebook.react.ReactActivity
@@ -35,6 +36,13 @@ class MainActivity : ReactActivity() {
    * to prevent focus bounce-back, and emits the event into JS spatial navigation.
    */
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    // Yield to Android's native focus system when TalkBack / touch exploration is active
+    // so assistive users can traverse controls without JS swallowing D-pad/Select events.
+    val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    if (am?.isTouchExplorationEnabled == true) {
+      return super.dispatchKeyEvent(event)
+    }
+
     val focusedView = currentFocus
     if (focusedView is android.widget.EditText) {
       val keyCode = event.keyCode
@@ -70,13 +78,22 @@ class MainActivity : ReactActivity() {
       KeyEvent.KEYCODE_TV_CONTENTS_MENU,
       KeyEvent.KEYCODE_SETTINGS -> "menu"
       KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "playPause"
+      KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+      KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
       KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind"
       KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fastForward"
+      KeyEvent.KEYCODE_CHANNEL_UP -> "channelUp"
+      KeyEvent.KEYCODE_CHANNEL_DOWN -> "channelDown"
       else -> null
     }
 
     if (eventType != null) {
-      val isActionKey = eventType == "select" || eventType == "menu" || eventType == "playPause"
+      val isActionKey =
+        eventType == "select" ||
+          eventType == "menu" ||
+          eventType == "playPause" ||
+          eventType == "play" ||
+          eventType == "pause"
       val shouldEmit = event.action == KeyEvent.ACTION_DOWN && (!isActionKey || event.repeatCount == 0)
       if (shouldEmit) {
         emitTVKeyEvent(eventType, keyCode)

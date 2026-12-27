@@ -95,8 +95,8 @@ export function ChannelContextMenuModal({
         icon: (
           <Heart
             size={20}
-            color={isFavorite ? colors.accent || "#FF7582" : colors.textSecondary}
-            fill={isFavorite ? colors.accent || "#FF7582" : "transparent"}
+            color={isFavorite ? colors.accent || "#D96B78" : colors.textSecondary}
+            fill={isFavorite ? colors.accent || "#D96B78" : "transparent"}
           />
         ),
         label: isFavorite ? "Remove from Favorites" : "Add to Favorites",
@@ -130,7 +130,7 @@ export function ChannelContextMenuModal({
     if (currentGroupId) {
       actions.push({
         id: "remove-group",
-        icon: <Trash2 size={20} color={colors.error || "#FF7582"} />,
+        icon: <Trash2 size={20} color={colors.error || "#D96B78"} />,
         label: "Remove from This Group",
         variant: "danger",
         onPress: () => {
@@ -207,7 +207,7 @@ export function ChannelContextMenuModal({
           <View style={styles.menuList}>
             {menuActions.map((action, index) => {
               const textColor =
-                action.variant === "danger" ? colors.error || "#FF7582" : colors.text;
+                action.variant === "danger" ? colors.error || "#D96B78" : colors.text;
 
               if (isTV) {
                 return (
@@ -298,7 +298,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   badgeText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
@@ -307,7 +307,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   channelCategory: {
-    fontSize: 13,
+    fontSize: 14,
   },
   menuList: {
     gap: 10,

@@ -142,7 +142,7 @@ describe("TVFocusable component", () => {
     
     // Flat style check
     const appliedStyles = [container.props.style].flat(Infinity);
-    const hasFocusStyle = appliedStyles.some((s: any) => s && s.borderColor === "#FFB338");
+    const hasFocusStyle = appliedStyles.some((s: any) => s && s.borderColor === "#E0A138");
     expect(hasFocusStyle).toBe(true);
   });
 
@@ -185,8 +185,8 @@ describe("TVFocusable component", () => {
     let styles1 = [container1.props.style].flat(Infinity);
     let styles2 = [container2.props.style].flat(Infinity);
 
-    expect(styles1.some((s: any) => s && s.borderColor === "#FFB338")).toBe(true);
-    expect(styles2.some((s: any) => s && s.borderColor === "#FFB338")).toBe(false);
+    expect(styles1.some((s: any) => s && s.borderColor === "#E0A138")).toBe(true);
+    expect(styles2.some((s: any) => s && s.borderColor === "#E0A138")).toBe(false);
 
     // 2. Move focus to Item 2 (blur item 1, focus item 2)
     act(() => {
@@ -201,8 +201,8 @@ describe("TVFocusable component", () => {
     styles2 = [container2.props.style].flat(Infinity);
 
     // Item 1 MUST lose its highlight, Item 2 MUST gain it
-    expect(styles1.some((s: any) => s && s.borderColor === "#FFB338")).toBe(false);
-    expect(styles2.some((s: any) => s && s.borderColor === "#FFB338")).toBe(true);
+    expect(styles1.some((s: any) => s && s.borderColor === "#E0A138")).toBe(false);
+    expect(styles2.some((s: any) => s && s.borderColor === "#E0A138")).toBe(true);
   });
 
   it("should preserve caller width and flexDirection without adding shadow/elevation", () => {
@@ -222,7 +222,7 @@ describe("TVFocusable component", () => {
     const mergedStyle = Object.assign({}, ...[container.props.style].flat(Infinity).filter(Boolean));
     expect(mergedStyle.width).toBe(220);
     expect(mergedStyle.flexDirection).toBe("row");
-    expect(mergedStyle.borderColor).toBe("#FFB338");
+    expect(mergedStyle.borderColor).toBe("#E0A138");
     expect(mergedStyle.borderWidth).toBe(2.5);
     expect(mergedStyle.elevation).toBeUndefined();
     expect(mergedStyle.shadowRadius).toBeUndefined();
