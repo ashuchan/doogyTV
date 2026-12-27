@@ -92,10 +92,15 @@ export function getTVFocusProperties(isDefault: boolean = false) {
   return {};
 }
 
+export const TV_SAFE_MARGIN_X = 40;
+export const TV_SAFE_MARGIN_Y = 24;
+export const TV_SIDEBAR_COLLAPSED_WIDTH = 84;
+export const TV_SIDEBAR_EXPANDED_WIDTH = 236;
+
 // Zero-blur single-pass focus stroke definition
 export const tvFocusStroke = {
   borderWidth: 2.5,
-  borderColor: "#FFB338",
+  borderColor: "#E0A138",
 };
 
 // TV-specific styles
@@ -103,7 +108,7 @@ export const tvStyles = {
   // Larger focus ring for TV navigation
   focusRing: {
     borderWidth: 2.5,
-    borderColor: "#FFB338", // Puppy Honey Gold (10.1:1 AAA)
+    borderColor: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA, zero HDR glare)
     borderRadius: 12,
   },
   
@@ -138,12 +143,12 @@ export function getPlatformStyles(tvStyle: any, mobileStyle: any) {
   return isTVDevice() || isGoogleTV() ? tvStyle : mobileStyle;
 }
 
-// Calculate appropriate font size based on platform with caps to fit content
+// Calculate appropriate font size based on platform with TV 10-foot floors
 export function getFontSize(baseFontSize: number): number {
   if (isTVDevice() || isGoogleTV()) {
-    if (baseFontSize >= 24) return Math.min(baseFontSize * 1.15, 28); // Cap TV headers at 28px
-    if (baseFontSize >= 16) return Math.min(baseFontSize * 1.2, 20);  // Cap sub-headers
-    return Math.max(baseFontSize * 1.25, 14); // Keep body text readable
+    if (baseFontSize >= 24) return Math.min(Math.round(baseFontSize * 1.2), 32);
+    if (baseFontSize >= 16) return Math.min(Math.round(baseFontSize * 1.2), 24);
+    return Math.max(Math.round(baseFontSize * 1.2), 14);
   }
   return isLargeScreen() ? baseFontSize * 1.25 : baseFontSize;
 }

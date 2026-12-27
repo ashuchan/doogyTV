@@ -33,7 +33,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   copyright: {
-    fontSize: 12,
+    fontSize: 14,
     textAlign: "center",
   },
 });

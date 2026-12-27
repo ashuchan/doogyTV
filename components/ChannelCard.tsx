@@ -138,7 +138,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               <View
                 style={[
                   styles.favoriteIcon,
-                  { backgroundColor: colors.accent || "#FF7582" },
+                  { backgroundColor: colors.accent || "#D96B78" },
                 ]}
               >
                 <Heart size={13} color="#12131C" fill="#12131C" />
@@ -146,7 +146,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             )}
             {onOptionsPress && (
               <View style={styles.optionsButton}>
-                <MoreVertical size={14} color="#FFF8F0" />
+                <MoreVertical size={14} color="#E6E2DC" />
               </View>
             )}
           </View>
@@ -247,7 +247,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             <View
               style={[
                 styles.favoriteIcon,
-                { backgroundColor: colors.accent || "#FF7582" },
+                { backgroundColor: colors.accent || "#D96B78" },
               ]}
             >
               <Heart
@@ -263,7 +263,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               onPress={handleOptions}
               hitSlop={8}
             >
-              <MoreVertical size={16} color="#FFF8F0" />
+              <MoreVertical size={16} color="#E6E2DC" />
             </Pressable>
           )}
         </View>
@@ -376,7 +376,7 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   groupBadgeText: {
-    fontSize: 10,
+    fontSize: 14,
     fontWeight: "700",
   },
   name: {
@@ -386,7 +386,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   category: {
-    fontSize: 12,
+    fontSize: 14,
     marginTop: 2,
     marginBottom: 10,
     paddingHorizontal: 10,

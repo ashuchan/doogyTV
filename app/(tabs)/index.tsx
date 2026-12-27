@@ -9,7 +9,16 @@ import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
 import { PlaylistStatus } from "@/components/PlaylistStatus";
 import { Footer } from "@/components/Footer";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing, isGoogleTV } from "@/utils/tv-utils";
+import {
+  isTVDevice,
+  isLargeScreen,
+  getFontSize,
+  getSpacing,
+  isGoogleTV,
+  TV_SAFE_MARGIN_X,
+  TV_SAFE_MARGIN_Y,
+  TV_SIDEBAR_COLLAPSED_WIDTH,
+} from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { CuteEmptyState } from "@/components/CuteEmptyState";
 import { CuteLoadingIndicator } from "@/components/CuteLoadingIndicator";
@@ -38,6 +47,8 @@ export default function HomeScreen() {
   const activeZone = useTVNavigationStore((s) => s.activeZone);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
+  const savedHomeFocus = useTVNavigationStore((s) => s.screenFocusMemory.home);
+  const setScreenFocus = useTVNavigationStore((s) => s.setScreenFocus);
 
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const isScreenFocused = useIsFocused();
@@ -288,13 +299,25 @@ export default function HomeScreen() {
     groupStep,
   ]);
 
-  // Start initial TV focus on the first channel row if available
-  const initialRow = hasChannels && featuredChannels.length > 0 ? (showContinueWatching ? 1 : showCustomGroups ? 1 : featuredRowIdx) : 0;
+  // Restore prior Home focus coordinates when returning from Player/tabs
+  const initialRow =
+    savedHomeFocus !== undefined
+      ? savedHomeFocus.row
+      : hasChannels && featuredChannels.length > 0
+      ? showContinueWatching
+        ? 1
+        : showCustomGroups
+        ? 1
+        : featuredRowIdx
+      : 0;
+  const initialCol = savedHomeFocus?.col ?? 0;
 
   const { focusedRow, focusedCol } = useSpatialNavigation({
     enabled: isScreenFocused && !isAnyModalOpen,
     rows: spatialRows,
     initialRow,
+    initialCol,
+    onFocusChange: (row, col) => setScreenFocus("home", row, col),
     scrollViewRef: mainScrollViewRef,
     rowOffsetsRef,
     onNavigateToSidebar: () => {
@@ -485,7 +508,12 @@ export default function HomeScreen() {
         style={styles.scrollView}
         contentContainerStyle={[
           styles.content,
-          isTV && { paddingLeft: 86, paddingRight: 32, paddingTop: 20, paddingBottom: 40 },
+          isTV && {
+            paddingLeft: TV_SIDEBAR_COLLAPSED_WIDTH + 12,
+            paddingRight: TV_SAFE_MARGIN_X,
+            paddingTop: TV_SAFE_MARGIN_Y,
+            paddingBottom: 40,
+          },
           !isTV && isLarge && { paddingHorizontal: getSpacing(24) },
         ]}
         refreshControl={
@@ -543,7 +571,12 @@ export default function HomeScreen() {
           )}
         </View>
 
-        <PlaylistStatus />
+        {!isTV && <PlaylistStatus />}
+        {isTV && hasChannels && (
+          <Text style={[styles.remoteHint, { color: colors.textSecondary }]}>
+            OK Play  •  Menu Options  •  ◀ Sidebar
+          </Text>
+        )}
 
         {loading && !hasChannels ? (
           <View style={styles.loadingContainer}>
@@ -770,7 +803,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   brandBadgeText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
@@ -813,8 +846,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   sectionSubtitle: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "500",
+  },
+  remoteHint: {
+    fontSize: 14,
+    fontWeight: "600",
+    paddingHorizontal: 10,
+    marginBottom: 10,
   },
   horizontalListContent: {
     paddingVertical: 12,
@@ -836,7 +875,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   groupCardCount: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "600",
   },
 });

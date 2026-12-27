@@ -190,6 +190,8 @@ describe("HomeScreen integration tests", () => {
     // Press group card
     fireEvent.press(getByText("Morning Picks"));
     expect(useCustomGroupStore.getState().selectedGroupId).toBe("g1");
+    // Focus memory recorded after D-pad movement
+    expect(useTVNavigationStore.getState().screenFocusMemory.home).toBeDefined();
   });
 
   it("should render mobile HomeScreen with custom groups, continue watching, and Add Playlist", () => {

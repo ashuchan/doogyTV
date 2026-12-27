@@ -11,8 +11,12 @@ interface RemoteControlConfig {
   onMenu?: () => void;
   onOptions?: () => void;
   onPlayPause?: () => void;
+  onPlay?: () => void;
+  onPause?: () => void;
   onRewind?: () => void;
   onFastForward?: () => void;
+  onChannelUp?: () => void;
+  onChannelDown?: () => void;
   active?: boolean;
 }
 
@@ -26,8 +30,12 @@ export function useTVRemoteControl({
   onMenu,
   onOptions,
   onPlayPause,
+  onPlay,
+  onPause,
   onRewind,
   onFastForward,
+  onChannelUp,
+  onChannelDown,
   active = true,
 }: RemoteControlConfig) {
   const handlersRef = useRef({
@@ -40,8 +48,12 @@ export function useTVRemoteControl({
     onMenu,
     onOptions,
     onPlayPause,
+    onPlay,
+    onPause,
     onRewind,
     onFastForward,
+    onChannelUp,
+    onChannelDown,
   });
 
   handlersRef.current = {
@@ -54,8 +66,12 @@ export function useTVRemoteControl({
     onMenu,
     onOptions,
     onPlayPause,
+    onPlay,
+    onPause,
     onRewind,
     onFastForward,
+    onChannelUp,
+    onChannelDown,
   };
 
   const hasBackHandler = Boolean(onBack);
@@ -181,11 +197,23 @@ export function useTVRemoteControl({
             case "playPause":
               handlers.onPlayPause?.();
               break;
+            case "play":
+              handlers.onPlay?.();
+              break;
+            case "pause":
+              handlers.onPause?.();
+              break;
             case "rewind":
               handlers.onRewind?.();
               break;
             case "fastForward":
               handlers.onFastForward?.();
+              break;
+            case "channelUp":
+              handlers.onChannelUp?.();
+              break;
+            case "channelDown":
+              handlers.onChannelDown?.();
               break;
           }
         }

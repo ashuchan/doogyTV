@@ -168,12 +168,12 @@ export function AddPlaylistModal({
                   styles.errorBox,
                   {
                     backgroundColor: "rgba(255, 117, 130, 0.12)",
-                    borderColor: colors.error || "#FF7582",
+                    borderColor: colors.error || "#E86E6E",
                   },
                 ]}
               >
-                <AlertCircle size={16} color={colors.error || "#FF7582"} />
-                <Text style={[styles.errorText, { color: colors.error || "#FF7582" }]}>
+                <AlertCircle size={16} color={colors.error || "#E86E6E"} />
+                <Text style={[styles.errorText, { color: colors.error || "#E86E6E" }]}>
                   {error}
                 </Text>
               </View>
@@ -200,6 +200,7 @@ export function AddPlaylistModal({
                   placeholderTextColor={colors.textSecondary}
                   value={name}
                   onChangeText={setName}
+                  keyboardType="default"
                   editable={!loading}
                   disableFullscreenUI={true}
                   blurOnSubmit={true}
@@ -233,6 +234,7 @@ export function AddPlaylistModal({
                   onChangeText={setUrl}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardType="url"
                   editable={!loading}
                   disableFullscreenUI={true}
                   blurOnSubmit={true}
@@ -367,7 +369,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   badgeText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
@@ -376,7 +378,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   subtitle: {
-    fontSize: 13,
+    fontSize: 14,
   },
   errorBox: {
     flexDirection: "row",
@@ -388,7 +390,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   errorText: {
-    fontSize: 12,
+    fontSize: 14,
     flex: 1,
   },
   form: {
@@ -399,7 +401,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   fieldLabel: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
