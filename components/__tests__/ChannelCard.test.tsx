@@ -120,4 +120,38 @@ describe("ChannelCard component", () => {
     fe(UNSAFE_getByType(Pressable), "onFocus");
     expect(useTVNavigationStore.getState().lastFocusedCardKey).toBe("channel-1");
   });
+
+  it("should fall back to placeholder on logo error and reset when channel.logo changes (TV & mobile)", () => {
+    const { Image: ExpoImage } = require("expo-image");
+
+    // TV branch
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+    const tv = render(<ChannelCard channel={mockChannel} onPress={jest.fn()} />);
+    expect(tv.queryByText("🐾")).toBeNull();
+    fireEvent(tv.UNSAFE_getByType(ExpoImage), "error");
+    expect(tv.getByText("🐾")).toBeTruthy();
+    expect(tv.getByText("CNN")).toBeTruthy();
+    tv.rerender(
+      <ChannelCard
+        channel={{ ...mockChannel, logo: "https://example.com/new-logo.png" }}
+        onPress={jest.fn()}
+      />
+    );
+    expect(tv.queryByText("🐾")).toBeNull();
+    expect(tv.UNSAFE_getByType(ExpoImage)).toBeTruthy();
+
+    // Mobile branch
+    (isTVDevice as jest.Mock).mockReturnValue(false);
+    const mob = render(<ChannelCard channel={mockChannel} onPress={jest.fn()} />);
+    fireEvent(mob.UNSAFE_getByType(ExpoImage), "error");
+    expect(mob.getByText("🐾")).toBeTruthy();
+    mob.rerender(
+      <ChannelCard
+        channel={{ ...mockChannel, logo: "https://example.com/mobile-logo.png" }}
+        onPress={jest.fn()}
+      />
+    );
+    expect(mob.queryByText("🐾")).toBeNull();
+    expect(mob.UNSAFE_getByType(ExpoImage)).toBeTruthy();
+  });
 });

@@ -233,22 +233,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: "rgba(255, 248, 240, 0.2)",
+    borderColor: "rgba(230, 226, 220, 0.2)",
   },
   skipText: {
-    color: "#FFF8F0",
+    color: "#E6E2DC",
     fontSize: 14,
     fontWeight: "600",
   },
 });
 
 function RootLayoutNav() {
+  const isTV = isTVDevice() || isGoogleTV();
   return (
     <Stack
       screenOptions={{
         headerStyle: { backgroundColor: "#12131C" },
-        headerTintColor: "#FFF8F0",
+        headerTintColor: "#E6E2DC",
         contentStyle: { backgroundColor: "#12131C" },
+        headerBackVisible: !isTV,
       }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

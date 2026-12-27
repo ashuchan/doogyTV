@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/e2e_firetv.py (pure Python stdlib unittest)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import e2e_firetv as e2e  # noqa: E402
+
+
+def _chunk(ctype: bytes, payload: bytes) -> bytes:
+    crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+
+def _make_png(
+    width: int,
+    height: int,
+    rows: list[list[tuple[int, ...]]],
+    color_type: int = 6,
+    filters: list[int] | None = None,
+) -> bytes:
+    """Encodes a synthetic 8-bit RGB (2) or RGBA (6) PNG using requested filter per row."""
+    bpp = 4 if color_type == 6 else 3
+    raw_rows: list[bytes] = []
+    prev_row = bytearray(width * bpp)
+    for y in range(height):
+        flt = filters[y] if filters else 0
+        cur = bytearray()
+        for px in rows[y]:
+            cur.extend(px[:bpp])
+        filtered = bytearray([flt])
+        for x in range(width * bpp):
+            val = cur[x]
+            left = cur[x - bpp] if x >= bpp else 0
+            up = prev_row[x]
+            up_left = prev_row[x - bpp] if x >= bpp else 0
+            if flt == 0:
+                filtered.append(val)
+            elif flt == 1:
+                filtered.append((val - left) & 0xFF)
+            elif flt == 2:
+                filtered.append((val - up) & 0xFF)
+            elif flt == 3:
+                filtered.append((val - ((left + up) >> 1)) & 0xFF)
+            elif flt == 4:
+                filtered.append((val - e2e._paeth_predictor(left, up, up_left)) & 0xFF)
+        raw_rows.append(bytes(filtered))
+        prev_row = cur
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    idat = zlib.compress(b"".join(raw_rows))
+    return e2e.PNG_SIGNATURE + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
+def _solid_rows(
+    width: int, height: int, color: tuple[int, ...]
+) -> list[list[tuple[int, ...]]]:
+    return [[color for _ in range(width)] for _ in range(height)]
+
+
+def _gold_box_png(width: int, height: int, x0: int, y0: int) -> bytes:
+    rows = _solid_rows(width, height, (18, 19, 28, 255))
+    for y in range(y0, y0 + 3):
+        for x in range(x0, x0 + 3):
+            rows[y][x] = (255, 179, 56, 255)
+    return _make_png(width, height, rows)
+
+
+class PngVisualOracleTests(unittest.TestCase):
+    def test_decode_png_all_filter_types_rgba_and_rgb(self) -> None:
+        rows_rgba = [
+            [(18, 19, 28, 255), (255, 179, 56, 255), (100, 120, 140, 255)],
+            [(10, 20, 30, 255), (200, 100, 50, 255), (15, 25, 35, 255)],
+            [(240, 240, 240, 255), (20, 30, 40, 255), (255, 179, 56, 255)],
+            [(0, 0, 0, 255), (128, 64, 32, 255), (60, 70, 80, 255)],
+            [(11, 22, 33, 255), (44, 55, 66, 255), (77, 88, 99, 255)],
+        ]
+        # Test starting with each filter type on row 0 as well as subsequent rows
+        for row0_flt in (0, 1, 2, 3, 4):
+            png_bytes = _make_png(
+                3, 5, rows_rgba, color_type=6, filters=[row0_flt, 1, 2, 3, 4]
+            )
+            img = e2e.decode_png(png_bytes)
+            self.assertEqual((img.width, img.height, img.channels), (3, 5, 4))
+            for y in range(5):
+                for x in range(3):
+                    idx = (y * 3 + x) * 4
+                    self.assertEqual(tuple(img.pixels[idx : idx + 4]), rows_rgba[y][x])
+
+        rows_rgb = [[(18, 19, 28), (255, 179, 56)], [(25, 30, 40), (10, 20, 30)]]
+        rgb_img = e2e.decode_png(_make_png(2, 2, rows_rgb, color_type=2, filters=[1, 4]))
+        self.assertEqual(rgb_img.channels, 3)
+        self.assertEqual(tuple(rgb_img.pixels[3:6]), (255, 179, 56))
+
+    def test_decode_png_error_paths(self) -> None:
+        with self.assertRaisesRegex(ValueError, "signature"):
+            e2e.decode_png(b"not-a-png")
+
+        # 0x0 dimensions rejected
+        zero_ihdr = struct.pack(">IIBBBBB", 0, 0, 8, 6, 0, 0, 0)
+        zero_png = e2e.PNG_SIGNATURE + _chunk(b"IHDR", zero_ihdr) + _chunk(b"IEND", b"")
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            e2e.decode_png(zero_png)
+
+        # IDAT before IHDR rejected
+        idat_first = e2e.PNG_SIGNATURE + _chunk(b"IDAT", zlib.compress(b"x")) + _chunk(b"IEND", b"")
+        with self.assertRaisesRegex(ValueError, "before IHDR"):
+            e2e.decode_png(idat_first)
+
+        # Corrupt IDAT raises ValueError (not raw zlib.error)
+        ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+        bad_idat = (
+            e2e.PNG_SIGNATURE
+            + _chunk(b"IHDR", ihdr)
+            + _chunk(b"IDAT", b"not-valid-zlib")
+            + _chunk(b"IEND", b"")
+        )
+        with self.assertRaisesRegex(ValueError, "Corrupt PNG"):
+            e2e.decode_png(bad_idat)
+
+        # Missing IEND rejected
+        no_iend = e2e.PNG_SIGNATURE + _chunk(b"IHDR", ihdr)
+        with self.assertRaisesRegex(ValueError, "Missing IEND"):
+            e2e.decode_png(no_iend)
+
+        # Bad CRC rejected
+        good = _gold_box_png(10, 10, 1, 1)
+        bad_crc = good[:-1] + bytes([good[-1] ^ 0xFF])
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            e2e.decode_png(bad_crc)
+
+        # Unsupported bit depth / interlace / color type / filter
+        bad_depth = (
+            e2e.PNG_SIGNATURE
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 16, 6, 0, 0, 0))
+            + _chunk(b"IEND", b"")
+        )
+        with self.assertRaisesRegex(ValueError, "bit depth"):
+            e2e.decode_png(bad_depth)
+
+        bad_interlace = (
+            e2e.PNG_SIGNATURE
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 1))
+            + _chunk(b"IEND", b"")
+        )
+        with self.assertRaisesRegex(ValueError, "Interlaced"):
+            e2e.decode_png(bad_interlace)
+
+        bad_color = (
+            e2e.PNG_SIGNATURE
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
+            + _chunk(b"IEND", b"")
+        )
+        with self.assertRaisesRegex(ValueError, "color type"):
+            e2e.decode_png(bad_color)
+
+        bad_flt = (
+            e2e.PNG_SIGNATURE
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + _chunk(b"IDAT", zlib.compress(bytes([9, 0, 0, 0, 255])))
+            + _chunk(b"IEND", b"")
+        )
+        with self.assertRaisesRegex(ValueError, "filter type"):
+            e2e.decode_png(bad_flt)
+
+    def test_luminance_gold_stats_and_focus_movement(self) -> None:
+        dark = e2e.decode_png(_make_png(40, 20, _solid_rows(40, 20, (18, 19, 28, 255))))
+        bright = e2e.decode_png(_make_png(40, 20, _solid_rows(40, 20, (245, 245, 245, 255))))
+        self.assertTrue(dark.is_mostly_dark())
+        self.assertFalse(bright.is_mostly_dark())
+
+        img_a = e2e.decode_png(_gold_box_png(40, 20, 2, 2))
+        img_b = e2e.decode_png(_gold_box_png(40, 20, 25, 10))
+        cnt_a, cent_a = img_a.gold_pixel_stats()
+        self.assertEqual(cnt_a, 9)
+        self.assertIsNotNone(cent_a)
+
+        moved, stats = e2e.compare_focus_movement(img_a, img_b)
+        self.assertTrue(moved)
+        self.assertGreater(stats["centroid_shift_px"], 20.0)
+
+        same, same_stats = e2e.compare_focus_movement(img_a, img_a)
+        self.assertFalse(same)
+        self.assertEqual(same_stats["diff_ratio"], 0.0)
+        self.assertEqual(img_a.diff_ratio(e2e.decode_png(_gold_box_png(20, 20, 2, 2))), 1.0)
+
+
+class LayoutAndLogOracleTests(unittest.TestCase):
+    def test_extract_texts_from_layout_json(self) -> None:
+        raw = json.dumps(
+            {
+                "root": {
+                    "text": "Home",
+                    "children": [
+                        {"contentDescription": "Add Playlist"},
+                        {"text": "Featured Channels", "nodes": [{"hint": "Search channels..."}]},
+                    ],
+                }
+            }
+        )
+        texts = e2e.extract_texts_from_layout_json(raw)
+        self.assertEqual(texts, ["Home", "Add Playlist", "Featured Channels", "Search channels..."])
+
+    def test_extract_texts_from_uiautomator_xml(self) -> None:
+        raw = (
+            "UI hierchary dumped to: /sdcard/doggytv_e2e.xml\n"
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<hierarchy rotation="0">'
+            '<node text="Channels" content-desc="" />'
+            '<node text="" content-desc="Rename Sports" />'
+            "</hierarchy>"
+        )
+        texts = e2e.extract_texts_from_uiautomator_xml(raw)
+        self.assertEqual(texts, ["Channels", "Rename Sports"])
+        self.assertTrue(e2e.contains_any_text(texts, ("rename sports",)))
+        self.assertFalse(e2e.contains_any_text(texts, ("missing",)))
+        self.assertEqual(e2e.extract_texts_from_uiautomator_xml("no xml here"), [])
+
+    def test_analyze_logcat_and_parse_gfxinfo(self) -> None:
+        clean = "12-26 10:00:00.000 I/ActivityManager: Start proc icu.jehadurre.doggytvapp\n"
+        self.assertEqual(e2e.analyze_logcat(clean), [])
+
+        dirty = "\n".join(
+            [
+                "E/AndroidRuntime: FATAL EXCEPTION: main",
+                "E/ActivityManager: ANR in icu.jehadurre.doggytvapp",
+                "E/ReactNativeJS: Unhandled JS Exception: boom",
+            ]
+        )
+        self.assertEqual(len(e2e.analyze_logcat(dirty)), 3)
+
+        gfx = "Total frames rendered: 240\nJanky frames: 12 (5.00%)\n"
+        self.assertEqual(
+            e2e.parse_gfxinfo(gfx),
+            {"total_frames": 240, "janky_frames": 12, "janky_percent": 5.0},
+        )
+        self.assertEqual(
+            e2e.parse_gfxinfo("no frame data"),
+            {"total_frames": None, "janky_frames": None, "janky_percent": None},
+        )
+
+
+class ManifestAndValidationTests(unittest.TestCase):
+    def test_audit_manifest_repo_and_failures(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        repo_res = e2e.audit_manifest(
+            manifest_path=repo_root / e2e.MANIFEST_PATH,
+            merged_report_path=None,
+        )
+        self.assertTrue(all(r.passed for r in repo_res), msg=str(repo_res))
+
+        missing_res = e2e.audit_manifest(Path(repo_root / "does-not-exist.xml"), None)
+        self.assertFalse(missing_res[0].passed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "AndroidManifest.xml"
+            bad.write_text(
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+                  <application android:allowBackup="true" android:usesCleartextTraffic="true">
+                    <activity android:name=".MainActivity"/>
+                  </application>
+                </manifest>""",
+                encoding="utf-8",
+            )
+            # Genuine ADDED forbidden permission fails
+            report = Path(tmp) / "manifest-merger-release-report.txt"
+            report.write_text(
+                "uses-permission#android.permission.ACCESS_FINE_LOCATION\nADDED from [lib]\n",
+                encoding="utf-8",
+            )
+            res_map = {r.name: r for r in e2e.audit_manifest(bad, report)}
+            self.assertFalse(res_map["manifest-internet-permission"].passed)
+            self.assertFalse(res_map["manifest-no-forbidden-permissions"].passed)
+            self.assertFalse(res_map["manifest-allow-backup-false"].passed)
+            self.assertFalse(res_map["manifest-tv-banner"].passed)
+            self.assertFalse(res_map["manifest-leanback-launcher"].passed)
+            self.assertFalse(res_map["manifest-merged-release-report"].passed)
+
+            # Self tools:node="remove" entry followed by un-keyed `queries` block MUST NOT bleed
+            bleed_check = Path(tmp) / "queries-bleed.txt"
+            bleed_check.write_text(
+                "uses-permission#android.permission.WRITE_EXTERNAL_STORAGE\r\n"
+                "ADDED from C:\\app\\src\\main\\AndroidManifest.xml:10:3-95\r\n"
+                "\ttools:node\r\n"
+                "\t\tADDED from C:\\app\\src\\main\\AndroidManifest.xml:10:74-93\r\n"
+                "queries\r\n"
+                "MERGED from [:expo-web-browser] C:\\expo-web-browser\\AndroidManifest.xml:1:1\r\n",
+                encoding="utf-8",
+            )
+            bc_map = {r.name: r for r in e2e.audit_manifest(bad, bleed_check)}
+            self.assertTrue(bc_map["manifest-merged-release-report"].passed)
+
+            # Maven AAR addition with tools:node MUST still fail
+            maven_aar = Path(tmp) / "maven-aar.txt"
+            maven_aar.write_text(
+                "uses-permission#android.permission.CAMERA\n"
+                "ADDED from [com.example:lib:1.0] lib/AndroidManifest.xml:5:1\n"
+                "\ttools:node\n"
+                "\t\tADDED from C:\\app\\src\\main\\AndroidManifest.xml:5:1\n",
+                encoding="utf-8",
+            )
+            ma_map = {r.name: r for r in e2e.audit_manifest(bad, maven_aar)}
+            self.assertFalse(ma_map["manifest-merged-release-report"].passed)
+
+            # Self tools:node="remove" entry with no library addition MUST pass
+            self_remove = Path(tmp) / "self-remove.txt"
+            self_remove.write_text(
+                "uses-permission#android.permission.RECORD_AUDIO\n"
+                "ADDED from C:\\app\\src\\main\\AndroidManifest.xml:8:3-88\n"
+                "\ttools:node\n"
+                "\t\tADDED from C:\\app\\src\\main\\AndroidManifest.xml:8:67-86\n",
+                encoding="utf-8",
+            )
+            sr_map = {r.name: r for r in e2e.audit_manifest(bad, self_remove)}
+            self.assertTrue(sr_map["manifest-merged-release-report"].passed)
+
+            # ADDED followed by REJECTED in the same block MUST pass (not false-positive!)
+            added_then_rejected = Path(tmp) / "added-rejected.txt"
+            added_then_rejected.write_text(
+                "uses-permission#android.permission.ACCESS_FINE_LOCATION\n"
+                "ADDED from [expo-location]\n"
+                "REJECTED from [app]\n",
+                encoding="utf-8",
+            )
+            ok_map = {r.name: r for r in e2e.audit_manifest(bad, added_then_rejected)}
+            self.assertTrue(ok_map["manifest-merged-release-report"].passed)
+
+            # Stale report (older mtime than manifest) emits WARN instead of false failure
+            stale_mtime = bad.stat().st_mtime - 3600
+            os.utime(report, (stale_mtime, stale_mtime))
+            stale_map = {r.name: r for r in e2e.audit_manifest(bad, report)}
+            self.assertTrue(stale_map["manifest-merged-release-report"].passed)
+            self.assertTrue(stale_map["manifest-merged-release-report"].warning)
+
+            # Missing merger report emits WARN
+            absent_map = {r.name: r for r in e2e.audit_manifest(bad, Path(tmp) / "absent.txt")}
+            self.assertTrue(absent_map["manifest-merged-release-report"].warning)
+
+            # tools:node="remove" passes manifest-no-forbidden-permissions
+            removed = Path(tmp) / "removed-perms.xml"
+            removed.write_text(
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                             xmlns:tools="http://schemas.android.com/tools">
+                  <uses-permission android:name="android.permission.INTERNET"/>
+                  <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>
+                  <application android:allowBackup="false" android:banner="@drawable/tv_banner">
+                    <activity android:name=".MainActivity">
+                      <intent-filter>
+                        <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                    </activity>
+                  </application>
+                </manifest>""",
+                encoding="utf-8",
+            )
+            rem_res = {r.name: r for r in e2e.audit_manifest(removed, None)}
+            self.assertTrue(rem_res["manifest-no-forbidden-permissions"].passed)
+
+            # Plain CAMERA permission (without tools:node="remove") MUST fail
+            plain_cam = Path(tmp) / "plain-cam.xml"
+            plain_cam.write_text(
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                  <uses-permission android:name="android.permission.INTERNET"/>
+                  <uses-permission android:name="android.permission.CAMERA"/>
+                  <application android:allowBackup="false" android:banner="@drawable/tv_banner"/>
+                </manifest>""",
+                encoding="utf-8",
+            )
+            cam_res = {r.name: r for r in e2e.audit_manifest(plain_cam, None)}
+            self.assertFalse(cam_res["manifest-no-forbidden-permissions"].passed)
+
+    def test_validate_ip_port_serial_phases_and_input_text(self) -> None:
+        self.assertEqual(e2e.validate_ip_and_port("192.168.1.50"), ("192.168.1.50", 5555))
+        self.assertEqual(e2e.validate_ip_and_port("192.168.1.50:5556"), ("192.168.1.50", 5556))
+        self.assertEqual(e2e.validate_ip_and_port("[::1]:5555"), ("::1", 5555))
+        self.assertEqual(e2e.format_adb_serial("192.168.1.50", 5555), "192.168.1.50:5555")
+        self.assertEqual(e2e.format_adb_serial("::1", 5555), "[::1]:5555")
+
+        for bad_ip in ("", "bad host;rm", "192.168.1.50:99999", "host\n", "[::1", "[::1]extra"):
+            with self.assertRaises(ValueError):
+                e2e.validate_ip_and_port(bad_ip)
+
+        self.assertEqual(e2e.sanitize_adb_input_text("  news  "), "%s%snews%s%s")
+        for bad_text in ("", "bad$(whoami)", "news\n", "-flag"):
+            with self.assertRaises(ValueError):
+                e2e.sanitize_adb_input_text(bad_text)
+
+        self.assertEqual(e2e.parse_phases("2,0,2,7"), [0, 2, 7])
+        for bad_phase in ("", "9", "abc"):
+            with self.assertRaises(ValueError):
+                e2e.parse_phases(bad_phase)
+
+    def test_tool_discovery_and_build_helper(self) -> None:
+        self.assertEqual(e2e.find_adb(sys.executable), sys.executable)
+        self.assertIsNone(e2e.find_adb("/definitely/missing/adb-binary"))
+        self.assertEqual(e2e.find_android_cli(sys.executable), sys.executable)
+        self.assertIsNone(e2e.find_android_cli("/definitely/missing/android-binary"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_dry, _ = e2e.build_release_apk(Path(tmp), dry_run=True)
+            self.assertTrue(ok_dry)
+            ok_missing, msg = e2e.build_release_apk(Path(tmp), dry_run=False)
+            self.assertFalse(ok_missing)
+            self.assertIn("not found", msg)
+
+
+class AdbClientTests(unittest.TestCase):
+    def test_capture_screen_skip_decode_and_corrupt_png(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp))
+            with mock.patch.object(
+                e2e.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["adb"], 0, stdout=b"corrupt", stderr=b""),
+            ):
+                p_no_decode, img_none = client.capture_screen("raw", decode=False)
+                self.assertIsNotNone(p_no_decode)
+                self.assertIsNone(img_none)
+
+                p_corrupt, img_corrupt = client.capture_screen("bad", decode=True)
+                self.assertIsNotNone(p_corrupt)
+                self.assertIsNone(img_corrupt)
+
+    def test_dump_texts_json_xml_failure_and_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Android CLI JSON path
+            client_cli = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp), android_cli="android")
+            with mock.patch.object(
+                e2e.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["android"], 0, stdout='{"root":{"text":"FromCLI"}}', stderr=""
+                ),
+            ):
+                self.assertEqual(client_cli.dump_texts(), ["FromCLI"])
+
+            # 2. Failed uiautomator dump must NOT read stale REMOTE_UI_DUMP and must clean up
+            client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp))
+            cmds: list[list[str]] = []
+
+            def fail_dump(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                cmds.append(cmd)
+                if "dump" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ERROR: could not get idle state")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(e2e.subprocess, "run", side_effect=fail_dump):
+                self.assertEqual(client.dump_texts(), [])
+            self.assertFalse(any("cat" in c for c in cmds))
+            self.assertEqual(sum(1 for c in cmds if "rm" in c), 2)
+
+    def test_foreground_is_app_window_and_activity_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp))
+
+            def act_fallback(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "window" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="mCurrentFocus=null", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=f"topResumedActivity=ActivityRecord{{{e2e.MAIN_ACTIVITY}}}", stderr=""
+                )
+
+            with mock.patch.object(e2e.subprocess, "run", side_effect=act_fallback):
+                self.assertTrue(client.foreground_is_app())
+
+            with mock.patch.object(
+                e2e.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["adb"], 0, stdout="other.app", stderr=""),
+            ):
+                self.assertFalse(client.foreground_is_app())
+
+    def test_dismiss_ime_checks_input_shown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp))
+            sent_keys: list[list[str]] = []
+
+            def ime_shown(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "keyevent" in cmd:
+                    sent_keys.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="mInputShown=true\n", stderr="")
+
+            with (
+                mock.patch.object(e2e.subprocess, "run", side_effect=ime_shown),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+            ):
+                self.assertTrue(client.dismiss_ime())
+            self.assertEqual(len(sent_keys), 1)
+            self.assertIn(str(e2e.KEY_BACK), sent_keys[0])
+
+            sent_keys.clear()
+            with mock.patch.object(
+                e2e.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["adb"], 0, stdout="mInputShown=false\n", stderr=""),
+            ):
+                self.assertFalse(client.dismiss_ime())
+            self.assertEqual(sent_keys, [])
+
+
+class EndToEndRunnerTests(unittest.TestCase):
+    def test_cli_manifest_only_dry_run_and_bad_args(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(e2e.main(["--manifest-only"]), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            with contextlib.redirect_stdout(buf):
+                code = e2e.main(["--ip", "192.168.1.50", "--dry-run", "--out-dir", tmp])
+            self.assertEqual(code, 0)
+            data = json.loads((Path(tmp) / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["summary"]["failed"], 0)
+            self.assertTrue(data["dry_run"])
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                e2e.main(["--ip", "192.168.1.50:abc"])
+            self.assertEqual(ctx.exception.code, 2)
+            with self.assertRaises(SystemExit) as ctx2:
+                e2e.main(["--ip", "192.168.1.50", "--phases", "9"])
+            self.assertEqual(ctx2.exception.code, 2)
+
+    def test_mocked_full_live_run_with_distinct_phase_dumps_and_centroid_shift(self) -> None:
+        img_pos_a = _gold_box_png(40, 20, 2, 2)
+        img_pos_b = _gold_box_png(40, 20, 26, 10)
+        capture_toggle = {"n": 0}
+        cat_idx = {"n": 0}
+        phase_dumps = [
+            '<node text="Featured Channels"/>',
+            '<node text="Home"/><node text="Channels"/><node text="Search"/><node text="Favorites"/><node text="Settings"/>',
+            '<node text="All Channels"/>',
+            '<node text="CHANNEL OPTIONS"/><node text="Add to Custom Group"/>',
+            '<node text="CUSTOM GROUPS"/><node text="EXISTING GROUPS"/>',
+            '<node text="E2EGroup"/>',
+            '<node text="Alpha News"/>',  # does NOT contain "Search"
+            '<node text="Find your favorite channels"/>',  # does NOT contain "Search"
+            '<node text="Channel Guide"/>',
+            '<node text="Favorites"/>',
+            '<node text="Appearance"/><node text="Dark Mode"/><node text="Playlists"/>',
+        ]
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[object]:
+            joined = " ".join(cmd)
+            if "connect" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="connected to 192.168.1.50:5555", stderr="")
+            if "screencap" in cmd:
+                capture_toggle["n"] += 1
+                img = img_pos_a if capture_toggle["n"] % 2 == 1 else img_pos_b
+                return subprocess.CompletedProcess(cmd, 0, stdout=img, stderr=b"")
+            if "uiautomator" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="UI hierchary dumped to: /sdcard/doggytv_e2e.xml", stderr="")
+            if "cat" in cmd:
+                body = phase_dumps[min(cat_idx["n"], len(phase_dumps) - 1)]
+                cat_idx["n"] += 1
+                return subprocess.CompletedProcess(cmd, 0, stdout=f'<?xml version="1.0"?><hierarchy>{body}</hierarchy>', stderr="")
+            if "resolve-activity" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=e2e.MAIN_ACTIVITY, stderr="")
+            if "dumpsys window" in joined:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=f"mCurrentFocus=Window{{{e2e.MAIN_ACTIVITY}}}", stderr=""
+                )
+            if "gfxinfo" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="Total frames rendered: 100\nJanky frames: 4 (4.00%)\n", stderr=""
+                )
+            if "logcat" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="I/App: ok\n", stderr="")
+            if "install" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="Success", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Success", stderr="")
+
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_apk = Path(tmp) / "app-release.apk"
+            fake_apk.write_bytes(b"apk")
+            with (
+                mock.patch.object(e2e.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+                contextlib.redirect_stdout(buf),
+            ):
+                code = e2e.main(
+                    [
+                        "--ip",
+                        "192.168.1.50",
+                        "--adb",
+                        sys.executable,
+                        "--apk",
+                        str(fake_apk),
+                        "--install",
+                        "--clean",
+                        "--out-dir",
+                        tmp,
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads((Path(tmp) / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["summary"]["failed"], 0)
+            self.assertTrue((Path(tmp) / "logcat.txt").is_file())
+            self.assertTrue((Path(tmp) / "gfxinfo.txt").is_file())
+            home_diff = next(c for c in payload["checks"] if c["name"] == "home-dpad-focus-movement")
+            self.assertGreater(json.loads(home_diff["detail"])["centroid_shift_px"], 20.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

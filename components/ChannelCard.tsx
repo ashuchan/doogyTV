@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { StyleSheet, View, Text, Pressable, Dimensions } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
@@ -40,6 +40,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
       (s) => s.groups.filter((g) => g.channelIds.includes(channel.id)).length
     );
     const setLastFocusedCardKey = useTVNavigationStore((s) => s.setLastFocusedCardKey);
+    const [logoFailed, setLogoFailed] = useState(false);
+
+    useEffect(() => {
+      setLogoFailed(false);
+    }, [channel.logo]);
 
     const isTV = isTVDevice() || isGoogleTV();
     const isLarge = isLargeScreen();
@@ -88,12 +93,15 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
           onPress={handlePress}
         >
           <View style={[styles.imageContainer, { height: Math.round(cardWidth * 0.5625) }]}>
-            {channel.logo ? (
+            {channel.logo && !logoFailed ? (
               <Image
                 source={{ uri: channel.logo }}
                 style={styles.logo}
                 contentFit="contain"
-                transition={150}
+                transition={0}
+                cachePolicy="memory-disk"
+                recyclingKey={channel.id}
+                onError={() => setLogoFailed(true)}
               />
             ) : (
               <View
@@ -130,7 +138,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               <View
                 style={[
                   styles.favoriteIcon,
-                  { backgroundColor: colors.accent || "#FF7582" },
+                  { backgroundColor: colors.accent || "#D96B78" },
                 ]}
               >
                 <Heart size={13} color="#12131C" fill="#12131C" />
@@ -138,7 +146,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             )}
             {onOptionsPress && (
               <View style={styles.optionsButton}>
-                <MoreVertical size={14} color="#FFF8F0" />
+                <MoreVertical size={14} color="#E6E2DC" />
               </View>
             )}
           </View>
@@ -191,12 +199,15 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             { height: (isLarge ? 180 : 140) * 0.5625 },
           ]}
         >
-          {channel.logo ? (
+          {channel.logo && !logoFailed ? (
             <Image
               source={{ uri: channel.logo }}
               style={styles.logo}
               contentFit="contain"
-              transition={200}
+              transition={0}
+              cachePolicy="memory-disk"
+              recyclingKey={channel.id}
+              onError={() => setLogoFailed(true)}
             />
           ) : (
             <View
@@ -236,7 +247,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             <View
               style={[
                 styles.favoriteIcon,
-                { backgroundColor: colors.accent || "#FF7582" },
+                { backgroundColor: colors.accent || "#D96B78" },
               ]}
             >
               <Heart
@@ -252,7 +263,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               onPress={handleOptions}
               hitSlop={8}
             >
-              <MoreVertical size={16} color="#FFF8F0" />
+              <MoreVertical size={16} color="#E6E2DC" />
             </Pressable>
           )}
         </View>
@@ -365,7 +376,7 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   groupBadgeText: {
-    fontSize: 10,
+    fontSize: 14,
     fontWeight: "700",
   },
   name: {
@@ -375,7 +386,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   category: {
-    fontSize: 12,
+    fontSize: 14,
     marginTop: 2,
     marginBottom: 10,
     paddingHorizontal: 10,

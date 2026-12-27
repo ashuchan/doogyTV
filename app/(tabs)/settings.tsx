@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
+import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import {
@@ -21,6 +21,8 @@ import { Footer } from "@/components/Footer";
 import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
+import { TVConfirmModal } from "@/components/TVConfirmModal";
+import { Playlist } from "@/types/playlist";
 
 interface SettingsRow {
   actions: Array<{ id: string; onPress: () => void }>;
@@ -46,6 +48,7 @@ export default function SettingsScreen() {
   const scrollViewRef = useRef<ScrollView>(null);
   const [focusedRow, setFocusedRow] = useState(0);
   const [focusedCol, setFocusedCol] = useState(0);
+  const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<Playlist | null>(null);
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
 
@@ -53,19 +56,24 @@ export default function SettingsScreen() {
   const handleAbout = () => router.push("/settings/about");
   const handleUpdateSettings = () => router.push("/settings/update-settings");
 
+  const handleRestoreDefaultPlaylist = () => {
+    resetToDefaultPlaylist();
+    fetchPlaylists(DEFAULT_DEMO_PLAYLIST.id);
+  };
+
   const navRows: SettingsRow[] = useMemo(() => {
     const rows: SettingsRow[] = [
       { actions: [{ id: "theme", onPress: toggleTheme }] },
       { actions: [{ id: "add-playlist", onPress: handleAddPlaylist }] },
     ];
     if (safePlaylists.length === 0) {
-      rows.push({ actions: [{ id: "restore-demo", onPress: resetToDefaultPlaylist }] });
+      rows.push({ actions: [{ id: "restore-demo", onPress: handleRestoreDefaultPlaylist }] });
     } else {
       safePlaylists.forEach((p) => {
         rows.push({
           actions: [
             { id: `refresh-${p.id}`, onPress: () => !loading && fetchPlaylists(p.id) },
-            { id: `delete-${p.id}`, onPress: () => removePlaylist(p.id) },
+            { id: `delete-${p.id}`, onPress: () => setPendingDeletePlaylist(p) },
           ],
         });
       });
@@ -73,7 +81,7 @@ export default function SettingsScreen() {
     rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
     rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
     return rows;
-  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists, removePlaylist]);
+  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists]);
 
   useEffect(() => {
     if (focusedRow >= navRows.length) {
@@ -85,7 +93,11 @@ export default function SettingsScreen() {
   }, [navRows, focusedRow, focusedCol]);
 
   const isNavActive =
-    isTV && isScreenFocused && activeZone === "content" && focusScopeStackLength === 0;
+    isTV &&
+    isScreenFocused &&
+    activeZone === "content" &&
+    focusScopeStackLength === 0 &&
+    !pendingDeletePlaylist;
 
   const isFocusedId = (id: string) => {
     if (!isNavActive) return false;
@@ -385,21 +397,21 @@ export default function SettingsScreen() {
                     isSpatialFocused={isFocusedId("restore-demo")}
                     style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 18, paddingVertical: 10 }]}
                     focusedStyle={{ borderColor: colors.text }}
-                    onPress={resetToDefaultPlaylist}
+                    onPress={handleRestoreDefaultPlaylist}
                   >
                     <RefreshCw size={16} color={colors.textInverted || "#12131C"} />
                     <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C", marginLeft: 8 }]}>
-                      Restore Demo Playlist
+                      Restore Default Playlist
                     </Text>
                   </TVFocusable>
                 ) : (
                   <Pressable
                     style={[styles.addButton, { backgroundColor: colors.primary, paddingHorizontal: 20 }]}
-                    onPress={resetToDefaultPlaylist}
+                    onPress={handleRestoreDefaultPlaylist}
                   >
                     <RefreshCw size={16} color={colors.textInverted || "#12131C"} />
                     <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C", marginLeft: 8 }]}>
-                      Restore Demo Playlist
+                      Restore Default Playlist
                     </Text>
                   </Pressable>
                 )}
@@ -473,7 +485,7 @@ export default function SettingsScreen() {
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
                           style={[styles.playlistAction, { padding: 10 }]}
-                          onPress={() => removePlaylist(playlist.id)}
+                          onPress={() => setPendingDeletePlaylist(playlist)}
                         >
                           <Trash2 size={22} color={colors.error} />
                         </TVFocusable>
@@ -545,7 +557,7 @@ export default function SettingsScreen() {
                       </Pressable>
                       <Pressable
                         style={styles.playlistAction}
-                        onPress={() => removePlaylist(playlist.id)}
+                        onPress={() => setPendingDeletePlaylist(playlist)}
                       >
                         <Trash2 size={isLarge ? 24 : 20} color={colors.error} />
                       </Pressable>
@@ -573,6 +585,22 @@ export default function SettingsScreen() {
           <Footer />
         </ScrollView>
       </ResponsiveLayout>
+
+      <TVConfirmModal
+        visible={Boolean(pendingDeletePlaylist)}
+        title="Delete Playlist?"
+        message={`Remove "${pendingDeletePlaylist?.name || "this playlist"}" and its channels from DoggyTV?`}
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        variant="danger"
+        onCancel={() => setPendingDeletePlaylist(null)}
+        onConfirm={() => {
+          if (pendingDeletePlaylist) {
+            removePlaylist(pendingDeletePlaylist.id);
+          }
+          setPendingDeletePlaylist(null);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -663,7 +691,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   playlistStats: {
-    fontSize: 12,
+    fontSize: 14,
   },
   playlistActions: {
     flexDirection: "row",

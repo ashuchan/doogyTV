@@ -177,8 +177,13 @@ describe("AddToGroupModal", () => {
     fireEvent.press(getByTestId(`save-rename-${group.id}`));
     expect(useCustomGroupStore.getState().groups[0].name).toBe("Family Shows");
 
-    // Delete removes group from store
+    // Delete opens confirmation modal — cancel keeps group, confirm removes it
     fireEvent.press(getByTestId(`delete-group-${group.id}`));
+    expect(useCustomGroupStore.getState().groups).toHaveLength(1);
+    fireEvent.press(getByTestId("confirm-modal-cancel"));
+    expect(useCustomGroupStore.getState().groups).toHaveLength(1);
+    fireEvent.press(getByTestId(`delete-group-${group.id}`));
+    fireEvent.press(getByTestId("confirm-modal-confirm"));
     expect(useCustomGroupStore.getState().groups).toHaveLength(0);
   });
 
@@ -216,8 +221,10 @@ describe("AddToGroupModal", () => {
     expect(useCustomGroupStore.getState().groups[0].name).toBe("Live Sports");
     expect(getByText("Live Sports")).toBeTruthy();
 
-    // Right -> rename, Right -> delete, Select deletes first group; focus clamps cleanly
+    // Right -> rename, Right -> delete, Select opens confirm modal -> Right -> Select deletes first group
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
     expect(useCustomGroupStore.getState().groups.map((g) => g.id)).toEqual([g2.id]);
@@ -233,10 +240,12 @@ describe("AddToGroupModal", () => {
     expect(queryByTestId(`rename-input-${g2.id}`)).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
-    // Delete last remaining group -> empty state & focus clamped to input
+    // Delete last remaining group via confirm modal -> empty state & focus clamped to input
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
     expect(useCustomGroupStore.getState().groups).toHaveLength(0);
@@ -264,7 +273,27 @@ describe("AddToGroupModal", () => {
       g4 = useCustomGroupStore.getState().createGroup("Music");
     });
     fireEvent.press(getByTestId(`delete-group-${g4.id}`));
+    fireEvent.press(getByTestId("confirm-modal-confirm"));
     expect(useCustomGroupStore.getState().groups).toHaveLength(0);
+
+    // Closing AddToGroupModal while confirm dialog is open clears stale pendingDelete on reopen
+    let g5!: any;
+    act(() => {
+      g5 = useCustomGroupStore.getState().createGroup("Temp");
+    });
+    const reopen = render(
+      <AddToGroupModal visible={true} channel={mockChannel} onClose={jest.fn()} />
+    );
+    fireEvent.press(reopen.getByTestId(`delete-group-${g5.id}`));
+    expect(reopen.getByText("Delete Custom Group?")).toBeTruthy();
+    reopen.rerender(
+      <AddToGroupModal visible={false} channel={mockChannel} onClose={jest.fn()} />
+    );
+    reopen.rerender(
+      <AddToGroupModal visible={true} channel={mockChannel} onClose={jest.fn()} />
+    );
+    expect(reopen.queryByText("Delete Custom Group?")).toBeNull();
+    reopen.unmount();
 
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);

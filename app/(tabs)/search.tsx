@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { StyleSheet, View, TextInput, FlatList, ActivityIndicator, Pressable } from "react-native";
+import { StyleSheet, View, Text, TextInput, FlatList, ActivityIndicator, Pressable, Keyboard } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
@@ -15,6 +15,8 @@ import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 import { CuteEmptyState } from "@/components/CuteEmptyState";
+import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
+import { AddToGroupModal } from "@/components/AddToGroupModal";
 
 type SearchFocusSlot = "input" | "clear" | "empty-clear" | number;
 
@@ -32,6 +34,11 @@ export default function SearchScreen() {
   const [searchResults, setSearchResults] = useState<Channel[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [focusSlot, setFocusSlot] = useState<SearchFocusSlot>("input");
+  const [selectedMenuChannel, setSelectedMenuChannel] = useState<Channel | null>(null);
+  const [menuModalVisible, setMenuModalVisible] = useState(false);
+  const [selectedGroupChannel, setSelectedGroupChannel] = useState<Channel | null>(null);
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
+  const isAnyModalOpen = menuModalVisible || groupModalVisible;
 
   const inputRef = useRef<TextInput>(null);
   const flatListRef = useRef<FlatList<Channel>>(null);
@@ -107,7 +114,11 @@ export default function SearchScreen() {
   }, []);
 
   const isNavActive =
-    isTV && isScreenFocused && activeZone === "content" && focusScopeStackLength === 0;
+    isTV &&
+    isScreenFocused &&
+    activeZone === "content" &&
+    focusScopeStackLength === 0 &&
+    !isAnyModalOpen;
 
   const scrollToResult = (idx: number) => {
     if (!flatListRef.current || searchResults.length === 0) return;
@@ -192,7 +203,25 @@ export default function SearchScreen() {
         handleChannelPress(searchResults[focusSlot].id);
       }
     },
+    onMenu: () => {
+      if (typeof focusSlot === "number" && searchResults[focusSlot]) {
+        setSelectedMenuChannel(searchResults[focusSlot]);
+        setMenuModalVisible(true);
+      }
+    },
   });
+
+  const renderSearchItem = useCallback(
+    ({ item, index }: { item: Channel; index: number }) => (
+      <ChannelListItem
+        channel={item}
+        onPress={handleChannelPress}
+        index={index}
+        isSpatialFocused={isNavActive && focusSlot === index}
+      />
+    ),
+    [handleChannelPress, isNavActive, focusSlot]
+  );
 
   const renderClearButton = () => {
     if (!hasQuery) return null;
@@ -251,11 +280,24 @@ export default function SearchScreen() {
             value={searchQuery}
             onChangeText={setSearchQuery}
             autoCapitalize="none"
+            keyboardType="web-search"
             returnKeyType="search"
+            disableFullscreenUI={true}
+            blurOnSubmit={true}
+            onSubmitEditing={() => {
+              inputRef.current?.blur();
+              Keyboard.dismiss();
+            }}
             onFocus={() => setFocusSlot("input")}
           />
           {renderClearButton()}
         </View>
+
+        {isTV && searchResults.length > 0 && (
+          <Text style={[styles.remoteHint, { color: colors.textSecondary }]}>
+            OK Play  •  Menu Options  •  ◀ Sidebar
+          </Text>
+        )}
 
         {isSearching ? (
           <View style={styles.loadingContainer}>
@@ -266,14 +308,7 @@ export default function SearchScreen() {
             ref={flatListRef}
             data={searchResults}
             keyExtractor={(item) => item.id}
-            renderItem={({ item, index }) => (
-              <ChannelListItem
-                channel={item}
-                onPress={() => handleChannelPress(item.id)}
-                index={index}
-                isSpatialFocused={isNavActive && focusSlot === index}
-              />
-            )}
+            renderItem={renderSearchItem}
             contentContainerStyle={[
               styles.listContent,
               (isTV || isLarge) && {
@@ -306,6 +341,23 @@ export default function SearchScreen() {
           />
         )}
       </ResponsiveLayout>
+
+      <ChannelContextMenuModal
+        visible={menuModalVisible}
+        channel={selectedMenuChannel}
+        onClose={() => setMenuModalVisible(false)}
+        onPlay={(ch) => handleChannelPress(ch.id)}
+        onOpenGroupModal={(ch) => {
+          setSelectedGroupChannel(ch);
+          setGroupModalVisible(true);
+        }}
+      />
+
+      <AddToGroupModal
+        visible={groupModalVisible}
+        channel={selectedGroupChannel}
+        onClose={() => setGroupModalVisible(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -341,5 +393,11 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
+  },
+  remoteHint: {
+    fontSize: 14,
+    fontWeight: "600",
+    paddingHorizontal: 16,
+    marginBottom: 8,
   },
 });

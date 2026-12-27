@@ -1,0 +1,1557 @@
+#!/usr/bin/env python3
+"""DoggyTV Amazon Fire TV End-to-End Test Runner (Pure Python 3.11+ stdlib).
+
+Replaces the obsolete PowerShell `verify-tv-focus.ps1` script (which checked
+native Android `focused="true"` — invalid under Option A Pure JS Focus Scope,
+where native focus parks on `decorView` and JS draws the `#E0A138` ring).
+
+Usage examples:
+    python -B scripts/e2e_firetv.py --manifest-only
+    python -B scripts/e2e_firetv.py --ip 192.168.1.50 --dry-run
+    python -B scripts/e2e_firetv.py --ip 192.168.1.50 --build --install --clean
+    python -B scripts/e2e_firetv.py --ip 192.168.1.50:5555 --phases 0,1,2,3
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime as dt
+import ipaddress
+import json
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+from typing import Any
+
+APP_PACKAGE = "icu.jehadurre.doggytvapp"
+MAIN_ACTIVITY = f"{APP_PACKAGE}/.MainActivity"
+DEFAULT_PORT = 5555
+DEFAULT_APK = Path("android/app/build/outputs/apk/release/app-release.apk")
+MANIFEST_PATH = Path("android/app/src/main/AndroidManifest.xml")
+MERGED_MANIFEST_REPORT_PATH = Path(
+    "android/app/build/outputs/logs/manifest-merger-release-report.txt"
+)
+REMOTE_UI_DUMP = "/sdcard/doggytv_e2e.xml"
+
+# Android KeyEvents
+KEY_UP = 19
+KEY_DOWN = 20
+KEY_LEFT = 21
+KEY_RIGHT = 22
+KEY_CENTER = 23
+KEY_BACK = 4
+KEY_MENU = 82
+KEY_WAKEUP = 224
+
+# Permissions that must NOT appear in release manifest (see BL-08)
+FORBIDDEN_RELEASE_PERMISSIONS: tuple[str, ...] = (
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.CAMERA",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.VIBRATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+)
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+TOOLS_NS = "{http://schemas.android.com/tools}"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SAFE_HOSTNAME_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
+SAFE_INPUT_TEXT_RE = re.compile(r"\A[A-Za-z0-9 _.,:@/+=-]+\Z")
+MAX_PNG_PIXELS = 16_000_000  # Up to 4K+ screenshots
+
+
+# ---------------------------------------------------------------------------
+# Data models
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class CheckResult:
+    phase: int
+    name: str
+    passed: bool
+    detail: str
+    warning: bool = False
+    artifact: str | None = None
+
+
+@dataclasses.dataclass
+class PngImage:
+    width: int
+    height: int
+    channels: int  # 3 (RGB) or 4 (RGBA)
+    pixels: bytes  # raw unpacked row-major uint8 bytes (width * height * channels)
+
+    def _sample_step(self, max_samples: int = 20000) -> int:
+        total = self.width * self.height
+        if total <= max_samples:
+            return 1
+        return max(1, int((total / max_samples) ** 0.5))
+
+    def average_luminance(self) -> float:
+        step = self._sample_step()
+        c = self.channels
+        px = self.pixels
+        stride = self.width * c
+        total_lum = 0.0
+        count = 0
+        for y in range(0, self.height, step):
+            row_off = y * stride
+            for x in range(0, self.width, step):
+                i = row_off + x * c
+                r, g, b = px[i], px[i + 1], px[i + 2]
+                total_lum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                count += 1
+        return total_lum / count if count else 0.0
+
+    def is_mostly_dark(self, threshold: float = 60.0) -> bool:
+        return self.average_luminance() <= threshold
+
+    def gold_pixel_stats(self) -> tuple[int, tuple[float, float] | None]:
+        """Counts `#E0A138` Soft Warm Amber-Gold focus-ring pixels and returns centroid."""
+        step = self._sample_step(max_samples=80000)
+        c = self.channels
+        px = self.pixels
+        stride = self.width * c
+        count = 0
+        sum_x = 0
+        sum_y = 0
+        for y in range(0, self.height, step):
+            row_off = y * stride
+            for x in range(0, self.width, step):
+                i = row_off + x * c
+                r, g, b = px[i], px[i + 1], px[i + 2]
+                if abs(r - 224) <= 40 and abs(g - 161) <= 38 and abs(b - 56) <= 45:
+                    count += 1
+                    sum_x += x
+                    sum_y += y
+        if count == 0:
+            return 0, None
+        return count, (sum_x / count, sum_y / count)
+
+    def diff_ratio(self, other: "PngImage", channel_delta: int = 18) -> float:
+        if (
+            self.width != other.width
+            or self.height != other.height
+            or self.channels < 3
+            or other.channels < 3
+        ):
+            return 1.0
+        step = self._sample_step(max_samples=40000)
+        c1, c2 = self.channels, other.channels
+        p1, p2 = self.pixels, other.pixels
+        s1, s2 = self.width * c1, other.width * c2
+        changed = 0
+        total = 0
+        for y in range(0, self.height, step):
+            o1, o2 = y * s1, y * s2
+            for x in range(0, self.width, step):
+                i1, i2 = o1 + x * c1, o2 + x * c2
+                if (
+                    abs(p1[i1] - p2[i2]) > channel_delta
+                    or abs(p1[i1 + 1] - p2[i2 + 1]) > channel_delta
+                    or abs(p1[i1 + 2] - p2[i2 + 2]) > channel_delta
+                ):
+                    changed += 1
+                total += 1
+        return changed / total if total else 0.0
+
+
+# ---------------------------------------------------------------------------
+# Zero-dependency PNG decoder (8-bit RGB / RGBA, all 5 filter types)
+# ---------------------------------------------------------------------------
+
+
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter_scanlines(raw: bytes, width: int, height: int, bpp: int) -> bytes:
+    row_len = width * bpp
+    expected = height * (1 + row_len)
+    if len(raw) < expected:
+        raise ValueError(f"Truncated PNG scanline data: got {len(raw)}, expected {expected}")
+    out = bytearray(height * row_len)
+    mv_raw = memoryview(raw)
+    pos = 0
+    for y in range(height):
+        flt = raw[pos]
+        pos += 1
+        row_out = y * row_len
+        if flt == 0:
+            out[row_out : row_out + row_len] = mv_raw[pos : pos + row_len]
+        elif flt == 1:
+            row_src = raw[pos : pos + row_len]
+            for x in range(bpp):
+                out[row_out + x] = row_src[x]
+            for x in range(bpp, row_len):
+                out[row_out + x] = (row_src[x] + out[row_out + x - bpp]) & 0xFF
+        elif flt == 2:
+            row_src = raw[pos : pos + row_len]
+            if y == 0:
+                out[row_out : row_out + row_len] = row_src
+            else:
+                prev_out = row_out - row_len
+                for x in range(row_len):
+                    out[row_out + x] = (row_src[x] + out[prev_out + x]) & 0xFF
+        elif flt == 3:
+            row_src = raw[pos : pos + row_len]
+            if y == 0:
+                for x in range(bpp):
+                    out[row_out + x] = row_src[x]
+                for x in range(bpp, row_len):
+                    out[row_out + x] = (row_src[x] + (out[row_out + x - bpp] >> 1)) & 0xFF
+            else:
+                prev_out = row_out - row_len
+                for x in range(bpp):
+                    out[row_out + x] = (row_src[x] + (out[prev_out + x] >> 1)) & 0xFF
+                for x in range(bpp, row_len):
+                    out[row_out + x] = (
+                        row_src[x] + ((out[row_out + x - bpp] + out[prev_out + x]) >> 1)
+                    ) & 0xFF
+        elif flt == 4:
+            row_src = raw[pos : pos + row_len]
+            if y == 0:
+                for x in range(bpp):
+                    out[row_out + x] = row_src[x]
+                for x in range(bpp, row_len):
+                    out[row_out + x] = (row_src[x] + out[row_out + x - bpp]) & 0xFF
+            else:
+                prev_out = row_out - row_len
+                for x in range(bpp):
+                    out[row_out + x] = (row_src[x] + out[prev_out + x]) & 0xFF
+                for x in range(bpp, row_len):
+                    a = out[row_out + x - bpp]
+                    b = out[prev_out + x]
+                    c = out[prev_out + x - bpp]
+                    p = a + b - c
+                    pa = abs(p - a)
+                    pb = abs(p - b)
+                    pc = abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    out[row_out + x] = (row_src[x] + pr) & 0xFF
+        else:
+            raise ValueError(f"Unsupported PNG filter type: {flt}")
+        pos += row_len
+    return bytes(out)
+
+
+def decode_png(data: bytes) -> PngImage:
+    """Decodes an 8-bit non-interlaced RGB or RGBA PNG using stdlib only."""
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("Invalid PNG signature")
+    pos = len(PNG_SIGNATURE)
+    width = height = bit_depth = color_type = interlace = 0
+    idat_chunks: list[bytes] = []
+    ihdr_seen = False
+    iend_seen = False
+
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        chunk_type = data[pos + 4 : pos + 8]
+        chunk_start = pos + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > len(data):
+            raise ValueError(f"Truncated PNG chunk: {chunk_type!r}")
+        payload = data[chunk_start:chunk_end]
+        expected_crc = struct.unpack(">I", data[chunk_end : chunk_end + 4])[0]
+        actual_crc = zlib.crc32(chunk_type + payload) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ValueError(f"CRC mismatch in PNG chunk: {chunk_type!r}")
+        pos = chunk_end + 4
+
+        if chunk_type == b"IHDR":
+            if length != 13:
+                raise ValueError(f"Invalid IHDR length: {length}")
+            width, height, bit_depth, color_type, compression, flt_method, interlace = (
+                struct.unpack(">IIBBBBB", payload)
+            )
+            if compression != 0 or flt_method != 0:
+                raise ValueError("Unsupported PNG compression/filter method")
+            if width <= 0 or height <= 0:
+                raise ValueError(f"Invalid PNG dimensions: {width}x{height}")
+            if width * height > MAX_PNG_PIXELS:
+                raise ValueError(f"PNG dimensions exceed limit: {width}x{height}")
+            ihdr_seen = True
+        elif chunk_type == b"IDAT":
+            if not ihdr_seen:
+                raise ValueError("IDAT chunk encountered before IHDR")
+            idat_chunks.append(payload)
+        elif chunk_type == b"IEND":
+            iend_seen = True
+            break
+
+    if not ihdr_seen:
+        raise ValueError("Missing IHDR chunk")
+    if not iend_seen:
+        raise ValueError("Missing IEND chunk")
+    if bit_depth != 8:
+        raise ValueError(f"Unsupported PNG bit depth: {bit_depth} (expected 8)")
+    if interlace != 0:
+        raise ValueError("Interlaced PNG is not supported")
+    if color_type == 2:
+        channels = 3
+    elif color_type == 6:
+        channels = 4
+    else:
+        raise ValueError(f"Unsupported PNG color type: {color_type} (expected RGB/RGBA)")
+
+    expected_raw = height * (1 + width * channels)
+    try:
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(b"".join(idat_chunks), expected_raw + 1)
+        if len(raw) > expected_raw:
+            raise ValueError("Decompressed PNG exceeds expected size")
+    except zlib.error as exc:
+        raise ValueError(f"Corrupt PNG compressed data: {exc}") from exc
+    pixels = _unfilter_scanlines(raw, width, height, channels)
+    return PngImage(width=width, height=height, channels=channels, pixels=pixels)
+
+
+def compare_focus_movement(
+    img_a: PngImage,
+    img_b: PngImage,
+    min_centroid_shift: float = 8.0,
+    min_diff_ratio: float = 0.002,
+) -> tuple[bool, dict[str, Any]]:
+    """Checks whether focus ring centroid shifted or screen visually changed."""
+    gold_a, cent_a = img_a.gold_pixel_stats()
+    gold_b, cent_b = img_b.gold_pixel_stats()
+    centroid_shift = 0.0
+    if cent_a is not None and cent_b is not None:
+        centroid_shift = ((cent_b[0] - cent_a[0]) ** 2 + (cent_b[1] - cent_a[1]) ** 2) ** 0.5
+    diff = img_a.diff_ratio(img_b)
+    moved = (centroid_shift >= min_centroid_shift) or (diff > min_diff_ratio)
+    return moved, {
+        "gold_pixels_before": gold_a,
+        "gold_pixels_after": gold_b,
+        "centroid_shift_px": round(centroid_shift, 2),
+        "diff_ratio": round(diff, 5),
+    }
+
+
+# ---------------------------------------------------------------------------
+# UI Hierarchy Oracles
+# ---------------------------------------------------------------------------
+
+
+def extract_texts_from_layout_json(raw_json: str) -> list[str]:
+    """Extracts visible text and accessibility descriptions from `android layout` JSON."""
+    data = json.loads(raw_json)
+    found: list[str] = []
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("text", "contentDescription", "content-desc", "label", "hint"):
+                val = node.get(key)
+                if isinstance(val, str) and val.strip():
+                    found.append(val.strip())
+            for key, val in node.items():
+                if key in ("children", "nodes", "elements", "root", "window", "windows"):
+                    _walk(val)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(data)
+    return found
+
+
+def extract_texts_from_uiautomator_xml(raw_xml: str) -> list[str]:
+    """Extracts `text` and `content-desc` values from uiautomator XML dump."""
+    start = raw_xml.find("<?xml")
+    if start == -1:
+        start = raw_xml.find("<hierarchy")
+    if start == -1:
+        return []
+    xml_body = raw_xml[start:]
+    end = xml_body.rfind("</hierarchy>")
+    if end != -1:
+        xml_body = xml_body[: end + len("</hierarchy>")]
+    root = ET.fromstring(xml_body)
+    found: list[str] = []
+    for elem in root.iter():
+        for attr in ("text", "content-desc"):
+            val = elem.attrib.get(attr, "").strip()
+            if val:
+                found.append(val)
+    return found
+
+
+def contains_any_text(texts: list[str], needles: tuple[str, ...]) -> bool:
+    haystack = "\n".join(texts).lower()
+    return any(n.lower() in haystack for n in needles)
+
+
+# ---------------------------------------------------------------------------
+# Manifest Audit Oracle
+# ---------------------------------------------------------------------------
+
+
+def _audit_merged_report(report_text: str) -> list[str]:
+    """Parses `manifest-merger-release-report.txt` for added forbidden permissions."""
+    normalized = report_text.replace("\r\n", "\n")
+    findings: list[str] = []
+    for perm in FORBIDDEN_RELEASE_PERMISSIONS:
+        block_match = re.search(
+            rf"(^uses-permission#{re.escape(perm)}\b.*?)(?=^[a-z][a-zA-Z0-9_-]*(?:#|$)|\Z)",
+            normalized,
+            re.MULTILINE | re.DOTALL,
+        )
+        if not block_match:
+            continue
+        block = block_match.group(1)
+        has_lib_addition = bool(
+            re.search(r"^(?:ADDED|MERGED) from \[", block, re.MULTILINE)
+        )
+        # Skip self-declarations that exist solely as `tools:node="remove"` entries
+        if "\ttools:node" in block and not has_lib_addition:
+            continue
+        if "ADDED" in block and "REJECTED" not in block and "REMOVED" not in block:
+            findings.append(f"Merged release report adds forbidden permission: {perm}")
+    return findings
+
+
+def audit_manifest(
+    manifest_path: Path = MANIFEST_PATH,
+    merged_report_path: Path | None = MERGED_MANIFEST_REPORT_PATH,
+) -> list[CheckResult]:
+    """Audits source `AndroidManifest.xml` and optional merged release report."""
+    results: list[CheckResult] = []
+    if not manifest_path.is_file():
+        return [
+            CheckResult(
+                phase=0,
+                name="manifest-exists",
+                passed=False,
+                detail=f"Missing manifest: {manifest_path}",
+            )
+        ]
+
+    root = ET.fromstring(manifest_path.read_text(encoding="utf-8"))
+    perms = [
+        el.attrib.get(f"{ANDROID_NS}name", "")
+        for el in root.findall("uses-permission")
+        if el.attrib.get(f"{TOOLS_NS}node", "") != "remove"
+    ]
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-internet-permission",
+            passed="android.permission.INTERNET" in perms,
+            detail=f"Declared permissions: {perms}",
+        )
+    )
+    forbidden_found = [p for p in perms if p in FORBIDDEN_RELEASE_PERMISSIONS]
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-no-forbidden-permissions",
+            passed=len(forbidden_found) == 0,
+            detail="OK (only required permissions)"
+            if not forbidden_found
+            else f"Forbidden permissions present: {forbidden_found}",
+        )
+    )
+
+    app_el = root.find("application")
+    allow_backup = app_el.attrib.get(f"{ANDROID_NS}allowBackup") if app_el is not None else None
+    banner = app_el.attrib.get(f"{ANDROID_NS}banner") if app_el is not None else None
+    cleartext = (
+        app_el.attrib.get(f"{ANDROID_NS}usesCleartextTraffic") if app_el is not None else None
+    )
+
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-allow-backup-false",
+            passed=allow_backup == "false",
+            detail=f'android:allowBackup="{allow_backup}"',
+        )
+    )
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-tv-banner",
+            passed=banner == "@drawable/tv_banner",
+            detail=f'android:banner="{banner}"',
+        )
+    )
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-cleartext-documented",
+            passed=True,
+            warning=cleartext != "true",
+            detail=f'android:usesCleartextTraffic="{cleartext}" (true expected for HTTP IPTV streams)',
+        )
+    )
+
+    categories = [
+        el.attrib.get(f"{ANDROID_NS}name", "")
+        for el in root.findall(".//intent-filter/category")
+    ]
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-leanback-launcher",
+            passed="android.intent.category.LEANBACK_LAUNCHER" in categories,
+            detail=f"Launcher categories: {sorted(set(categories))}",
+        )
+    )
+
+    if merged_report_path is not None and merged_report_path.is_file():
+        if merged_report_path.stat().st_mtime < manifest_path.stat().st_mtime:
+            results.append(
+                CheckResult(
+                    phase=0,
+                    name="manifest-merged-release-report",
+                    passed=True,
+                    warning=True,
+                    detail=(
+                        f"Stale merged release report ({merged_report_path}) is older than "
+                        f"{manifest_path}; rebuild with --build to verify merged APK permissions"
+                    ),
+                )
+            )
+        else:
+            report_text = merged_report_path.read_text(encoding="utf-8", errors="replace")
+            merged_issues = _audit_merged_report(report_text)
+            results.append(
+                CheckResult(
+                    phase=0,
+                    name="manifest-merged-release-report",
+                    passed=len(merged_issues) == 0,
+                    detail="No forbidden permissions in merged release report"
+                    if not merged_issues
+                    else "; ".join(merged_issues),
+                )
+            )
+    elif merged_report_path is not None:
+        results.append(
+            CheckResult(
+                phase=0,
+                name="manifest-merged-release-report",
+                passed=True,
+                warning=True,
+                detail=f"Not yet generated ({merged_report_path}); run with --build to audit merged APK manifest",
+            )
+        )
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Logcat & Perf Oracles
+# ---------------------------------------------------------------------------
+
+LOGCAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("fatal-exception", re.compile(r"FATAL EXCEPTION", re.IGNORECASE)),
+    ("android-runtime-fatal", re.compile(r"E/AndroidRuntime.*FATAL", re.IGNORECASE)),
+    ("anr", re.compile(rf"ANR in {re.escape(APP_PACKAGE)}", re.IGNORECASE)),
+    (
+        "js-exception",
+        re.compile(r"(ExceptionsManager|Unhandled JS Exception|ReactNativeJS.*TypeError|ReactNativeJS.*ReferenceError)"),
+    ),
+)
+
+
+def analyze_logcat(text: str) -> list[str]:
+    """Returns matched fatal/crash/ANR/uncaught-JS log lines."""
+    issues: list[str] = []
+    for line in text.splitlines():
+        for label, pattern in LOGCAT_PATTERNS:
+            if pattern.search(line):
+                issues.append(f"[{label}] {line.strip()[:240]}")
+                break
+    return issues
+
+
+def parse_gfxinfo(text: str) -> dict[str, Any]:
+    """Parses `dumpsys gfxinfo` total/janky frame summary."""
+    total_match = re.search(r"Total frames rendered:\s*(\d+)", text)
+    janky_match = re.search(r"Janky frames:\s*(\d+)\s*\(([\d.]+)%\)", text)
+    total = int(total_match.group(1)) if total_match else None
+    janky = int(janky_match.group(1)) if janky_match else None
+    janky_pct = float(janky_match.group(2)) if janky_match else None
+    return {
+        "total_frames": total,
+        "janky_frames": janky,
+        "janky_percent": janky_pct,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Input validation & tool discovery
+# ---------------------------------------------------------------------------
+
+
+def validate_ip_and_port(raw_ip: str, default_port: int = DEFAULT_PORT) -> tuple[str, int]:
+    """Validates host/IP (optionally `host:port` or `[ipv6]:port`) and port."""
+    if not raw_ip or any(ch.isspace() for ch in raw_ip):
+        raise ValueError(f"Invalid host/IP: {raw_ip!r}")
+    value = raw_ip
+
+    host = value
+    port = default_port
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            raise ValueError(f"Unclosed IPv6 bracket in {raw_ip!r}")
+        host = value[1:end]
+        rest = value[end + 1 :]
+        if rest.startswith(":"):
+            port = int(rest[1:])
+        elif rest:
+            raise ValueError(f"Unexpected suffix after IPv6 host: {raw_ip!r}")
+    elif value.count(":") == 1:
+        host, port_str = value.rsplit(":", 1)
+        port = int(port_str)
+
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if not SAFE_HOSTNAME_RE.fullmatch(host):
+            raise ValueError(f"Invalid IP or hostname: {host!r}")
+
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Port out of range (1..65535): {port}")
+    return host, port
+
+
+def format_adb_serial(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def sanitize_adb_input_text(text: str) -> str:
+    """Encodes spaces as `%s` for `adb shell input text` and rejects unsafe chars."""
+    if not text or text.startswith("-") or not SAFE_INPUT_TEXT_RE.fullmatch(text):
+        raise ValueError(
+            f"Unsafe or empty text for adb input text: {text!r}. "
+            "Allowed characters: letters, digits, spaces, and _.,:@/+=- (no leading '-')"
+        )
+    return text.replace(" ", "%s")
+
+
+def parse_phases(raw: str) -> list[int]:
+    phases: list[int] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        num = int(token)
+        if not (0 <= num <= 7):
+            raise ValueError(f"Phase out of range (0..7): {num}")
+        if num not in phases:
+            phases.append(num)
+    if not phases:
+        raise ValueError("At least one phase must be specified")
+    return sorted(phases)
+
+
+def find_adb(explicit: str | None = None) -> str | None:
+    if explicit:
+        return explicit if Path(explicit).is_file() or shutil.which(explicit) else None
+    on_path = shutil.which("adb")
+    if on_path:
+        return on_path
+    candidates: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Android" / "Sdk" / "platform-tools" / "adb.exe")
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(env_key)
+        if root:
+            exe = "adb.exe" if platform.system() == "Windows" else "adb"
+            candidates.append(Path(root) / "platform-tools" / exe)
+    home = Path.home()
+    candidates.extend(
+        [
+            home / "Android" / "Sdk" / "platform-tools" / "adb",
+            home / "Library" / "Android" / "sdk" / "platform-tools" / "adb",
+        ]
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def find_android_cli(explicit: str | None = None) -> str | None:
+    if explicit:
+        return explicit if Path(explicit).is_file() or shutil.which(explicit) else None
+    return shutil.which("android")
+
+
+# ---------------------------------------------------------------------------
+# ADB Client wrapper (shell=False always)
+# ---------------------------------------------------------------------------
+
+
+class AdbClient:
+    def __init__(
+        self,
+        adb_bin: str,
+        serial: str,
+        out_dir: Path,
+        android_cli: str | None = None,
+        dry_run: bool = False,
+    ) -> None:
+        self.adb_bin = adb_bin
+        self.serial = serial
+        self.out_dir = out_dir
+        self.android_cli = android_cli
+        self.dry_run = dry_run
+        self.commands_log: list[str] = []
+
+    def _run(
+        self,
+        cmd: list[str],
+        timeout: int = 30,
+        binary: bool = False,
+    ) -> subprocess.CompletedProcess[Any]:
+        self.commands_log.append(" ".join(cmd))
+        if self.dry_run:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=b"" if binary else "", stderr=b"" if binary else ""
+            )
+        return subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=not binary,
+            timeout=timeout,
+            check=False,
+        )
+
+    def adb(
+        self,
+        *args: str,
+        with_serial: bool = True,
+        timeout: int = 30,
+        binary: bool = False,
+    ) -> subprocess.CompletedProcess[Any]:
+        cmd = [self.adb_bin]
+        if with_serial:
+            cmd.extend(["-s", self.serial])
+        cmd.extend(args)
+        return self._run(cmd, timeout=timeout, binary=binary)
+
+    def connect(self) -> tuple[bool, str]:
+        res = self.adb("connect", self.serial, with_serial=False, timeout=20)
+        out = f"{res.stdout or ''}{res.stderr or ''}".strip()
+        if self.dry_run:
+            return True, f"[dry-run] adb connect {self.serial}"
+        ok = res.returncode == 0 and (
+            "connected to" in out.lower() or "already connected" in out.lower()
+        )
+        return ok, out
+
+    def shell(self, *args: str, timeout: int = 20) -> str:
+        res = self.adb("shell", *args, timeout=timeout)
+        return (res.stdout or "").strip() if not self.dry_run else ""
+
+    def key(self, keycode: int, wait_s: float = 0.45) -> None:
+        self.adb("shell", "input", "keyevent", str(keycode), timeout=15)
+        if not self.dry_run and wait_s > 0:
+            time.sleep(wait_s)
+
+    def input_text(self, text: str, wait_s: float = 0.35) -> None:
+        encoded = sanitize_adb_input_text(text)
+        self.adb("shell", "input", "text", encoded, timeout=15)
+        if not self.dry_run and wait_s > 0:
+            time.sleep(wait_s)
+
+    def dismiss_ime(self, wait_s: float = 0.45) -> bool:
+        """Closes Fire TV / Android soft keyboard only if currently shown."""
+        if self.dry_run:
+            return False
+        ime_out = self.shell("dumpsys", "input_method", timeout=15)
+        if "mInputShown=true" in ime_out:
+            self.key(KEY_BACK, wait_s=wait_s)
+            return True
+        return False
+
+    def capture_screen(
+        self, name: str, decode: bool = True
+    ) -> tuple[Path | None, PngImage | None]:
+        out_path = self.out_dir / f"{name}.png"
+        if self.dry_run:
+            self.adb("exec-out", "screencap", "-p", binary=True)
+            return out_path, None
+        res = self.adb("exec-out", "screencap", "-p", timeout=25, binary=True)
+        if res.returncode != 0 or not res.stdout:
+            return None, None
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(res.stdout)
+        if not decode:
+            return out_path, None
+        try:
+            return out_path, decode_png(res.stdout)
+        except (ValueError, zlib.error):
+            return out_path, None
+
+    def dump_texts(self) -> list[str]:
+        if self.dry_run:
+            self.commands_log.append(f"layout/uiautomator dump ({self.serial})")
+            return []
+        if self.android_cli:
+            res = self._run(
+                [self.android_cli, "layout", "--device", self.serial, "--full"],
+                timeout=25,
+            )
+            if res.returncode == 0 and res.stdout:
+                try:
+                    return extract_texts_from_layout_json(res.stdout)
+                except (ValueError, json.JSONDecodeError):
+                    pass
+        try:
+            self.adb("shell", "rm", "-f", REMOTE_UI_DUMP, timeout=10)
+            dump_res = self.adb("shell", "uiautomator", "dump", REMOTE_UI_DUMP, timeout=20)
+            dump_out = f"{dump_res.stdout or ''}{dump_res.stderr or ''}".lower()
+            if dump_res.returncode != 0 or "error" in dump_out or "killed" in dump_out:
+                return []
+            res = self.adb("exec-out", "cat", REMOTE_UI_DUMP, timeout=20)
+            if res.returncode == 0 and res.stdout:
+                try:
+                    return extract_texts_from_uiautomator_xml(res.stdout)
+                except ET.ParseError:
+                    return []
+            return []
+        finally:
+            self.adb("shell", "rm", "-f", REMOTE_UI_DUMP, timeout=10)
+
+    def foreground_is_app(self) -> bool:
+        if self.dry_run:
+            return True
+        win_out = self.shell("dumpsys", "window", "windows", timeout=15)
+        for line in win_out.splitlines():
+            if "mCurrentFocus" in line or "mFocusedApp" in line:
+                if APP_PACKAGE in line:
+                    return True
+        act_out = self.shell("dumpsys", "activity", "activities", timeout=15)
+        for line in act_out.splitlines():
+            if ("mResumedActivity" in line or "topResumedActivity" in line) and APP_PACKAGE in line:
+                return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# E2E Phases (0 .. 7)
+# ---------------------------------------------------------------------------
+
+
+def build_release_apk(repo_root: Path, dry_run: bool = False) -> tuple[bool, str]:
+    android_dir = repo_root / "android"
+    gradlew = android_dir / ("gradlew.bat" if platform.system() == "Windows" else "gradlew")
+    if dry_run:
+        return True, f"[dry-run] {gradlew} assembleRelease"
+    if not gradlew.is_file():
+        return False, f"Gradle wrapper not found: {gradlew}"
+    res = subprocess.run(
+        [str(gradlew), "assembleRelease"],
+        cwd=str(android_dir),
+        shell=False,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    tail = "\n".join(((res.stdout or "") + "\n" + (res.stderr or "")).splitlines()[-15:])
+    return res.returncode == 0, tail
+
+
+def _record(
+    results: list[CheckResult],
+    phase: int,
+    name: str,
+    passed: bool,
+    detail: str,
+    warning: bool = False,
+    artifact: Path | None = None,
+) -> None:
+    results.append(
+        CheckResult(
+            phase=phase,
+            name=name,
+            passed=passed,
+            detail=detail,
+            warning=warning,
+            artifact=str(artifact) if artifact else None,
+        )
+    )
+    tag = "WARN" if warning else ("PASS" if passed else "FAIL")
+    print(f"[P{phase}][{tag}] {name}: {detail}")
+
+
+def _check_focus_diff(
+    results: list[CheckResult],
+    phase: int,
+    name: str,
+    img_a: PngImage | None,
+    img_b: PngImage | None,
+    artifact: Path | None,
+    dry_run: bool,
+) -> None:
+    if dry_run:
+        _record(results, phase, name, True, "[dry-run] skipped pixel comparison", artifact=artifact)
+        return
+    if img_a is None or img_b is None:
+        _record(
+            results,
+            phase,
+            name,
+            False,
+            "Failed to decode before/after PNG screenshots",
+            artifact=artifact,
+        )
+        return
+    moved, stats = compare_focus_movement(img_a, img_b)
+    _record(results, phase, name, moved, json.dumps(stats), artifact=artifact)
+
+
+def run_phase_0(
+    client: AdbClient,
+    args: argparse.Namespace,
+    repo_root: Path,
+    results: list[CheckResult],
+) -> bool:
+    """Manifest audit, optional release build, ADB connect, optional clean/install."""
+    manifest_res = audit_manifest(
+        manifest_path=repo_root / MANIFEST_PATH,
+        merged_report_path=repo_root / MERGED_MANIFEST_REPORT_PATH,
+    )
+    for item in manifest_res:
+        results.append(item)
+        tag = "WARN" if item.warning else ("PASS" if item.passed else "FAIL")
+        print(f"[P0][{tag}] {item.name}: {item.detail}")
+
+    if args.build:
+        ok, detail = build_release_apk(repo_root, dry_run=args.dry_run)
+        _record(results, 0, "gradle-assemble-release", ok, detail)
+        if not ok:
+            return False
+
+    ok, conn_detail = client.connect()
+    _record(results, 0, "adb-connect", ok, conn_detail)
+    if not ok:
+        return False
+
+    if not args.dry_run:
+        model = client.shell("getprop", "ro.product.model")
+        api = client.shell("getprop", "ro.build.version.sdk")
+        wm_size = client.shell("wm", "size")
+        wm_density = client.shell("wm", "density")
+        _record(
+            results,
+            0,
+            "device-baseline",
+            True,
+            f"model={model} api={api} {wm_size} {wm_density}",
+        )
+
+    if args.install:
+        apk_path = Path(args.apk)
+        if not apk_path.is_absolute():
+            apk_path = repo_root / apk_path
+        if not args.dry_run and not apk_path.is_file():
+            _record(results, 0, "apk-install", False, f"APK not found: {apk_path}")
+            return False
+        res = client.adb("install", "-r", str(apk_path), timeout=180)
+        out = f"{res.stdout or ''}{res.stderr or ''}".strip()
+        ok_install = args.dry_run or (res.returncode == 0 and "Success" in out)
+        _record(results, 0, "apk-install", ok_install, out or "[dry-run] install")
+        if not ok_install:
+            return False
+
+    if args.clean:
+        clear_res = client.adb("shell", "pm", "clear", APP_PACKAGE, timeout=20)
+        clear_out = f"{clear_res.stdout or ''}{clear_res.stderr or ''}".strip()
+        clear_ok = args.dry_run or (clear_res.returncode == 0 and "error" not in clear_out.lower())
+        _record(results, 0, "pm-clear", clear_ok, clear_out or "[dry-run] pm clear")
+        if not clear_ok:
+            return False
+
+    client.adb("logcat", "-c", timeout=10)
+    client.key(KEY_WAKEUP, wait_s=0.6)
+    return True
+
+
+def run_phase_1(client: AdbClient, results: list[CheckResult]) -> None:
+    """Leanback launcher resolution, cold start, dark theme & instant splash skip."""
+    resolved = client.shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-c",
+        "android.intent.category.LEANBACK_LAUNCHER",
+        APP_PACKAGE,
+    )
+    ok_resolve = client.dry_run or (APP_PACKAGE in resolved)
+    _record(
+        results,
+        1,
+        "leanback-launcher-resolve",
+        ok_resolve,
+        resolved or "[dry-run] resolve-activity",
+    )
+
+    client.shell("am", "force-stop", APP_PACKAGE)
+    start_res = client.adb("shell", "am", "start", "-n", MAIN_ACTIVITY, timeout=20)
+    start_out = f"{start_res.stdout or ''}{start_res.stderr or ''}".strip()
+    start_ok = client.dry_run or (
+        start_res.returncode == 0 and "error:" not in start_out.lower()
+    )
+    _record(
+        results,
+        1,
+        "app-launch",
+        start_ok,
+        start_out or "[dry-run] am start",
+    )
+    if not client.dry_run:
+        time.sleep(1.2)
+    splash_path, splash_img = client.capture_screen("p1_splash")
+    if client.dry_run:
+        _record(results, 1, "splash-dark-background", True, "[dry-run]", artifact=splash_path)
+    elif splash_img is not None:
+        lum = splash_img.average_luminance()
+        _record(
+            results,
+            1,
+            "splash-dark-background",
+            splash_img.is_mostly_dark(),
+            f"avg_luminance={lum:.1f} (<=60.0 expected)",
+            artifact=splash_path,
+        )
+    else:
+        _record(results, 1, "splash-dark-background", False, "Unable to decode splash PNG")
+
+    # Instant skip on DPAD_CENTER even while playlists may still be loading
+    client.key(KEY_CENTER, wait_s=1.0)
+    home_path, _ = client.capture_screen("p1_after_skip", decode=False)
+    texts = client.dump_texts()
+    home_ok = client.dry_run or contains_any_text(
+        texts, ("Featured", "Continue", "Home", "Channels", "Settings", "Add Playlist")
+    )
+    _record(
+        results,
+        1,
+        "splash-instant-skip-to-home",
+        home_ok,
+        f"texts_count={len(texts)}" if not client.dry_run else "[dry-run]",
+        artifact=home_path,
+    )
+
+
+def run_phase_2(client: AdbClient, results: list[CheckResult]) -> None:
+    """Home D-pad navigation, visual focus movement, sidebar expand & Back collapse."""
+    before_path, img_before = client.capture_screen("p2_home_before")
+    client.key(KEY_RIGHT)
+    client.key(KEY_RIGHT)
+    client.key(KEY_DOWN)
+    client.key(KEY_DOWN)
+    client.key(KEY_UP)
+    after_path, img_after = client.capture_screen("p2_home_after")
+    _check_focus_diff(
+        results, 2, "home-dpad-focus-movement", img_before, img_after, after_path, client.dry_run
+    )
+
+    # Return to column 0 and expand TVTabSidebar
+    for _ in range(4):
+        client.key(KEY_LEFT, wait_s=0.3)
+    sb_path, sb_img = client.capture_screen("p2_sidebar_expanded")
+    sb_texts = client.dump_texts()
+    sb_ok = client.dry_run or contains_any_text(
+        sb_texts, ("Home", "Channels", "Search", "Favorites", "Settings")
+    )
+    _record(
+        results,
+        2,
+        "sidebar-expand-labels",
+        sb_ok,
+        f"texts_count={len(sb_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=sb_path,
+    )
+
+    client.key(KEY_BACK, wait_s=0.6)
+    closed_path, closed_img = client.capture_screen("p2_sidebar_collapsed")
+    in_app = client.foreground_is_app()
+    _record(
+        results,
+        2,
+        "sidebar-back-collapses-in-app",
+        in_app,
+        f"foreground_is_app={in_app}",
+        artifact=closed_path or before_path,
+    )
+    _check_focus_diff(
+        results,
+        2,
+        "sidebar-collapse-visual-change",
+        sb_img,
+        closed_img,
+        closed_path,
+        client.dry_run,
+    )
+
+
+def _open_sidebar_tab(client: AdbClient, steps_down: int) -> None:
+    for _ in range(3):
+        client.key(KEY_LEFT, wait_s=0.25)
+    for _ in range(4):
+        client.key(KEY_UP, wait_s=0.2)
+    for _ in range(steps_down):
+        client.key(KEY_DOWN, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=0.8)
+
+
+def run_phase_3(client: AdbClient, results: list[CheckResult]) -> None:
+    """Channels 3-pane split, rapid Column 0 scroll + 600ms debounce, Column 1 nav."""
+    _open_sidebar_tab(client, steps_down=1)
+    ch_path, img_start = client.capture_screen("p3_channels_initial")
+    texts = client.dump_texts()
+    _record(
+        results,
+        3,
+        "channels-tab-opened",
+        client.dry_run or contains_any_text(texts, ("All Channels", "Channels", "Live")),
+        f"texts_count={len(texts)}" if not client.dry_run else "[dry-run]",
+        artifact=ch_path,
+    )
+
+    # Rapid Column 0 scrolling followed by debounce settle (>600ms)
+    for _ in range(3):
+        client.key(KEY_DOWN, wait_s=0.15)
+    if not client.dry_run:
+        time.sleep(0.8)
+    col0_path, img_col0 = client.capture_screen("p3_channels_col0_debounced")
+    _check_focus_diff(
+        results,
+        3,
+        "channels-col0-debounce-movement",
+        img_start,
+        img_col0,
+        col0_path,
+        client.dry_run,
+    )
+
+    # Column 1 navigation
+    client.key(KEY_RIGHT, wait_s=0.45)
+    client.key(KEY_DOWN, wait_s=0.45)
+    col1_path, img_col1 = client.capture_screen("p3_channels_col1")
+    _check_focus_diff(
+        results,
+        3,
+        "channels-col1-focus-movement",
+        img_col0,
+        img_col1,
+        col1_path,
+        client.dry_run,
+    )
+
+
+def run_phase_4(client: AdbClient, results: list[CheckResult]) -> None:
+    """In-window modals (TVModalContainer), EditText IME escape, and Custom Groups CRUD."""
+    client.key(KEY_MENU, wait_s=1.0)
+    ctx_path, _ = client.capture_screen("p4_context_menu", decode=False)
+    ctx_texts = client.dump_texts()
+    ctx_ok = client.dry_run or contains_any_text(
+        ctx_texts, ("CHANNEL OPTIONS", "Add to Custom Group", "Manage Custom Groups")
+    )
+    _record(
+        results,
+        4,
+        "context-menu-modal-open",
+        ctx_ok,
+        f"texts_count={len(ctx_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=ctx_path,
+    )
+
+    # Move down to "Add to Custom Group" (index 2: Watch, Favorite, Groups)
+    client.key(KEY_DOWN, wait_s=0.3)
+    client.key(KEY_DOWN, wait_s=0.3)
+    client.key(KEY_CENTER, wait_s=0.8)
+
+    grp_path, _ = client.capture_screen("p4_add_to_group_modal", decode=False)
+    grp_texts = client.dump_texts()
+    grp_ok = client.dry_run or contains_any_text(grp_texts, ("CUSTOM GROUPS", "EXISTING GROUPS"))
+    _record(
+        results,
+        4,
+        "add-to-group-modal-open",
+        grp_ok,
+        f"texts_count={len(grp_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=grp_path,
+    )
+
+    # Focus input, type name, dismiss OS IME, then escape EditText via DPAD_DOWN -> DPAD_UP
+    # (ensures MainActivity.kt parks focus on decorView before KEY_RIGHT advances to Create)
+    client.key(KEY_CENTER, wait_s=0.4)
+    client.input_text("E2EGroup")
+    client.dismiss_ime()
+    client.key(KEY_DOWN, wait_s=0.35)
+    client.key(KEY_UP, wait_s=0.3)
+    client.key(KEY_RIGHT, wait_s=0.35)
+    client.key(KEY_CENTER, wait_s=0.7)  # Create
+
+    created_path, _ = client.capture_screen("p4_group_created", decode=False)
+    created_texts = client.dump_texts()
+    _record(
+        results,
+        4,
+        "custom-group-create-and-ime-escape",
+        client.dry_run or contains_any_text(created_texts, ("E2EGroup",)),
+        "Checked E2EGroup in UI hierarchy" if not client.dry_run else "[dry-run]",
+        artifact=created_path,
+    )
+
+    # Back closes modal while staying inside app
+    client.dismiss_ime()
+    client.key(KEY_BACK, wait_s=0.6)
+    in_app = client.foreground_is_app()
+    _record(
+        results,
+        4,
+        "modal-back-dismiss-stays-in-app",
+        in_app,
+        f"foreground_is_app={in_app}",
+    )
+
+
+def run_phase_5(client: AdbClient, results: list[CheckResult]) -> None:
+    """Search tab: IME escape, trimmed padded query, and empty-clear slot."""
+    _open_sidebar_tab(client, steps_down=2)
+    s_init, _ = client.capture_screen("p5_search_open", decode=False)
+    client.key(KEY_CENTER, wait_s=0.4)
+    client.input_text("  news  ")
+    client.dismiss_ime()
+    if not client.dry_run:
+        time.sleep(0.6)
+    client.key(KEY_DOWN, wait_s=0.45)  # Focus first search result
+    s_res, _ = client.capture_screen("p5_search_results", decode=False)
+    res_texts = client.dump_texts()
+    _record(
+        results,
+        5,
+        "search-padded-query-and-ime-escape",
+        client.dry_run or contains_any_text(res_texts, ("news",)),
+        f"texts_count={len(res_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=s_res or s_init,
+    )
+
+    # Non-matching query -> dismiss IME -> Down -> Select clears back to empty prompt
+    client.key(KEY_UP, wait_s=0.3)
+    client.key(KEY_RIGHT, wait_s=0.3)
+    client.key(KEY_CENTER, wait_s=0.4)  # Clear header button
+    client.key(KEY_LEFT, wait_s=0.3)
+    client.key(KEY_CENTER, wait_s=0.3)
+    client.input_text("zzzznomatch999")
+    client.dismiss_ime()
+    if not client.dry_run:
+        time.sleep(0.6)
+    client.key(KEY_DOWN, wait_s=0.35)
+    client.key(KEY_CENTER, wait_s=0.5)
+    empty_path, _ = client.capture_screen("p5_search_cleared", decode=False)
+    empty_texts = client.dump_texts()
+    _record(
+        results,
+        5,
+        "search-empty-clear-slot",
+        client.dry_run or contains_any_text(empty_texts, ("Find your favorite channels",)),
+        f"texts_count={len(empty_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=empty_path,
+    )
+
+
+def run_phase_6(client: AdbClient, results: list[CheckResult]) -> None:
+    """Fullscreen player HUD nav, Favorite toggle, Guide, zapping, and two-step Back."""
+    _open_sidebar_tab(client, steps_down=1)  # Channels
+    client.key(KEY_RIGHT, wait_s=0.4)
+    client.key(KEY_CENTER, wait_s=1.8)
+
+    p_path, p_before = client.capture_screen("p6_player_hud")
+    # Navigate HUD: Play/Pause(1) -> Mute(2) -> Guide(3) -> Favorite(4)
+    client.key(KEY_RIGHT, wait_s=0.3)
+    client.key(KEY_RIGHT, wait_s=0.3)
+    client.key(KEY_RIGHT, wait_s=0.3)
+    client.key(KEY_CENTER, wait_s=0.5)  # Toggle Favorite
+    p_after_path, p_after = client.capture_screen("p6_player_fav")
+    _check_focus_diff(
+        results, 6, "player-hud-navigation", p_before, p_after, p_after_path or p_path, client.dry_run
+    )
+
+    # Open Guide (Left to index 3 -> Select)
+    client.key(KEY_LEFT, wait_s=0.3)
+    client.key(KEY_CENTER, wait_s=0.6)
+    g_path, _ = client.capture_screen("p6_player_guide", decode=False)
+    g_texts = client.dump_texts()
+    _record(
+        results,
+        6,
+        "player-guide-open",
+        client.dry_run or contains_any_text(g_texts, ("Channel Guide",)),
+        f"texts_count={len(g_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=g_path,
+    )
+    client.key(KEY_BACK, wait_s=0.4)  # Close Guide
+
+    # Two-step Back: 1st hides HUD (stays in player/app), 2nd exits player (stays in app)
+    client.key(KEY_BACK, wait_s=0.45)
+    still_in_app_1 = client.foreground_is_app()
+    client.key(KEY_BACK, wait_s=0.6)
+    still_in_app_2 = client.foreground_is_app()
+    _record(
+        results,
+        6,
+        "player-two-step-back",
+        still_in_app_1 and still_in_app_2,
+        f"after_first_back={still_in_app_1}, after_second_back={still_in_app_2}",
+    )
+
+
+def run_phase_7(client: AdbClient, results: list[CheckResult]) -> None:
+    """Favorites, Settings subscreens, logcat stability audit, and gfxinfo frame stats."""
+    _open_sidebar_tab(client, steps_down=3)  # Favorites
+    fav_path, _ = client.capture_screen("p7_favorites", decode=False)
+    fav_texts = client.dump_texts()
+    _record(
+        results,
+        7,
+        "favorites-tab-opened",
+        client.dry_run or contains_any_text(fav_texts, ("Favorites", "Favorite", "No favorites")),
+        f"texts_count={len(fav_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=fav_path,
+    )
+
+    _open_sidebar_tab(client, steps_down=4)  # Settings
+    set_path, _ = client.capture_screen("p7_settings", decode=False)
+    set_texts = client.dump_texts()
+    _record(
+        results,
+        7,
+        "settings-tab-opened",
+        client.dry_run or contains_any_text(set_texts, ("Appearance", "Playlists", "Dark Mode")),
+        f"texts_count={len(set_texts)}" if not client.dry_run else "[dry-run]",
+        artifact=set_path,
+    )
+
+    # Toggle theme and back
+    client.key(KEY_CENTER, wait_s=0.5)
+    client.key(KEY_CENTER, wait_s=0.4)
+
+    # Logcat & gfxinfo collection
+    if client.dry_run:
+        _record(results, 7, "logcat-no-crashes-or-js-errors", True, "[dry-run]")
+        _record(results, 7, "gfxinfo-frame-stats", True, "[dry-run]")
+        return
+
+    client.out_dir.mkdir(parents=True, exist_ok=True)
+    log_res = client.adb("logcat", "-d", "-v", "time", timeout=25)
+    log_text = log_res.stdout or ""
+    log_file = client.out_dir / "logcat.txt"
+    log_file.write_text(log_text, encoding="utf-8", errors="replace")
+    issues = analyze_logcat(log_text)
+    _record(
+        results,
+        7,
+        "logcat-no-crashes-or-js-errors",
+        len(issues) == 0,
+        "0 crashes/ANRs/JS errors" if not issues else f"{len(issues)} issue(s): {issues[0]}",
+        artifact=log_file,
+    )
+
+    gfx_text = client.shell("dumpsys", "gfxinfo", APP_PACKAGE, timeout=20)
+    gfx_file = client.out_dir / "gfxinfo.txt"
+    gfx_file.write_text(gfx_text, encoding="utf-8", errors="replace")
+    stats = parse_gfxinfo(gfx_text)
+    janky_pct = stats["janky_percent"]
+    warn = janky_pct is not None and janky_pct > 25.0
+    _record(
+        results,
+        7,
+        "gfxinfo-frame-stats",
+        True,
+        json.dumps(stats),
+        warning=warn,
+        artifact=gfx_file,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Report writer & CLI entry point
+# ---------------------------------------------------------------------------
+
+
+def write_reports(
+    out_dir: Path,
+    serial: str,
+    phases: list[int],
+    results: list[CheckResult],
+    dry_run: bool,
+) -> tuple[Path, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    passed = sum(1 for r in results if r.passed and not r.warning)
+    warnings = sum(1 for r in results if r.warning)
+    failed = sum(1 for r in results if not r.passed)
+    payload = {
+        "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "serial": serial,
+        "dry_run": dry_run,
+        "phases": phases,
+        "summary": {
+            "total": len(results),
+            "passed": passed,
+            "warnings": warnings,
+            "failed": failed,
+        },
+        "checks": [dataclasses.asdict(r) for r in results],
+    }
+    json_path = out_dir / "report.json"
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    lines = [
+        "# DoggyTV Fire TV E2E Report",
+        "",
+        f"- **Device:** `{serial}`",
+        f"- **Mode:** `{'dry-run' if dry_run else 'live'}`",
+        f"- **Phases:** `{','.join(str(p) for p in phases)}`",
+        f"- **Summary:** **{passed} passed**, **{warnings} warnings**, **{failed} failed** (of {len(results)})",
+        "",
+        "| Phase | Check | Status | Detail |",
+        "| :---: | :--- | :---: | :--- |",
+    ]
+    for r in results:
+        status = "WARN" if r.warning else ("PASS" if r.passed else "FAIL")
+        detail = r.detail.replace("|", "\\|").replace("\n", " ")[:180]
+        lines.append(f"| {r.phase} | `{r.name}` | **{status}** | {detail} |")
+    md_path = out_dir / "report.md"
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return json_path, md_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="DoggyTV Amazon Fire TV E2E Verification Harness (pure Python stdlib)."
+    )
+    parser.add_argument("--ip", help="Fire TV IP or host (optionally host:port).")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="ADB TCP port (default: 5555).")
+    parser.add_argument("--apk", default=str(DEFAULT_APK), help="Path to release APK.")
+    parser.add_argument("--build", action="store_true", help="Build release APK via Gradle before testing.")
+    parser.add_argument("--install", action="store_true", help="Install APK via adb install -r.")
+    parser.add_argument("--clean", action="store_true", help="Run pm clear before launching Phase 1.")
+    parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="Run offline AndroidManifest/merger-report audit only.",
+    )
+    parser.add_argument(
+        "--phases",
+        default="0,1,2,3,4,5,6,7",
+        help="Comma-separated phase numbers 0..7 (default: 0,1,2,3,4,5,6,7).",
+    )
+    parser.add_argument("--out-dir", help="Directory for screenshots, logs, and reports.")
+    parser.add_argument("--adb", help="Explicit path to adb binary.")
+    parser.add_argument("--android-cli", help="Explicit path to android CLI binary.")
+    parser.add_argument("--dry-run", action="store_true", help="Plan checks without touching a device.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    repo_root = Path(__file__).resolve().parent.parent
+
+    if args.manifest_only:
+        results = audit_manifest(
+            manifest_path=repo_root / MANIFEST_PATH,
+            merged_report_path=repo_root / MERGED_MANIFEST_REPORT_PATH,
+        )
+        for item in results:
+            tag = "WARN" if item.warning else ("PASS" if item.passed else "FAIL")
+            print(f"[P0][{tag}] {item.name}: {item.detail}")
+        failed = sum(1 for r in results if not r.passed)
+        print(f"Manifest audit complete: {len(results) - failed}/{len(results)} passed, {failed} failed.")
+        return 1 if failed else 0
+
+    if not args.ip:
+        parser.error("--ip is required unless --manifest-only is specified")
+
+    try:
+        host, port = validate_ip_and_port(args.ip, args.port)
+        phases = parse_phases(args.phases)
+    except ValueError as exc:
+        parser.error(str(exc))
+    serial = format_adb_serial(host, port)
+
+    adb_bin = find_adb(args.adb)
+    if not adb_bin:
+        if args.dry_run:
+            adb_bin = "adb"
+        else:
+            print("ERROR: adb not found. Pass --adb <path> or install Android platform-tools.", file=sys.stderr)
+            return 2
+
+    android_cli = find_android_cli(args.android_cli)
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(args.out_dir) if args.out_dir else (repo_root / "e2e-artifacts" / ts)
+
+    client = AdbClient(
+        adb_bin=adb_bin,
+        serial=serial,
+        out_dir=out_dir,
+        android_cli=android_cli,
+        dry_run=args.dry_run,
+    )
+    results: list[CheckResult] = []
+
+    if 0 in phases:
+        if not run_phase_0(client, args, repo_root, results):
+            json_path, md_path = write_reports(out_dir, serial, phases, results, args.dry_run)
+            print(f"Reports written: {json_path} | {md_path}")
+            return 1
+
+    phase_runners = {
+        1: run_phase_1,
+        2: run_phase_2,
+        3: run_phase_3,
+        4: run_phase_4,
+        5: run_phase_5,
+        6: run_phase_6,
+        7: run_phase_7,
+    }
+    for phase in phases:
+        if phase in phase_runners:
+            phase_runners[phase](client, results)
+
+    json_path, md_path = write_reports(out_dir, serial, phases, results, args.dry_run)
+    failed = sum(1 for r in results if not r.passed)
+    print(f"\nReports written:\n  - {json_path}\n  - {md_path}")
+    print(f"Overall: {len(results) - failed}/{len(results)} passed, {failed} failed.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

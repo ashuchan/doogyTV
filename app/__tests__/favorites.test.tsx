@@ -117,4 +117,37 @@ describe("FavoritesScreen", () => {
     const mobile = render(<FavoritesScreen />);
     expect(mobile.getByText("Fav One")).toBeTruthy();
   });
+
+  it("opens channel context menu on TV Menu key, navigates to group modal, and renders TV empty copy", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    useFavoritesStore.setState({ favorites: ["c1"] });
+    const { getByText, queryByText } = render(<FavoritesScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+    });
+    expect(getByText("🐾 CHANNEL OPTIONS")).toBeTruthy();
+    fireEvent.press(getByText("Watch Live Stream"));
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
+    expect(queryByText("🐾 CHANNEL OPTIONS")).toBeNull();
+
+    // TV empty copy + context menu -> AddToGroupModal (after 100ms handoff timer)
+    jest.useFakeTimers();
+    act(() => {
+      useFavoritesStore.setState({ favorites: ["c1"] });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+    });
+    fireEvent.press(getByText("Add to Custom Group"));
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
+    expect(getByText("📁 CUSTOM GROUPS")).toBeTruthy();
+    fireEvent.press(getByText("Done"));
+    jest.useRealTimers();
+    act(() => {
+      useFavoritesStore.setState({ favorites: [] });
+    });
+    expect(getByText(/Press Menu on any channel card/)).toBeTruthy();
+  });
 });

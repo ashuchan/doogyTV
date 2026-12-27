@@ -68,12 +68,14 @@ export function useSpatialNavigation({
       const next = { row: validRows[0].row, col: 0 };
       focusRef.current = next;
       setFocusState(next);
+      onFocusChangeRef.current?.(next.row, next.col);
       return;
     }
     if (col >= currentRow.itemCount) {
       const next = { row: currentRow.row, col: Math.max(0, currentRow.itemCount - 1) };
       focusRef.current = next;
       setFocusState(next);
+      onFocusChangeRef.current?.(next.row, next.col);
     }
   }, [rows]);
 

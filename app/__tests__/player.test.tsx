@@ -258,12 +258,16 @@ describe("PlayerScreen", () => {
     });
     expect(queryByText("Cat got the signal?")).toBeNull();
 
-    // HUD starts at index 1 (Play/Pause), Left moves to index 0 (Back), Select calls router.back()
+    // TV HUD intentionally omits virtual Back button — Left clamps on Play/Pause, hardware Back hides HUD then exits
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
     });
     act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(mockBack).not.toHaveBeenCalled();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
     });
     expect(mockBack).toHaveBeenCalledTimes(1);
   });
@@ -309,7 +313,7 @@ describe("PlayerScreen", () => {
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
     const { getByTestId, getByText } = render(<PlayerScreen />);
     expect(getByTestId("player-video")).toBeTruthy();
-    expect(getByText("Now Playing: Live Broadcast")).toBeTruthy();
+    expect(getByText("Live Broadcast • Playing")).toBeTruthy();
   });
 
   it("handles web direct MP4 and HLS.js playback with capped network retries", () => {
@@ -553,5 +557,48 @@ describe("PlayerScreen", () => {
     createElSpy.mockRestore();
     (global as any).window = origWin;
     (global as any).document = origDoc;
+  });
+
+  it("shows honest LIVE badge without fake HD 1080p, pauses on AppState background, and handles play/pause/channel keys", async () => {
+    const { AppState } = require("react-native");
+    let appStateHandler: ((state: string) => void) | null = null;
+    const subRemove = jest.fn();
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation((_evt: any, cb: any) => {
+        appStateHandler = cb;
+        return { remove: subRemove };
+      });
+
+    const { getByTestId, queryByText, getAllByText } = render(<PlayerScreen />);
+    expect(getByTestId("live-badge")).toBeTruthy();
+    expect(queryByText("HD 1080p")).toBeNull();
+
+    // Media channelUp zaps to Channel Two, channelDown zaps back to Channel One
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "channelUp", keyCode: 166 });
+    });
+    expect(getAllByText("Channel Two").length).toBeGreaterThanOrEqual(1);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "channelDown", keyCode: 167 });
+    });
+    expect(getAllByText("Channel One").length).toBeGreaterThanOrEqual(1);
+
+    // Background AppState pauses playback and updates status text
+    await act(async () => {
+      appStateHandler?.("background");
+    });
+    expect(queryByText("Live Broadcast • Paused")).toBeTruthy();
+
+    // Explicit media play resumes
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "play", keyCode: 126 });
+    });
+    // Explicit media pause pauses
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "pause", keyCode: 127 });
+    });
+
+    appStateSpy.mockRestore();
   });
 });
