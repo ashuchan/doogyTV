@@ -279,7 +279,7 @@ const styles = StyleSheet.create({
     ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : {}),
   },
   activeFocusedContainer: {
-    borderColor: "#FFB338", // Puppy Honey Gold (10.1:1 AAA)
+    borderColor: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA, zero HDR glare)
     borderWidth: 2.5,
     borderRadius: 14,
     zIndex: 20,

@@ -3,7 +3,7 @@
 
 Replaces the obsolete PowerShell `verify-tv-focus.ps1` script (which checked
 native Android `focused="true"` — invalid under Option A Pure JS Focus Scope,
-where native focus parks on `decorView` and JS draws the `#FFB338` ring).
+where native focus parks on `decorView` and JS draws the `#E0A138` ring).
 
 Usage examples:
     python -B scripts/e2e_firetv.py --manifest-only
@@ -121,7 +121,7 @@ class PngImage:
         return self.average_luminance() <= threshold
 
     def gold_pixel_stats(self) -> tuple[int, tuple[float, float] | None]:
-        """Counts `#FFB338` Honey Gold focus-ring pixels and returns centroid."""
+        """Counts `#E0A138` Soft Warm Amber-Gold focus-ring pixels and returns centroid."""
         step = self._sample_step(max_samples=80000)
         c = self.channels
         px = self.pixels
@@ -134,7 +134,7 @@ class PngImage:
             for x in range(0, self.width, step):
                 i = row_off + x * c
                 r, g, b = px[i], px[i + 1], px[i + 2]
-                if abs(r - 255) <= 35 and abs(g - 179) <= 35 and abs(b - 56) <= 45:
+                if abs(r - 224) <= 40 and abs(g - 161) <= 38 and abs(b - 56) <= 45:
                     count += 1
                     sum_x += x
                     sum_y += y

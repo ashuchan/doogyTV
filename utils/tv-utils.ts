@@ -100,7 +100,7 @@ export const TV_SIDEBAR_EXPANDED_WIDTH = 236;
 // Zero-blur single-pass focus stroke definition
 export const tvFocusStroke = {
   borderWidth: 2.5,
-  borderColor: "#FFB338",
+  borderColor: "#E0A138",
 };
 
 // TV-specific styles
@@ -108,7 +108,7 @@ export const tvStyles = {
   // Larger focus ring for TV navigation
   focusRing: {
     borderWidth: 2.5,
-    borderColor: "#FFB338", // Puppy Honey Gold (10.1:1 AAA)
+    borderColor: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA, zero HDR glare)
     borderRadius: 12,
   },
   

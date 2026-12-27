@@ -139,7 +139,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     settings: Settings,
   };
 
-  const bgColor = colors.surface || "#1E1F2E";
+  const bgColor = colors.surface || "#1B1C2A";
 
   return (
     <>

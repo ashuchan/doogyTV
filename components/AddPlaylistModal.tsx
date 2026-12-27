@@ -168,12 +168,12 @@ export function AddPlaylistModal({
                   styles.errorBox,
                   {
                     backgroundColor: "rgba(255, 117, 130, 0.12)",
-                    borderColor: colors.error || "#FF7582",
+                    borderColor: colors.error || "#E86E6E",
                   },
                 ]}
               >
-                <AlertCircle size={16} color={colors.error || "#FF7582"} />
-                <Text style={[styles.errorText, { color: colors.error || "#FF7582" }]}>
+                <AlertCircle size={16} color={colors.error || "#E86E6E"} />
+                <Text style={[styles.errorText, { color: colors.error || "#E86E6E" }]}>
                   {error}
                 </Text>
               </View>
