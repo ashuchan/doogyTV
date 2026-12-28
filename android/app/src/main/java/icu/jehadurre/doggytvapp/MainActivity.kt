@@ -53,9 +53,20 @@ class MainActivity : ReactActivity() {
           window?.decorView?.let { decor ->
             decor.isFocusable = true
             decor.isFocusableInTouchMode = true
-            decor.requestFocus()
-          }
-          focusedView.clearFocus()
+            if (decor is android.view.ViewGroup) {
+              val prev = decor.descendantFocusability
+              decor.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+              try {
+                focusedView.clearFocus()
+                decor.requestFocus()
+              } finally {
+                decor.descendantFocusability = prev
+              }
+            } else {
+              focusedView.clearFocus()
+              decor.requestFocus()
+            }
+          } ?: focusedView.clearFocus()
           emitTVKeyEvent(if (keyCode == KeyEvent.KEYCODE_DPAD_UP) "up" else "down", keyCode)
         }
         return true

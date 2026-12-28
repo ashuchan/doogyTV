@@ -56,7 +56,7 @@ describe("AddToGroupModal", () => {
     expect(getByText('Add "Puppy News 24/7" to Groups')).toBeTruthy();
     
     // Create new group
-    const input = getByPlaceholderText("New group name (e.g. Sports, Cartoons)...");
+    const input = getByPlaceholderText("New group (e.g. Sports)");
     fireEvent.changeText(input, "Morning Shows");
     fireEvent.press(getByText("Create"));
 
@@ -141,7 +141,7 @@ describe("AddToGroupModal", () => {
     );
 
     expect(getByText("No custom groups yet. Type a group name above to create your first collection!")).toBeTruthy();
-    fireEvent.changeText(getByPlaceholderText("New group name (e.g. Sports, Cartoons)..."), "SciFi");
+    fireEvent.changeText(getByPlaceholderText("New group (e.g. Sports)"), "SciFi");
     fireEvent.press(getByText("Create"));
     expect(useCustomGroupStore.getState().groups).toHaveLength(1);
     fireEvent.press(getByText("SciFi"));
@@ -151,6 +151,37 @@ describe("AddToGroupModal", () => {
 
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
+  });
+
+  it("registers and cleans up keyboardDidHide listener when open on TV", () => {
+    const { Keyboard } = require("react-native");
+    const tvUtils = require("@/utils/tv-utils");
+    const isTVSpy = jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    let hideHandler: (() => void) | null = null;
+    const removeMock = jest.fn();
+    const addListenerSpy = jest.spyOn(Keyboard, "addListener").mockImplementation((...args: any[]) => {
+      if (args[0] === "keyboardDidHide") {
+        hideHandler = args[1];
+        return { remove: removeMock };
+      }
+      return { remove: jest.fn() };
+    });
+
+    try {
+      const { rerender, unmount } = render(
+        <AddToGroupModal visible={true} channel={mockChannel} onClose={jest.fn()} />
+      );
+      expect(hideHandler).not.toBeNull();
+      act(() => {
+        hideHandler?.();
+      });
+      rerender(<AddToGroupModal visible={false} channel={mockChannel} onClose={jest.fn()} />);
+      expect(removeMock).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      addListenerSpy.mockRestore();
+      isTVSpy.mockRestore();
+    }
   });
 
   it("should rename, cancel rename, and delete a group on mobile/web", () => {

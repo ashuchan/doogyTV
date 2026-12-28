@@ -10,8 +10,8 @@ import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-u
 import { TVFocusable } from "@/components/TVFocusable";
 import { useCustomGroupStore } from "@/store/custom-group-store";
 
-export const TV_CARD_WIDTH = 220;
-export const TV_CARD_GAP = 16;
+export const TV_CARD_WIDTH = 172;
+export const TV_CARD_GAP = 12;
 
 type ChannelCardProps = {
   channel: Channel;
@@ -342,22 +342,22 @@ const styles = StyleSheet.create({
   },
   favoriteIcon: {
     position: "absolute",
-    top: 8,
-    right: 8,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     justifyContent: "center",
     alignItems: "center",
     zIndex: 2,
   },
   optionsButton: {
     position: "absolute",
-    top: 8,
-    left: 8,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    top: 6,
+    left: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: "rgba(18, 19, 28, 0.75)",
     justifyContent: "center",
     alignItems: "center",
@@ -365,14 +365,14 @@ const styles = StyleSheet.create({
   },
   groupBadge: {
     position: "absolute",
-    bottom: 8,
-    left: 8,
+    bottom: 6,
+    left: 6,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
     zIndex: 2,
   },
   groupBadgeText: {
@@ -382,13 +382,13 @@ const styles = StyleSheet.create({
   name: {
     fontSize: 14,
     fontWeight: "600",
-    marginTop: 8,
-    paddingHorizontal: 10,
+    marginTop: 6,
+    paddingHorizontal: 8,
   },
   category: {
     fontSize: 14,
-    marginTop: 2,
-    marginBottom: 10,
-    paddingHorizontal: 10,
+    marginTop: 1,
+    marginBottom: 7,
+    paddingHorizontal: 8,
   },
 });

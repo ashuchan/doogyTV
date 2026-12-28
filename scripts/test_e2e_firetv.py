@@ -488,20 +488,38 @@ class AdbClientTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp))
             sent_keys: list[list[str]] = []
+            ime_checks = {"n": 0}
 
-            def ime_shown(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+            def ime_shown_then_hidden(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "keyevent" in cmd:
+                    sent_keys.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                ime_checks["n"] += 1
+                shown = "true" if ime_checks["n"] == 1 else "false"
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"mInputShown={shown}\n", stderr="")
+
+            with (
+                mock.patch.object(e2e.subprocess, "run", side_effect=ime_shown_then_hidden),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+            ):
+                self.assertTrue(client.dismiss_ime())
+            self.assertEqual(len(sent_keys), 1)
+            self.assertIn(str(e2e.KEY_BACK), sent_keys[0])
+
+            # Persistent IME retries Back at most twice
+            sent_keys.clear()
+            def ime_always_shown(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
                 if "keyevent" in cmd:
                     sent_keys.append(cmd)
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 return subprocess.CompletedProcess(cmd, 0, stdout="mInputShown=true\n", stderr="")
 
             with (
-                mock.patch.object(e2e.subprocess, "run", side_effect=ime_shown),
+                mock.patch.object(e2e.subprocess, "run", side_effect=ime_always_shown),
                 mock.patch.object(e2e.time, "sleep", return_value=None),
             ):
                 self.assertTrue(client.dismiss_ime())
-            self.assertEqual(len(sent_keys), 1)
-            self.assertIn(str(e2e.KEY_BACK), sent_keys[0])
+            self.assertEqual(len(sent_keys), 2)
 
             sent_keys.clear()
             with mock.patch.object(
@@ -511,6 +529,137 @@ class AdbClientTests(unittest.TestCase):
             ):
                 self.assertFalse(client.dismiss_ime())
             self.assertEqual(sent_keys, [])
+
+    def test_dump_texts_disables_failing_android_cli_and_retries_uiautomator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = e2e.AdbClient("adb", "192.168.1.50:5555", Path(tmp), android_cli="android")
+            dump_calls = {"n": 0}
+            cli_calls = {"n": 0}
+
+            def fake_run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "android":
+                    cli_calls["n"] += 1
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Device not found")
+                if "uiautomator" in cmd:
+                    dump_calls["n"] += 1
+                    if dump_calls["n"] == 1:
+                        return subprocess.CompletedProcess(
+                            cmd, 1, stdout="", stderr="UiAutomationService already registered!"
+                        )
+                    return subprocess.CompletedProcess(cmd, 0, stdout="UI hierchary dumped", stderr="")
+                if "cat" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout='<hierarchy><node text="Home"/></hierarchy>', stderr=""
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(e2e.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+            ):
+                self.assertEqual(client.dump_texts(), ["Home"])
+                self.assertIsNone(client.android_cli)
+                self.assertEqual(cli_calls["n"], 1)
+                self.assertEqual(dump_calls["n"], 2)
+                # Second call skips disabled android_cli
+                self.assertEqual(client.dump_texts(), ["Home"])
+                self.assertEqual(cli_calls["n"], 1)
+
+            # Retry on "killed" succeeds; unrelated error does not retry
+            killed_calls = {"n": 0}
+            def fake_killed(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "uiautomator" in cmd:
+                    killed_calls["n"] += 1
+                    if killed_calls["n"] == 1:
+                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Killed")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="UI hierchary dumped", stderr="")
+                if "cat" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout='<hierarchy><node text="Channels"/></hierarchy>', stderr=""
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(e2e.subprocess, "run", side_effect=fake_killed),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+            ):
+                self.assertEqual(client.dump_texts(), ["Channels"])
+                self.assertEqual(killed_calls["n"], 2)
+
+            other_calls = {"n": 0}
+            def fake_other_err(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "uiautomator" in cmd:
+                    other_calls["n"] += 1
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ERROR: could not get idle state")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(e2e.subprocess, "run", side_effect=fake_other_err):
+                self.assertEqual(client.dump_texts(), [])
+                self.assertEqual(other_calls["n"], 1)
+
+    def test_analyze_logcat_skips_uiautomator_collision_but_flags_app_crashes(self) -> None:
+        uiautomator_crash = "\n".join([
+            "12-28 04:36:01.390 E/AndroidRuntime(20361): FATAL EXCEPTION: main",
+            "12-28 04:36:01.390 E/AndroidRuntime(20361): java.lang.IllegalStateException: UiAutomationService already registered!",
+            "12-28 04:36:01.390 E/AndroidRuntime(20361):     at com.android.commands.uiautomator.DumpCommand.run(DumpCommand.java:74)",
+        ])
+        self.assertEqual(e2e.analyze_logcat(uiautomator_crash), [])
+
+        # Padded 4-digit PID from `logcat -v time` is also skipped
+        padded_pid_crash = "\n".join([
+            "12-28 04:36:01.390 E/AndroidRuntime( 1234): FATAL EXCEPTION: main",
+            "12-28 04:36:01.390 E/AndroidRuntime( 1234): java.lang.IllegalStateException: UiAutomationService already registered!",
+            "12-28 04:36:01.390 E/AndroidRuntime( 1234):     at com.android.commands.uiautomator.DumpCommand.run(DumpCommand.java:74)",
+        ])
+        self.assertEqual(e2e.analyze_logcat(padded_pid_crash), [])
+
+        # Same-PID block referencing APP_PACKAGE must NOT be skipped
+        app_same_pid = "\n".join([
+            "12-28 04:36:01.390 E/AndroidRuntime( 4321): FATAL EXCEPTION: main",
+            f"12-28 04:36:01.390 E/AndroidRuntime( 4321): Process: {e2e.APP_PACKAGE}",
+            "12-28 04:36:01.390 E/AndroidRuntime( 4321): UiAutomationService com.android.commands.uiautomator",
+        ])
+        self.assertEqual(len(e2e.analyze_logcat(app_same_pid)), 1)
+
+        # Non-PID fatal line fails open and does not swallow adjacent JS exception
+        non_pid_adjacent = "\n".join([
+            "FATAL EXCEPTION: main",
+            "E/ReactNativeJS: TypeError: boom",
+            "java.lang.IllegalStateException: UiAutomationService already registered!",
+            "at com.android.commands.uiautomator.DumpCommand.run(DumpCommand.java:74)",
+        ])
+        non_pid_issues = e2e.analyze_logcat(non_pid_adjacent)
+        self.assertEqual(len(non_pid_issues), 2)
+
+        mixed = "\n".join([
+            uiautomator_crash,
+            "12-28 04:37:00.001 E/AndroidRuntime(999): FATAL EXCEPTION: main",
+            f"12-28 04:37:00.001 E/AndroidRuntime(999): Process: {e2e.APP_PACKAGE}",
+            "12-28 04:37:01.000 E/ReactNativeJS: TypeError: undefined is not a function",
+        ])
+        issues = e2e.analyze_logcat(mixed)
+        self.assertEqual(len(issues), 2)
+        self.assertIn("fatal-exception", issues[0])
+        self.assertIn("js-exception", issues[1])
+
+    def test_main_does_not_autodetect_android_cli(self) -> None:
+        buf = io.StringIO()
+        captured_cli: list[object] = []
+        orig_init = e2e.AdbClient.__init__
+
+        def spy_init(self_client: e2e.AdbClient, *args: object, **kwargs: object) -> None:
+            captured_cli.append(kwargs.get("android_cli"))
+            orig_init(self_client, *args, **kwargs)  # type: ignore[arg-type]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(e2e, "find_android_cli", return_value="/usr/bin/android"),
+                mock.patch.object(e2e.AdbClient, "__init__", spy_init),
+                contextlib.redirect_stdout(buf),
+            ):
+                code = e2e.main(["--ip", "192.168.1.50", "--dry-run", "--out-dir", tmp])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured_cli, [None])
 
 
 class EndToEndRunnerTests(unittest.TestCase):

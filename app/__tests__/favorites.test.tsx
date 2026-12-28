@@ -89,7 +89,7 @@ describe("FavoritesScreen", () => {
     expect(useTVNavigationStore.getState().sidebarIndex).toBe(3);
   });
 
-  it("handles Down/Up in 4-item 2-column grid, clamping on removal, and mobile render", () => {
+  it("handles Down/Up/Left/Right in 4-item 3-column TV grid, clamping on removal, and mobile render", () => {
     const four = [
       ...channels,
       { id: "c3", name: "Fav Three", url: "https://a.com/3.m3u8", category: "Movies" },
@@ -101,11 +101,20 @@ describe("FavoritesScreen", () => {
     useFavoritesStore.setState({ favorites: ["c1", "c2", "c3", "c4"] });
 
     render(<FavoritesScreen />);
+    // In 3-column TV grid: c1(0) -> Down lands on c4(3)
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
-    expect(mockPush).toHaveBeenCalledWith("/player?id=c3");
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c4");
+
+    // Up to c1(0), Right twice to c3(2), Down clamps to last item c4(3)
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c4");
 
     // Remove items to test clamping
     act(() => {

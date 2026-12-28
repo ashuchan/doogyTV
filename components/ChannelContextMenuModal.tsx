@@ -190,7 +190,7 @@ export function ChannelContextMenuModal({
             <Text
               style={[
                 styles.channelTitle,
-                { color: colors.text, fontSize: isTV || isLarge ? getFontSize(20) : 17 },
+                { color: colors.text, fontSize: isTV || isLarge ? getFontSize(18) : 17 },
               ]}
               numberOfLines={1}
             >
@@ -224,7 +224,7 @@ export function ChannelContextMenuModal({
                       <Text
                         style={[
                           styles.menuItemText,
-                          { color: textColor, fontSize: getFontSize(16) },
+                          { color: textColor, fontSize: getFontSize(15) },
                         ]}
                       >
                         {action.label}
@@ -278,24 +278,24 @@ const styles = StyleSheet.create({
   },
   dialog: {
     width: "100%",
-    maxWidth: 480,
-    borderRadius: 20,
+    maxWidth: 440,
+    borderRadius: 16,
     borderWidth: 1.5,
-    padding: 24,
+    padding: 18,
     overflow: "hidden",
   },
   header: {
-    marginBottom: 20,
+    marginBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(255, 255, 255, 0.08)",
-    paddingBottom: 16,
+    paddingBottom: 10,
   },
   badge: {
     alignSelf: "flex-start",
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 3,
     borderRadius: 8,
-    marginBottom: 8,
+    marginBottom: 6,
   },
   badgeText: {
     fontSize: 14,
@@ -310,12 +310,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   menuList: {
-    gap: 10,
+    gap: 8,
   },
   menuItem: {
-    borderRadius: 14,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
   },
   menuItemContent: {
     flexDirection: "row",

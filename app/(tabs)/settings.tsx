@@ -153,14 +153,14 @@ export default function SettingsScreen() {
             styles.addButton,
             {
               backgroundColor: colors.primary,
-              paddingHorizontal: getSpacing(14),
-              paddingVertical: getSpacing(8),
+              paddingHorizontal: 12,
+              paddingVertical: 6,
             },
           ]}
           focusedStyle={{ borderColor: colors.text }}
           onPress={handleAddPlaylist}
         >
-          <Plus size={18} color={inverted} />
+          <Plus size={16} color={inverted} />
           <Text
             style={[
               styles.addButtonText,
@@ -212,7 +212,8 @@ export default function SettingsScreen() {
             styles.menuButton,
             {
               backgroundColor: colors.card,
-              padding: getSpacing(14),
+              paddingVertical: 10,
+              paddingHorizontal: 14,
             },
           ]}
           onPress={onPress}
@@ -224,15 +225,15 @@ export default function SettingsScreen() {
                 styles.settingText,
                 {
                   color: colors.text,
-                  fontSize: getFontSize(16),
-                  marginLeft: 12,
+                  fontSize: getFontSize(15),
+                  marginLeft: 10,
                 },
               ]}
             >
               {text}
             </Text>
           </View>
-          <ChevronRight size={22} color={colors.textSecondary} />
+          <ChevronRight size={20} color={colors.textSecondary} />
         </TVFocusable>
       );
     }
@@ -267,16 +268,21 @@ export default function SettingsScreen() {
         <ScrollView
           ref={scrollViewRef}
           style={styles.scrollView}
-          contentContainerStyle={isTV || isLarge ? { padding: getSpacing(12) } : undefined}
+          contentContainerStyle={isTV ? { padding: 8 } : isLarge ? { padding: getSpacing(12) } : undefined}
         >
-          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(18) }]}>
+          <View
+            style={[
+              styles.section,
+              (isTV || isLarge) && { marginBottom: isTV ? 14 : getSpacing(18) },
+            ]}
+          >
             <Text
               style={[
                 styles.sectionTitle,
                 {
                   color: colors.text,
-                  fontSize: isTV || isLarge ? getFontSize(20) : 18,
-                  marginBottom: isTV || isLarge ? 10 : 12,
+                  fontSize: isTV ? getFontSize(18) : isLarge ? getFontSize(20) : 18,
+                  marginBottom: isTV ? 6 : isLarge ? 10 : 12,
                 },
               ]}
             >
@@ -290,23 +296,24 @@ export default function SettingsScreen() {
                   styles.settingItem,
                   {
                     backgroundColor: colors.card,
-                    padding: getSpacing(14),
+                    paddingVertical: 10,
+                    paddingHorizontal: 14,
                   },
                 ]}
                 onPress={toggleTheme}
               >
                 <View style={styles.settingContent}>
                   {isDarkMode ? (
-                    <Moon size={22} color={colors.text} style={styles.settingIcon} />
+                    <Moon size={20} color={colors.text} style={styles.settingIcon} />
                   ) : (
-                    <Sun size={22} color={colors.text} style={styles.settingIcon} />
+                    <Sun size={20} color={colors.text} style={styles.settingIcon} />
                   )}
                   <Text
                     style={[
                       styles.settingText,
                       {
                         color: colors.text,
-                        fontSize: getFontSize(16),
+                        fontSize: getFontSize(15),
                       },
                     ]}
                   >
@@ -352,14 +359,19 @@ export default function SettingsScreen() {
             )}
           </View>
 
-          <View style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(18) }]}>
+          <View
+            style={[
+              styles.section,
+              (isTV || isLarge) && { marginBottom: isTV ? 14 : getSpacing(18) },
+            ]}
+          >
             <View style={styles.sectionHeader}>
               <Text
                 style={[
                   styles.sectionTitle,
                   {
                     color: colors.text,
-                    fontSize: isTV || isLarge ? getFontSize(20) : 18,
+                    fontSize: isTV ? getFontSize(18) : isLarge ? getFontSize(20) : 18,
                   },
                 ]}
               >
@@ -426,8 +438,8 @@ export default function SettingsScreen() {
                         styles.playlistItem,
                         {
                           backgroundColor: colors.card,
-                          padding: getSpacing(14),
-                          marginBottom: getSpacing(10),
+                          padding: 12,
+                          marginBottom: 8,
                         },
                       ]}
                     >
@@ -437,7 +449,7 @@ export default function SettingsScreen() {
                             styles.playlistName,
                             {
                               color: colors.text,
-                              fontSize: getFontSize(16),
+                              fontSize: getFontSize(15),
                             },
                           ]}
                         >
@@ -448,7 +460,7 @@ export default function SettingsScreen() {
                             styles.playlistUrl,
                             {
                               color: colors.textSecondary,
-                              fontSize: getFontSize(13),
+                              fontSize: getFontSize(14),
                             },
                           ]}
                           numberOfLines={1}
@@ -460,7 +472,7 @@ export default function SettingsScreen() {
                             styles.playlistStats,
                             {
                               color: colors.textSecondary,
-                              fontSize: getFontSize(12),
+                              fontSize: getFontSize(14),
                             },
                           ]}
                         >
@@ -473,21 +485,21 @@ export default function SettingsScreen() {
                       <View style={styles.playlistActions}>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`refresh-${playlist.id}`)}
-                          style={[styles.playlistAction, { padding: 10 }]}
+                          style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => fetchPlaylists(playlist.id)}
                           disabled={loading}
                         >
                           <RefreshCw
-                            size={22}
+                            size={20}
                             color={loading ? colors.textSecondary : colors.primary}
                           />
                         </TVFocusable>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
-                          style={[styles.playlistAction, { padding: 10 }]}
+                          style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => setPendingDeletePlaylist(playlist)}
                         >
-                          <Trash2 size={22} color={colors.error} />
+                          <Trash2 size={20} color={colors.error} />
                         </TVFocusable>
                       </View>
                     </View>
@@ -613,27 +625,27 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   section: {
-    marginBottom: 24,
-    paddingHorizontal: 16,
+    marginBottom: 14,
+    paddingHorizontal: 14,
   },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 12,
+    marginBottom: 6,
   },
   sectionTitle: {
     fontSize: 18,
     fontWeight: "bold",
-    marginBottom: 10,
+    marginBottom: 6,
   },
   settingItem: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
   },
   settingContent: {
     flexDirection: "row",
@@ -706,11 +718,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    marginHorizontal: 16,
-    marginBottom: 10,
-    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginHorizontal: 14,
+    marginBottom: 8,
+    borderRadius: 10,
   },
   menuContent: {
     flexDirection: "row",
