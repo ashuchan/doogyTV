@@ -103,6 +103,7 @@ export default function PlayerScreen() {
   const isZapActionRef = useRef(false);
 
   const [appState, setAppState] = useState<string>(AppState.currentState || "active");
+  const isForeground = appState !== "background" && appState !== "inactive";
   const [status, setStatus] = useState<any>({ isPlaying: true });
   const [controlsVisible, setControlsVisible] = useState(true);
   const [guideVisible, setGuideVisible] = useState(false);
@@ -554,7 +555,7 @@ export default function PlayerScreen() {
       if (isJioTV) setTrackDrawerMode("audio");
     },
     onCaptions: () => {
-      if (isJioTV) setTrackDrawerMode("audio");
+      // Closed captions / subtitles are not supported in v1 JioTV; keep unrouted from Audio drawer.
     },
     onMenu: () => {
       if (isJioTV && !error && !jioErrorCode) {
@@ -632,15 +633,14 @@ export default function PlayerScreen() {
     return undefined;
   }, [isJioTV, isScreenFocused]);
 
-  // FLAG_KEEP_SCREEN_ON only while actively playing JioTV in foreground & focused without errors
+  // FLAG_KEEP_SCREEN_ON for ALL active foreground, focused, error-free playback (JioTV & M3U)
   useEffect(() => {
     if (Platform.OS === "web") return undefined;
     const adapter = getJioTVAdapter();
     const keepOn = Boolean(
-      isJioTV &&
-        isScreenFocused &&
+      isScreenFocused &&
         status.isPlaying &&
-        appState === "active" &&
+        isForeground &&
         !error &&
         !jioErrorCode
     );
@@ -648,7 +648,7 @@ export default function PlayerScreen() {
     return () => {
       adapter.setKeepScreenOn(false);
     };
-  }, [isJioTV, isScreenFocused, status.isPlaying, appState, error, jioErrorCode]);
+  }, [isScreenFocused, status.isPlaying, isForeground, error, jioErrorCode]);
 
   // Pause playback automatically on background/inactive, clear WakeLock, and stop/unload after 30s
   useEffect(() => {
@@ -931,7 +931,9 @@ export default function PlayerScreen() {
   const renderControlButton = (
     actionId: HudActionId,
     icon: React.ReactNode,
-    onPress: () => void
+    onPress: () => void,
+    accessibilityLabel: string,
+    selected?: boolean
   ) => {
     const hudIdx = hudActions.indexOf(actionId);
     if (hudIdx < 0) return null;
@@ -939,6 +941,9 @@ export default function PlayerScreen() {
       return (
         <TVFocusable
           key={actionId}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityState={selected !== undefined ? { selected } : undefined}
           isSpatialFocused={controlsVisible && !guideVisible && hudFocusIdx === hudIdx}
           style={styles.controlButton}
           focusedStyle={{ borderColor: colors.primary }}
@@ -950,7 +955,14 @@ export default function PlayerScreen() {
     }
 
     return (
-      <Pressable key={actionId} style={styles.controlButton} onPress={onPress}>
+      <Pressable
+        key={actionId}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={selected !== undefined ? { selected } : undefined}
+        style={styles.controlButton}
+        onPress={onPress}
+      >
         {icon}
       </Pressable>
     );
@@ -1088,7 +1100,7 @@ export default function PlayerScreen() {
             <JioNativePlayerView
               channelId={jioRawId}
               isMuted={muted}
-              isActive={isScreenFocused && appState === "active"}
+              isActive={isScreenFocused && isForeground}
               resizeMode="contain"
               onPlaybackState={(evt) => {
                 setStatus({ isPlaying: evt.nativeEvent.isPlaying, state: evt.nativeEvent.state });
@@ -1162,13 +1174,13 @@ export default function PlayerScreen() {
         )}
 
         {loading && (
-          <View style={styles.loadingOverlay}>
+          <View style={styles.loadingOverlay} accessibilityLiveRegion="polite">
             <CuteLoadingIndicator message="Tuning in to stream..." />
           </View>
         )}
 
         {error && (
-          <View style={styles.errorOverlay}>
+          <View style={styles.errorOverlay} accessibilityLiveRegion="assertive">
             <Text style={{ fontSize: 36, marginBottom: 12 }}>😿</Text>
             <Text style={[styles.errorTitle, { fontSize: isTV ? 22 : 18 }]}>
               Cat got the signal?
@@ -1264,7 +1276,8 @@ export default function PlayerScreen() {
                   {renderControlButton(
                     "back",
                     <ArrowLeft size={24} color={colors.white} />,
-                    handleBack
+                    handleBack,
+                    "Go back"
                   )}
 
                   {renderControlButton(
@@ -1274,7 +1287,8 @@ export default function PlayerScreen() {
                     ) : (
                       <Play size={isTV ? 30 : 28} color={colors.white} />
                     ),
-                    togglePlayPause
+                    togglePlayPause,
+                    status.isPlaying ? "Pause playback" : "Play stream"
                   )}
 
                   {renderControlButton(
@@ -1284,27 +1298,32 @@ export default function PlayerScreen() {
                     ) : (
                       <Volume2 size={isTV ? 26 : 24} color={colors.white} />
                     ),
-                    toggleMute
+                    toggleMute,
+                    muted ? "Unmute audio" : "Mute audio",
+                    muted
                   )}
 
                   {renderControlButton(
                     "guide",
                     <Menu size={isTV ? 26 : 24} color={colors.white} />,
-                    openGuide
+                    openGuide,
+                    "Open channel guide"
                   )}
 
                   {isJioTV &&
                     renderControlButton(
                       "audio",
                       <Languages size={isTV ? 26 : 24} color={colors.white} />,
-                      () => setTrackDrawerMode("audio")
+                      () => setTrackDrawerMode("audio"),
+                      "Select audio language"
                     )}
 
                   {isJioTV &&
                     renderControlButton(
                       "quality",
                       <SlidersHorizontal size={isTV ? 26 : 24} color={colors.white} />,
-                      () => setTrackDrawerMode("quality")
+                      () => setTrackDrawerMode("quality"),
+                      "Select video quality"
                     )}
 
                   {renderControlButton(
@@ -1314,7 +1333,9 @@ export default function PlayerScreen() {
                       color={colors.white}
                       fill={isFavorite ? colors.accent || "#D96B78" : "none"}
                     />,
-                    handleFavoriteToggle
+                    handleFavoriteToggle,
+                    isFavorite ? "Remove from favorites" : "Add to favorites",
+                    isFavorite
                   )}
 
                   <View style={styles.spacer} />
@@ -1326,7 +1347,9 @@ export default function PlayerScreen() {
                     ) : (
                       <Maximize2 size={isTV ? 26 : 24} color={colors.white} />
                     ),
-                    handleFullscreen
+                    handleFullscreen,
+                    isFullscreen ? "Exit fullscreen" : "Enter fullscreen",
+                    isFullscreen
                   )}
                 </View>
               </SafeAreaView>

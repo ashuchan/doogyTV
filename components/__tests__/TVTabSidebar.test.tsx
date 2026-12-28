@@ -321,5 +321,7 @@ describe("TVTabSidebar component", () => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
     });
     expect(useTVNavigationStore.getState().activeZone).toBe("content");
+    expect(getByTestId("sidebar-nav-index").props.accessibilityLabel).toBe("Home");
+    expect(getByTestId("sidebar-nav-index").props.accessibilityState.selected).toBe(true);
   });
 });

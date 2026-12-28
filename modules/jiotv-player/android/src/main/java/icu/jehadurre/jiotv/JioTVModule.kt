@@ -331,6 +331,11 @@ class JioTVModule : Module() {
       }
     }
 
+    OnActivityEntersBackground {
+      JioTVPlaybackController.setPlayWhenReady(false)
+      JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
+    }
+
     OnDestroy {
       (appContext.currentActivity as? SecureScreenHost)?.clearSecureScreen()
       JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)

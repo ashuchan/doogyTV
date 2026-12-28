@@ -312,6 +312,16 @@ export function JioTVLoginModal({
     onBack: onCancel,
   });
 
+  useEffect(() => {
+    if (!useKeyboard) return undefined;
+    const t = setTimeout(() => {
+      if (mountedRef.current) {
+        inputRef.current?.focus();
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [useKeyboard]);
+
   // Action button navigation when focus is off the dialpad (kept active for keyboard-input so UP/DOWN/Back never trap)
   useTVRemoteControl({
     active: isTop && isSupported && focusZone !== "dialpad",
@@ -324,6 +334,9 @@ export function JioTVLoginModal({
         setFocusZone(step === 2 ? "secondary" : "primary");
       } else if (focusZone === "secondary") {
         setFocusZone("primary");
+      } else if (focusZone === "primary" && useKeyboard) {
+        setFocusZone("keyboard-input");
+        inputRef.current?.focus();
       }
     },
     onDown: () => {
@@ -350,7 +363,9 @@ export function JioTVLoginModal({
       } else if (focusZone === "secondary") {
         if (cooldownSec === 0) handleSendOtp();
       } else if (focusZone === "keyboard") {
-        setUseKeyboard((prev) => !prev);
+        const next = !useKeyboard;
+        setUseKeyboard(next);
+        if (next) setFocusZone("keyboard-input");
       }
     },
     onBack: () => {
@@ -518,7 +533,11 @@ export function JioTVLoginModal({
                     isSpatialFocused={isTop && focusZone === "keyboard"}
                     style={[styles.button, styles.secondaryButton]}
                     focusedStyle={{ borderColor: TV_COLORS.focusRing }}
-                    onPress={() => setUseKeyboard((prev) => !prev)}
+                    onPress={() => {
+                      const next = !useKeyboard;
+                      setUseKeyboard(next);
+                      if (next) setFocusZone("keyboard-input");
+                    }}
                   >
                     <Text style={styles.secondaryButtonText}>
                       {useKeyboard ? "Hide System Keyboard" : "Use System Keyboard"}

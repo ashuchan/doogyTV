@@ -1,5 +1,7 @@
 import React, { useState, useRef, useImperativeHandle, useEffect } from "react";
 import {
+  AccessibilityRole,
+  AccessibilityState,
   Pressable,
   StyleSheet,
   ViewStyle,
@@ -25,6 +27,8 @@ interface TVFocusableProps {
   nextFocusRight?: number | null | undefined;
   testID?: string;
   accessibilityLabel?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityState?: AccessibilityState;
 }
 
 interface FocusAnimatedContainerProps {
@@ -131,6 +135,8 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
       nextFocusLeft,
       nextFocusRight,
       testID,
+      accessibilityRole = "button",
+      accessibilityState,
       ...props
     }: TVFocusableProps,
     ref
@@ -181,7 +187,7 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
         ref: localRef,
         focusable: !disabled,
         accessible: true,
-        accessibilityRole: "button",
+        accessibilityRole,
         hasTVPreferredFocus: isDefault,
         disabled,
         onFocus: handleFocus,
@@ -205,7 +211,13 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
       return (
         <Pressable
           {...tvPressableProps}
-          accessibilityState={{ selected: Boolean(isSpatialFocused || isFocused), disabled }}
+          accessibilityState={{
+            ...accessibilityState,
+            selected: Boolean(
+              isSpatialFocused || isFocused || accessibilityState?.selected
+            ),
+            disabled: Boolean(disabled || accessibilityState?.disabled),
+          }}
         >
           {({ focused }: { focused?: boolean }) => {
             const nativeFocused = typeof focused === "boolean" ? focused : isFocused;

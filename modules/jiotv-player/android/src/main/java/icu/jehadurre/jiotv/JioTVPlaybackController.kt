@@ -95,7 +95,11 @@ object JioTVPlaybackController {
   @Volatile
   private var audioFocusRequest: AudioFocusRequest? = null
   @Volatile
+  private var legacyAudioFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+  @Volatile
   private var audioManager: AudioManager? = null
+  @Volatile
+  private var resumeOnAudioFocusGain: Boolean = false
 
   internal fun mapPlaybackStateName(playbackState: Int): String = when (playbackState) {
     Player.STATE_IDLE -> "IDLE"
@@ -559,7 +563,9 @@ object JioTVPlaybackController {
         return@runOnMain
       }
       setCurrentChannelId(channelId)
-      requestAudioFocus(context) {}
+      requestAudioFocus(context) { focusChange ->
+        handleAudioFocusChange(focusChange)
+      }
       player.setMediaSource(source)
       player.prepare()
       player.playWhenReady = true
@@ -619,8 +625,38 @@ object JioTVPlaybackController {
     currentChannelId = channelId
   }
 
+  internal fun handleAudioFocusChange(focusChange: Int) {
+    val player = exoPlayer ?: return
+    runOnMain {
+      when (focusChange) {
+        AudioManager.AUDIOFOCUS_LOSS -> {
+          resumeOnAudioFocusGain = false
+          player.playWhenReady = false
+        }
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+          resumeOnAudioFocusGain = player.playWhenReady
+          player.playWhenReady = false
+        }
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+          if (pendingMuted != true) {
+            player.volume = 0.2f
+          }
+        }
+        AudioManager.AUDIOFOCUS_GAIN -> {
+          player.volume = if (pendingMuted == true) 0f else 1f
+          if (resumeOnAudioFocusGain) {
+            resumeOnAudioFocusGain = false
+            player.playWhenReady = true
+          }
+        }
+      }
+    }
+  }
+
   fun requestAudioFocus(context: Context, onFocusChange: (Int) -> Unit): Boolean {
     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+    // Always release any previously held focus request before acquiring a new one.
+    abandonAudioFocus()
     audioManager = am
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -635,8 +671,10 @@ object JioTVPlaybackController {
       audioFocusRequest = req
       am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     } else {
+      val listener = AudioManager.OnAudioFocusChangeListener { change -> onFocusChange(change) }
+      legacyAudioFocusListener = listener
       @Suppress("DEPRECATION")
-      am.requestAudioFocus(onFocusChange, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+      am.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
         AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
   }
@@ -646,10 +684,14 @@ object JioTVPlaybackController {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
     } else {
-      @Suppress("DEPRECATION")
-      am.abandonAudioFocus(null)
+      legacyAudioFocusListener?.let {
+        @Suppress("DEPRECATION")
+        am.abandonAudioFocus(it)
+      }
     }
     audioFocusRequest = null
+    legacyAudioFocusListener = null
+    resumeOnAudioFocusGain = false
   }
 
   private fun stopPlaybackOnMain(expectedGen: Long? = null, onStopped: (() -> Unit)? = null): Boolean {

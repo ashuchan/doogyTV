@@ -632,4 +632,45 @@ class JioTVPlaybackControllerTest {
       bgExec.shutdownNow()
     }
   }
+
+  @Test
+  fun handleAudioFocusChange_pausesDucksAndResumesRespectingMuteState() {
+    val player = JioTVPlaybackController.ensurePlayer(context)
+    player.playWhenReady = true
+    JioTVPlaybackController.setMuted(false)
+    shadowOf(Looper.getMainLooper()).idle()
+
+    // Duck lowers volume when unmuted
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(0.2f, player.volume)
+
+    // Transient loss pauses and remembers resume intent; gain resumes and restores volume
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(player.playWhenReady)
+
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(player.playWhenReady)
+    assertEquals(1f, player.volume)
+
+    // Permanent loss pauses and does NOT auto-resume on subsequent gain
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(player.playWhenReady)
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(player.playWhenReady)
+
+    // Duck/gain must preserve muted state (0f)
+    JioTVPlaybackController.setMuted(true)
+    shadowOf(Looper.getMainLooper()).idle()
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(0f, player.volume)
+    JioTVPlaybackController.handleAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(0f, player.volume)
+  }
 }

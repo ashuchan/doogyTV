@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { StyleSheet, View, Text, FlatList, Pressable, ActivityIndicator, Dimensions, Platform } from "react-native";
+import { AppState, StyleSheet, View, Text, FlatList, Pressable, ActivityIndicator, Dimensions, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Video, ResizeMode } from "expo-av";
@@ -113,11 +113,14 @@ export default function ChannelsScreen() {
   const [jioEmptyActionIdx, setJioEmptyActionIdx] = useState<0 | 1>(0);
   const [jioJumpDigits, setJioJumpDigits] = useState("");
   const [jioPreviewReady, setJioPreviewReady] = useState(false);
+  const [appState, setAppState] = useState<string>(AppState.currentState || "active");
+  const isForeground = appState !== "background" && appState !== "inactive";
   const jioEpgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioPreviewChannelRef = useRef<string | null>(null);
   const jioNavigatingToPlayerRef = useRef(false);
   const jioJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jioCategoriesListRef = useRef<FlatList<JioFilterItem>>(null);
   const jioChannelsListRef = useRef<FlatList<Channel>>(null);
 
   // Tivimate focused channel for preview
@@ -558,6 +561,7 @@ export default function ChannelsScreen() {
       Platform.OS === "web" ||
       !isScreenFocused ||
       isAnyModalOpen ||
+      !isForeground ||
       !focusedJioRawId
     ) {
       return undefined;
@@ -571,7 +575,14 @@ export default function ChannelsScreen() {
         jioPreviewTimerRef.current = null;
       }
     };
-  }, [isJioTVMode, jioPreviewEnabled, jioIsLowRam, isScreenFocused, isAnyModalOpen, focusedJioRawId]);
+  }, [isJioTVMode, jioPreviewEnabled, jioIsLowRam, isScreenFocused, isAnyModalOpen, isForeground, focusedJioRawId]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      setAppState(nextState);
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     if (isScreenFocused) {
@@ -590,6 +601,7 @@ export default function ChannelsScreen() {
       Platform.OS !== "web" &&
       isJioTVMode &&
       isScreenFocused &&
+      isForeground &&
       !isAnyModalOpen
     ) {
       adapter.setMuted(true);
@@ -605,7 +617,7 @@ export default function ChannelsScreen() {
         }
       }
     };
-  }, [jioPreviewReady, focusedJioRawId, isJioTVMode, isScreenFocused, isAnyModalOpen]);
+  }, [jioPreviewReady, focusedJioRawId, isJioTVMode, isScreenFocused, isForeground, isAnyModalOpen]);
 
   const jioNavActive =
     isJioTVMode &&
@@ -624,6 +636,43 @@ export default function ChannelsScreen() {
       adapter.releaseClaimDigits("channels-jump");
     };
   }, [jioNavActive]);
+
+  // Clean up pending digit-jump OSD/auto-tune whenever JioTV nav loses focus
+  useEffect(() => {
+    if (!jioNavActive) {
+      if (jioJumpTimerRef.current) {
+        clearTimeout(jioJumpTimerRef.current);
+        jioJumpTimerRef.current = null;
+      }
+      setJioJumpDigits("");
+    }
+  }, [jioNavActive]);
+
+  // Auto-scroll JioTV Column 0 categories list when jioCol0Idx moves off-screen
+  useEffect(() => {
+    if (
+      isJioTVMode &&
+      isTivimateLayout &&
+      activeZone === "content" &&
+      jioActiveCol === 0 &&
+      jioCategoriesListRef.current &&
+      jioCol0Items.length > 0
+    ) {
+      const idx = Math.min(jioCol0Idx, jioCol0Items.length - 1);
+      try {
+        jioCategoriesListRef.current.scrollToIndex({
+          index: idx,
+          animated: true,
+          viewPosition: 0.5,
+        });
+      } catch {
+        jioCategoriesListRef.current.scrollToOffset({
+          offset: Math.max(0, idx * CATEGORY_ITEM_HEIGHT - 80),
+          animated: true,
+        });
+      }
+    }
+  }, [jioCol0Idx, jioActiveCol, activeZone, isJioTVMode, isTivimateLayout, jioCol0Items.length]);
 
   // Clean up jump timer on unmount or modal open
   useEffect(() => {
@@ -1257,10 +1306,22 @@ export default function ChannelsScreen() {
               <Text style={[styles.sidebarTitle, { color: colors.primary }]}>JioTV</Text>
             </View>
             <FlatList
+              ref={jioCategoriesListRef}
               data={jioCol0Items}
               keyExtractor={(item, index) => `${item.type}-${item.id ?? "all"}-${index}`}
               showsVerticalScrollIndicator={false}
               initialNumToRender={12}
+              getItemLayout={(_data, index) => ({
+                length: index === 0 ? CATEGORY_ITEM_HEIGHT + 6 : CATEGORY_ITEM_HEIGHT,
+                offset: index === 0 ? 0 : index * CATEGORY_ITEM_HEIGHT + 6,
+                index,
+              })}
+              onScrollToIndexFailed={({ index }) => {
+                jioCategoriesListRef.current?.scrollToOffset({
+                  offset: Math.max(0, index * CATEGORY_ITEM_HEIGHT - 80),
+                  animated: true,
+                });
+              }}
               renderItem={renderJioCategoryItem}
               contentContainerStyle={styles.listPadding}
             />
@@ -1472,7 +1533,7 @@ export default function ChannelsScreen() {
 
   // TIVIMATE SPLIT LAYOUT FOR TV/LANDSCAPE (Proportional for Fire TV 960x540 dp)
   if (isTivimateLayout) {
-    const canPlayPreview = isScreenFocused && !isAnyModalOpen;
+    const canPlayPreview = isScreenFocused && isForeground && !isAnyModalOpen;
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["left", "right", "bottom"]}>
         <View style={styles.tivimateWrapper}>

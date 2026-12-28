@@ -181,7 +181,8 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
 
   const bgColor = colors.surface || TV_COLORS?.panel || "#1B1C2A";
   const focusRing = colors.primary || TV_COLORS?.focusRing || "#E0A138";
-  const jioBadge = TV_COLORS?.jioBadge || "#6AA6E8";
+  const jioBadge = colors.info || colors.primary || TV_COLORS?.jioBadge || "#6AA6E8";
+  const inactiveSourceColor = colors.textSecondary || TV_COLORS?.textSecondary || "#9D9791";
 
   return (
     <>
@@ -252,7 +253,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 <Text
                   style={[
                     styles.sourceLabel,
-                    { color: activeSource === "iptv" ? colors.text : "#9D9791" },
+                    { color: activeSource === "iptv" ? colors.text : inactiveSourceColor },
                   ]}
                 >
                   IPTV
@@ -261,7 +262,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 <Text
                   style={[
                     styles.sourceLabel,
-                    { color: activeSource === "jiotv" ? jioBadge : "#9D9791" },
+                    { color: activeSource === "jiotv" ? jioBadge : inactiveSourceColor },
                   ]}
                 >
                   JioTV
@@ -319,6 +320,9 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 }}
                 key={route.key}
                 testID={`sidebar-nav-${route.name}`}
+                accessibilityRole="tab"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: isTabActive || isItemSpatialFocused }}
                 onPress={onPress}
                 onFocus={() => handleSidebarFocus(index)}
                 onBlur={handleSidebarBlur}

@@ -562,4 +562,87 @@ describe("ChannelsScreen integration tests", () => {
     useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", isLowRamDevice: true, previewEnabled: false, catalog: [] });
     jest.useRealTimers();
   });
+
+  it("cancels pending digit-jump OSD when leaving nav and stops preview on AppState background", () => {
+    const { AppState } = require("react-native");
+    let appStateHandler: ((s: string) => void) | null = null;
+    const origState = AppState.currentState;
+    AppState.currentState = "active";
+    const appStateSpy = jest.spyOn(AppState, "addEventListener").mockImplementation((...args: any[]) => {
+      if (args[0] === "change") appStateHandler = args[1];
+      return { remove: jest.fn() };
+    });
+
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const stopPreviewMock = jest.fn().mockResolvedValue(true);
+    const tunePreviewMock = jest.fn().mockResolvedValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      acquireClaimDigits: jest.fn().mockReturnValue(true),
+      releaseClaimDigits: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      tunePreview: tunePreviewMock,
+      stopPreview: stopPreviewMock,
+    } as any);
+
+    mockPush.mockClear();
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "jiotv", sidebarIndex: 1, focusScopeStack: [] });
+    useJioTVStore.setState({
+      enabled: true,
+      authState: "LOGGED_IN",
+      isLowRamDevice: false,
+      previewEnabled: true,
+      categories: ["News"],
+      languages: ["Hindi"],
+      catalog: [
+        { id: "jiotv:101", name: "DD News", url: "jiotv://channel/101", category: "News", language: "Hindi", source: "jiotv", isLive: true, channelNumber: 1 },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const { queryByTestId, unmount } = render(<ChannelsScreen />);
+
+    // Start digit jump, then move to sidebar before 1500ms -> timer must cancel without pushing /player
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "digit", digit: 1, keyCode: 8 });
+    });
+    expect(queryByTestId("channel-jump-osd")).toBeTruthy();
+    act(() => {
+      useTVNavigationStore.setState({ activeZone: "sidebar" });
+    });
+    expect(queryByTestId("channel-jump-osd")).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1600);
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Return to content, wait for preview, then move app to background -> stopPreview called
+    act(() => {
+      useTVNavigationStore.setState({ activeZone: "content" });
+    });
+    act(() => {
+      jest.advanceTimersByTime(1250);
+    });
+    expect(tunePreviewMock).toHaveBeenCalledWith("101");
+    act(() => {
+      appStateHandler?.("background");
+    });
+    expect(stopPreviewMock).toHaveBeenCalledWith("101");
+
+    unmount();
+    appStateSpy.mockRestore();
+    AppState.currentState = origState;
+    adapterSpy.mockRestore();
+    useTVNavigationStore.setState({ activeSource: "iptv" });
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", isLowRamDevice: true, previewEnabled: false, catalog: [] });
+    jest.useRealTimers();
+  });
 });
