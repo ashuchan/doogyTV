@@ -4,6 +4,7 @@ import {
   isSafeHttpUrl,
   isPrivateOrLoopbackHost,
   canUseCorsProxy,
+  DEFAULT_MAX_CHANNELS,
 } from "../m3u-parser";
 
 describe("m3u-parser", () => {
@@ -41,6 +42,16 @@ https://example.com/alpha.m3u8`;
   it("throws on invalid M3U format and respects maxChannels", () => {
     expect(() => parseM3u("not a playlist")).toThrow("Invalid M3U format");
     expect(parseM3u(sampleM3u, 2)).toHaveLength(2);
+  });
+
+  it("parses more than 500 channels by default up to DEFAULT_MAX_CHANNELS", () => {
+    const entries = Array.from(
+      { length: 600 },
+      (_, idx) => `#EXTINF:-1 group-title="General",Channel ${idx + 1}\nhttps://example.com/ch-${idx + 1}.m3u8`
+    ).join("\n");
+    const parsed = parseM3u(`#EXTM3U\n${entries}`);
+    expect(DEFAULT_MAX_CHANNELS).toBe(25000);
+    expect(parsed).toHaveLength(600);
   });
 
   it("validates URL schemes strictly", () => {

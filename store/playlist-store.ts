@@ -137,22 +137,38 @@ export const usePlaylistStore = create<PlaylistState>()(
               set({ loading: false });
             }
           } else {
-            // Update all playlists
-            const updatedPlaylists = await Promise.all(
+            // Update all playlists without overwriting concurrent/rehydrated state
+            let remoteCount = 0;
+            let failedCount = 0;
+            const succeededById = new Map<string, Playlist>();
+            await Promise.all(
               playlists.map(async (playlist) => {
+                if (typeof playlist?.url !== "string" || playlist.url.startsWith("local://")) {
+                  return;
+                }
+                remoteCount += 1;
                 try {
-                  if (playlist.url.startsWith("local://")) {
-                    return playlist;
-                  }
-                  return await fetchM3uPlaylist(playlist.url, playlist.name, playlist.id);
+                  const updated = await fetchM3uPlaylist(
+                    playlist.url,
+                    playlist.name,
+                    playlist.id
+                  );
+                  succeededById.set(playlist.id, updated);
                 } catch (error) {
+                  failedCount += 1;
                   console.error(`Failed to update playlist ${playlist.id}:`, error);
-                  return playlist;
                 }
               })
             );
-            
-            set({ playlists: updatedPlaylists, loading: false });
+
+            const allRemoteFailed = remoteCount > 0 && failedCount === remoteCount;
+            set((state) => ({
+              playlists: state.playlists.map((p) => succeededById.get(p.id) ?? p),
+              loading: false,
+              error: allRemoteFailed
+                ? "Failed to fetch playlists. Please check your connection and try again."
+                : null,
+            }));
           }
         } catch (error) {
           console.error("Error fetching playlists:", error);
@@ -166,18 +182,38 @@ export const usePlaylistStore = create<PlaylistState>()(
     {
       name: "doggytv-playlists",
       storage: createJSONStorage(() => AsyncStorage),
-      onRehydrateStorage: () => (state, error) => {
+      // Persist metadata only for remote playlists to avoid Android SQLite ~2MB CursorWindow limits
+      partialize: (state) => ({
+        playlists: state.playlists
+          .filter((p) => Boolean(p) && typeof p.url === "string")
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            url: p.url,
+            lastUpdated: p.lastUpdated,
+            channels: p.url.startsWith("local://") ? p.channels : [],
+          })),
+      }),
+      // Normalize & validate before Zustand notifies subscribers
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<PlaylistState> | undefined;
+        const raw = persisted?.playlists;
+        const valid = Array.isArray(raw)
+          ? raw.filter((p): p is Playlist => Boolean(p) && typeof p.url === "string")
+          : [];
         if (
-          error ||
-          !state ||
-          !state.playlists ||
-          !Array.isArray(state.playlists) ||
-          state.playlists.length === 0 ||
-          (state.playlists.length === 1 && state.playlists[0].url === "local://doggytv-demo-channels") ||
-          (state.playlists.length === 1 && (!state.playlists[0].channels || state.playlists[0].channels.length === 0))
+          valid.length === 0 ||
+          (valid.length === 1 && valid[0].url === "local://doggytv-demo-channels")
         ) {
-          if (state) state.playlists = [DEFAULT_DEMO_PLAYLIST];
+          return { ...currentState, playlists: [DEFAULT_DEMO_PLAYLIST] };
         }
+        return {
+          ...currentState,
+          playlists: valid.map((p) => ({
+            ...p,
+            channels: Array.isArray(p.channels) ? p.channels : [],
+          })),
+        };
       },
     }
   )
