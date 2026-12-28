@@ -30,7 +30,7 @@ export default function FavoritesScreen() {
 
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
-  const numColumns = isLarge ? 2 : 1;
+  const numColumns = isTV ? 3 : isLarge ? 2 : 1;
 
   const flatListRef = useRef<FlatList<any>>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
@@ -167,10 +167,10 @@ export default function FavoritesScreen() {
           renderItem={renderFavoriteItem}
           contentContainerStyle={[
             styles.listContent,
-            (isTV || isLarge) && { padding: getSpacing(16) },
+            (isTV || isLarge) && { padding: isTV ? 10 : getSpacing(16) },
           ]}
           numColumns={numColumns}
-          key={isLarge ? "grid" : "list"}
+          key={isTV ? "tv-grid" : isLarge ? "grid" : "list"}
           onScrollToIndexFailed={() => {}}
           ListEmptyComponent={
             <CuteEmptyState

@@ -24,8 +24,8 @@ import { useCustomGroupStore } from "@/store/custom-group-store";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
 
-const CATEGORY_ITEM_HEIGHT = 48;
-const CHANNEL_ITEM_HEIGHT = 64;
+const CATEGORY_ITEM_HEIGHT = 38;
+const CHANNEL_ITEM_HEIGHT = 50;
 
 export default function ChannelsScreen() {
   const router = useRouter();
@@ -666,8 +666,8 @@ export default function ChannelsScreen() {
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
               removeClippedSubviews={false}
-              initialNumToRender={8}
-              maxToRenderPerBatch={8}
+              initialNumToRender={12}
+              maxToRenderPerBatch={12}
               windowSize={7}
               getItemLayout={(_data, index) => ({
                 length: CATEGORY_ITEM_HEIGHT,
@@ -684,7 +684,7 @@ export default function ChannelsScreen() {
             />
           </View>
 
-          {/* Right Column: Split Proportionally (Top 44% Preview/EPG, Bottom 56% Channel List) */}
+          {/* Right Column: Split Proportionally (Top 36% Preview/EPG, Bottom 64% Channel List) */}
           <View style={styles.contentRightColumn}>
             <View style={styles.previewTopHalf}>
               {focusedChannel ? (
@@ -763,8 +763,8 @@ export default function ChannelsScreen() {
                 renderItem={renderTivimateChannelItem}
                 showsVerticalScrollIndicator={true}
                 removeClippedSubviews={false}
-                initialNumToRender={8}
-                maxToRenderPerBatch={8}
+                initialNumToRender={10}
+                maxToRenderPerBatch={10}
                 windowSize={7}
                 getItemLayout={(_data, index) => ({
                   length: CHANNEL_ITEM_HEIGHT,
@@ -862,37 +862,37 @@ const styles = StyleSheet.create({
     flexDirection: "row",
   },
   categoriesLeftBar: {
-    width: 272,
+    width: 232,
     height: "100%",
     borderRightWidth: 1,
     paddingVertical: TV_SAFE_MARGIN_Y,
-    paddingLeft: TV_SIDEBAR_COLLAPSED_WIDTH + 8,
+    paddingLeft: TV_SIDEBAR_COLLAPSED_WIDTH + 6,
   },
   sidebarHeader: {
     paddingHorizontal: 10,
-    marginBottom: 8,
+    marginBottom: 6,
   },
   sidebarTitle: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "bold",
   },
   listPadding: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
   },
   channelListPadding: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
   },
   categoryItem: {
     height: CATEGORY_ITEM_HEIGHT - 4,
     justifyContent: "center",
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     marginVertical: 2,
-    borderRadius: 10,
+    borderRadius: 8,
   },
   categoryItemText: {
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: "500",
   },
   contentRightColumn: {
@@ -903,9 +903,9 @@ const styles = StyleSheet.create({
     paddingBottom: TV_SAFE_MARGIN_Y,
   },
   previewTopHalf: {
-    flex: 0.44,
-    paddingVertical: 10,
-    paddingLeft: 14,
+    flex: 0.36,
+    paddingVertical: 6,
+    paddingLeft: 12,
   },
   previewContainer: {
     flex: 1,
@@ -946,7 +946,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.1)",
   },
   detailsName: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "bold",
   },
   detailsCategory: {
@@ -954,14 +954,14 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   epgTitle: {
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: "600",
-    marginVertical: 3,
+    marginVertical: 2,
   },
   epgDescription: {
     fontSize: 14,
     color: "#9D9791",
-    lineHeight: 19,
+    lineHeight: 18,
   },
   noFocusedChannel: {
     flex: 1,
@@ -969,14 +969,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   listBottomHalf: {
-    flex: 0.56,
+    flex: 0.64,
     borderTopWidth: 1,
   },
   tivimateChannelItem: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     marginVertical: 2,
     justifyContent: "center",
-    borderRadius: 10,
+    borderRadius: 8,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(255, 255, 255, 0.03)",
   },
@@ -985,16 +985,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   channelLogo: {
-    width: 44,
-    height: 34,
-    marginRight: 12,
+    width: 36,
+    height: 28,
+    marginRight: 10,
     borderRadius: 4,
     backgroundColor: "rgba(0,0,0,0.2)",
   },
   channelLogoPlaceholder: {
-    width: 44,
-    height: 34,
-    marginRight: 12,
+    width: 36,
+    height: 28,
+    marginRight: 10,
     borderRadius: 4,
     backgroundColor: "rgba(255,255,255,0.05)",
     justifyContent: "center",
@@ -1004,7 +1004,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   channelName: {
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: "bold",
   },
   epgShortText: {

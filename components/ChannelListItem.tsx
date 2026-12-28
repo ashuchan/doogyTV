@@ -4,7 +4,7 @@ import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
 import { Channel } from "@/types/channel";
 import { Heart, Play } from "lucide-react-native";
-import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
+import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 
 type ChannelListItemProps = {
@@ -32,9 +32,9 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
           styles.container, 
           { 
             backgroundColor: colors.card,
-            padding: getSpacing(14),
-            marginBottom: getSpacing(10),
-            marginHorizontal: 6,
+            padding: 10,
+            marginBottom: 8,
+            marginHorizontal: 5,
             flex: 1,
           }
         ]}
@@ -42,7 +42,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
         onPress={handlePress}
         {...(Platform.OS === "android" && index === 0 ? { nextFocusUp: null } : {})}
       >
-        <View style={[styles.logoContainer, { width: 70, height: 70 }]}>
+        <View style={[styles.logoContainer, { width: 38, height: 38, marginRight: 10 }]}>
           {channel.logo ? (
             <Image
               source={{ uri: channel.logo }}
@@ -54,7 +54,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             />
           ) : (
             <View style={[styles.placeholderLogo, { backgroundColor: colors.border }]}>
-              <Text style={[styles.placeholderText, { color: colors.text, fontSize: getFontSize(18) }]}>
+              <Text style={[styles.placeholderText, { color: colors.text, fontSize: getFontSize(14) }]}>
                 {channel.name.substring(0, 2).toUpperCase()}
               </Text>
             </View>
@@ -67,7 +67,8 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
               styles.name, 
               { 
                 color: colors.text,
-                fontSize: getFontSize(18)
+                fontSize: getFontSize(14),
+                marginBottom: 2,
               }
             ]} 
             numberOfLines={1}
@@ -79,9 +80,10 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
               styles.category, 
               { 
                 color: colors.textSecondary,
-                fontSize: getFontSize(16)
+                fontSize: getFontSize(14),
               }
             ]}
+            numberOfLines={1}
           >
             {channel.category}
           </Text>
@@ -89,10 +91,10 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
         
         <View style={styles.actions}>
           {isFavorite && (
-            <Heart size={22} color={colors.accent || colors.primary} fill={colors.accent || colors.primary} style={styles.favoriteIcon} />
+            <Heart size={16} color={colors.accent || colors.primary} fill={colors.accent || colors.primary} style={[styles.favoriteIcon, { marginRight: 8 }]} />
           )}
-          <View style={[styles.playButton, { backgroundColor: colors.primary, width: 38, height: 38 }]}>
-            <Play size={18} color={colors.textInverted || "#12131C"} fill={colors.textInverted || "#12131C"} />
+          <View style={[styles.playButton, { backgroundColor: colors.primary, width: 30, height: 30, borderRadius: 15 }]}>
+            <Play size={14} color={colors.textInverted || "#12131C"} fill={colors.textInverted || "#12131C"} />
           </View>
         </View>
       </TVFocusable>

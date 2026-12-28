@@ -31,8 +31,8 @@ import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Channel } from "@/types/channel";
 import { ListPlus } from "lucide-react-native";
 
-const GROUP_CARD_WIDTH = 172;
-const GROUP_CARD_GAP = 16;
+const GROUP_CARD_WIDTH = 152;
+const GROUP_CARD_GAP = 12;
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -521,29 +521,51 @@ export default function HomeScreen() {
         }
       >
         {/* Header Action Bar */}
-        <View style={styles.topHeader} onLayout={recordRowOffset(headerRowIdx)}>
-          <View style={styles.headerLeft}>
-            <View style={[styles.brandBadge, { backgroundColor: "rgba(255, 179, 56, 0.15)" }]}>
+        <View
+          style={[
+            styles.topHeader,
+            isTV && { marginBottom: 8, paddingTop: 0, paddingHorizontal: 8 },
+          ]}
+          onLayout={recordRowOffset(headerRowIdx)}
+        >
+          <View style={[styles.headerLeft, isTV && styles.headerLeftTV]}>
+            <View
+              style={[
+                styles.brandBadge,
+                { backgroundColor: "rgba(255, 179, 56, 0.15)" },
+                isTV && { marginBottom: 0, flexShrink: 0 },
+              ]}
+            >
               <Text style={[styles.brandBadgeText, { color: colors.primary }]}>🐾 DOGGYTV</Text>
             </View>
             <Text
               style={[
                 styles.mainHeading,
-                { color: colors.text, fontSize: isTV || isLarge ? getFontSize(26) : 22 },
+                { color: colors.text, fontSize: isTV ? getFontSize(22) : isLarge ? getFontSize(26) : 22 },
+                isTV && { flexShrink: 1 },
               ]}
+              numberOfLines={1}
             >
               Cozy Live Channels
             </Text>
+            {isTV && hasChannels && (
+              <Text style={[styles.remoteHintInline, { color: colors.textSecondary }]} numberOfLines={1}>
+                OK Play • Menu Options • ◀ Sidebar
+              </Text>
+            )}
           </View>
 
           {isTV ? (
             <TVFocusable
               isSpatialFocused={isRowActive(headerRowIdx) && focusedCol === 0}
-              style={[styles.addPlaylistBtn, { backgroundColor: colors.primary }]}
+              style={[
+                styles.addPlaylistBtn,
+                { backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 0 },
+              ]}
               focusedStyle={{ borderColor: colors.text }}
               onPress={() => setAddPlaylistModalVisible(true)}
             >
-              <ListPlus size={18} color={colors.textInverted || "#12131C"} />
+              <ListPlus size={16} color={colors.textInverted || "#12131C"} />
               <Text
                 style={[
                   styles.addPlaylistBtnText,
@@ -572,11 +594,6 @@ export default function HomeScreen() {
         </View>
 
         {!isTV && <PlaylistStatus />}
-        {isTV && hasChannels && (
-          <Text style={[styles.remoteHint, { color: colors.textSecondary }]}>
-            OK Play  •  Menu Options  •  ◀ Sidebar
-          </Text>
-        )}
 
         {loading && !hasChannels ? (
           <View style={styles.loadingContainer}>
@@ -605,7 +622,7 @@ export default function HomeScreen() {
             {/* Continue Watching Section */}
             {showContinueWatching && (
               <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(14) }]}
+                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
                 onLayout={recordRowOffset(continueWatchingRowIdx)}
               >
                 <Text
@@ -613,7 +630,7 @@ export default function HomeScreen() {
                     styles.sectionTitle,
                     {
                       color: colors.text,
-                      fontSize: isTV ? getFontSize(20) : 18,
+                      fontSize: 18,
                     },
                   ]}
                 >
@@ -645,7 +662,7 @@ export default function HomeScreen() {
             {/* My Custom Groups Carousel */}
             {showCustomGroups && (
               <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(14) }]}
+                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
                 onLayout={recordRowOffset(customGroupsRowIdx)}
               >
                 <View style={styles.sectionHeaderRow}>
@@ -654,7 +671,7 @@ export default function HomeScreen() {
                       styles.sectionTitle,
                       {
                         color: colors.text,
-                        fontSize: isTV ? getFontSize(20) : 18,
+                        fontSize: 18,
                       },
                     ]}
                   >
@@ -688,7 +705,7 @@ export default function HomeScreen() {
             {/* Featured Channels Section */}
             {featuredChannels.length > 0 && (
               <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: getSpacing(14) }]}
+                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
                 onLayout={recordRowOffset(featuredRowIdx)}
               >
                 <Text
@@ -696,7 +713,7 @@ export default function HomeScreen() {
                     styles.sectionTitle,
                     {
                       color: colors.text,
-                      fontSize: isTV ? getFontSize(20) : 18,
+                      fontSize: 18,
                     },
                   ]}
                 >
@@ -794,6 +811,20 @@ const styles = StyleSheet.create({
     flexDirection: "column",
     alignItems: "flex-start",
   },
+  headerLeftTV: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flexShrink: 1,
+    overflow: "hidden",
+    marginRight: 12,
+  },
+  remoteHintInline: {
+    fontSize: 14,
+    fontWeight: "500",
+    marginLeft: 6,
+    flexShrink: 1,
+  },
   brandBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -830,45 +861,39 @@ const styles = StyleSheet.create({
     minHeight: 300,
   },
   section: {
-    marginBottom: 20,
+    marginBottom: 14,
     alignSelf: "stretch",
   },
   sectionHeaderRow: {
     flexDirection: "row",
     alignItems: "baseline",
     gap: 10,
-    marginBottom: 6,
+    marginBottom: 4,
   },
   sectionTitle: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: "bold",
-    marginBottom: 6,
-    paddingHorizontal: 10,
+    marginBottom: 4,
+    paddingHorizontal: 8,
   },
   sectionSubtitle: {
     fontSize: 14,
     fontWeight: "500",
   },
-  remoteHint: {
-    fontSize: 14,
-    fontWeight: "600",
-    paddingHorizontal: 10,
-    marginBottom: 10,
-  },
   horizontalListContent: {
-    paddingVertical: 12,
-    paddingHorizontal: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
   },
   groupCard: {
     width: GROUP_CARD_WIDTH,
-    padding: 16,
-    borderRadius: 14,
+    padding: 12,
+    borderRadius: 12,
     borderWidth: 1.5,
     justifyContent: "center",
   },
   groupCardEmoji: {
-    fontSize: 24,
-    marginBottom: 6,
+    fontSize: 20,
+    marginBottom: 4,
   },
   groupCardName: {
     fontWeight: "700",

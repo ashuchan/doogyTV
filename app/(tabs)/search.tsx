@@ -45,7 +45,7 @@ export default function SearchScreen() {
 
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
-  const numColumns = isLarge ? 2 : 1;
+  const numColumns = isTV ? 3 : isLarge ? 2 : 1;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
   const allChannels = useMemo(
@@ -247,7 +247,7 @@ export default function SearchScreen() {
           style={styles.clearButton}
           onPress={clearSearch}
         >
-          <X size={22} color={colors.text} />
+          <X size={18} color={colors.text} />
         </TVFocusable>
       );
     }
@@ -267,15 +267,15 @@ export default function SearchScreen() {
             styles.searchContainer,
             {
               backgroundColor: colors.card,
-              height: isTV || isLarge ? 56 : 48,
-              margin: isTV || isLarge ? getSpacing(14) : 16,
+              height: isTV ? 44 : isLarge ? 56 : 48,
+              margin: isTV ? 10 : isLarge ? getSpacing(14) : 16,
               borderWidth: 2.5,
               borderColor: isNavActive && focusSlot === "input" ? colors.primary : "transparent",
             },
           ]}
         >
           <Search
-            size={isTV || isLarge ? 22 : 20}
+            size={isTV ? 18 : isLarge ? 22 : 20}
             color={isNavActive && focusSlot === "input" ? colors.primary : colors.text}
             style={styles.searchIcon}
           />
@@ -285,8 +285,8 @@ export default function SearchScreen() {
               styles.searchInput,
               {
                 color: colors.text,
-                fontSize: isTV || isLarge ? getFontSize(17) : 16,
-                height: isTV || isLarge ? 52 : 48,
+                fontSize: isTV ? getFontSize(15) : isLarge ? getFontSize(17) : 16,
+                height: isTV ? 40 : isLarge ? 52 : 48,
               },
             ]}
             placeholder="Search channels..."
@@ -328,12 +328,12 @@ export default function SearchScreen() {
             contentContainerStyle={[
               styles.listContent,
               (isTV || isLarge) && {
-                padding: getSpacing(14),
+                padding: isTV ? 10 : getSpacing(14),
                 paddingTop: 0,
               },
             ]}
             numColumns={numColumns}
-            key={isLarge ? "grid" : "list"}
+            key={isTV ? "tv-grid" : isLarge ? "grid" : "list"}
             onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
               hasQuery ? (
