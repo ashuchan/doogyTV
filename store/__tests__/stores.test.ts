@@ -192,7 +192,7 @@ describe("Store Tests", () => {
       spy.mockRestore();
     });
 
-    it("should handle fetchPlaylists failure gracefully when refreshing all playlists", async () => {
+    it("should set error when all remote playlists fail while keeping metadata", async () => {
       jest.spyOn(console, "error").mockImplementation(() => {});
       const m3uParser = require("@/utils/m3u-parser");
       const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockRejectedValueOnce(new Error("boom"));
@@ -206,7 +206,116 @@ describe("Store Tests", () => {
       await usePlaylistStore.getState().fetchPlaylists();
       expect(usePlaylistStore.getState().playlists[0].name).toBe("Fail");
       expect(usePlaylistStore.getState().loading).toBe(false);
+      expect(usePlaylistStore.getState().error).toMatch(/Failed to fetch playlists/);
       spy.mockRestore();
+    });
+
+    it("partialize strips remote channels but keeps metadata and local:// channels", () => {
+      const options = usePlaylistStore.persist.getOptions();
+      const partialize = options.partialize!;
+      const sampleChannel = {
+        id: "ch-1",
+        name: "Channel 1",
+        url: "https://example.com/1.m3u8",
+        category: "News",
+      };
+      const result = partialize({
+        playlists: [
+          { id: "remote", name: "Remote", url: "https://iptv-org.github.io/iptv/index.m3u", channels: [sampleChannel], lastUpdated: 123 },
+          { id: "local", name: "Local", url: "local://custom", channels: [sampleChannel], lastUpdated: 456 },
+        ],
+        loading: true,
+        error: "temp",
+        addPlaylist: jest.fn(),
+        removePlaylist: jest.fn(),
+        resetToDefaultPlaylist: jest.fn(),
+        fetchPlaylists: jest.fn(),
+      }) as { playlists: Array<{ id: string; channels: unknown[]; lastUpdated: number }> };
+
+      expect(result.playlists[0]).toEqual({
+        id: "remote",
+        name: "Remote",
+        url: "https://iptv-org.github.io/iptv/index.m3u",
+        lastUpdated: 123,
+        channels: [],
+      });
+      expect(result.playlists[1].channels).toHaveLength(1);
+    });
+
+    it("merges only succeeded remote updates and preserves concurrent/rehydrated playlists", async () => {
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const m3uParser = require("@/utils/m3u-parser");
+      let resolveOld!: (val: any) => void;
+      const pendingOld = new Promise((r) => { resolveOld = r; });
+      const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockImplementation((url: unknown) => {
+        const u = String(url);
+        if (u.includes("default")) return pendingOld;
+        if (u.includes("ok.m3u")) {
+          return Promise.resolve({
+            id: "p-ok",
+            name: "OK Updated",
+            url: u,
+            channels: [{ id: "ch-1", name: "Live 1", url: "https://example.com/1.m3u8", category: "News" }],
+            lastUpdated: 2,
+          });
+        }
+        return Promise.reject(new Error("boom"));
+      });
+
+      // Race: start bulk fetch with default, then rehydrate custom playlist before it finishes
+      usePlaylistStore.setState({
+        playlists: [{ id: "def", name: "Def", url: "https://example.com/default.m3u", channels: [], lastUpdated: 0 }],
+      });
+      const inFlight = usePlaylistStore.getState().fetchPlaylists();
+      usePlaylistStore.setState({
+        playlists: [{ id: "custom", name: "Custom 10k", url: "https://example.com/10k.m3u", channels: [], lastUpdated: 1 }],
+      });
+      resolveOld({ id: "def", name: "Def", url: "https://example.com/default.m3u", channels: [{ id: "x", name: "X", url: "https://x.com/1", category: "News" }], lastUpdated: 9 });
+      await inFlight;
+      expect(usePlaylistStore.getState().playlists).toHaveLength(1);
+      expect(usePlaylistStore.getState().playlists[0].id).toBe("custom");
+
+      // Partial failure: 1 ok, 1 fail -> error stays null and ok playlist updates
+      usePlaylistStore.setState({
+        playlists: [
+          { id: "p-ok", name: "OK", url: "https://example.com/ok.m3u", channels: [], lastUpdated: 0 },
+          { id: "p-fail", name: "Fail", url: "https://example.com/fail.m3u", channels: [], lastUpdated: 0 },
+        ],
+      });
+      await usePlaylistStore.getState().fetchPlaylists();
+      expect(usePlaylistStore.getState().error).toBeNull();
+      expect(usePlaylistStore.getState().playlists[0].name).toBe("OK Updated");
+      expect(usePlaylistStore.getState().playlists[1].name).toBe("Fail");
+      spy.mockRestore();
+    });
+
+    it("merge preserves a custom remote playlist with empty channels and normalizes invalid entries", () => {
+      const merge = usePlaylistStore.persist.getOptions().merge!;
+      const customMerged = merge(
+        {
+          playlists: [
+            { id: "custom-1", name: "My 10k List", url: "https://example.com/10k.m3u", channels: [], lastUpdated: 99 },
+            { id: "bad", name: "Corrupt" } as any,
+          ],
+        },
+        usePlaylistStore.getState()
+      ) as ReturnType<typeof usePlaylistStore.getState>;
+      expect(customMerged.playlists).toHaveLength(1);
+      expect(customMerged.playlists[0].id).toBe("custom-1");
+      expect(customMerged.playlists[0].channels).toEqual([]);
+
+      // Empty array or legacy demo still resets to DEFAULT_DEMO_PLAYLIST
+      const emptyMerged = merge(
+        { playlists: [] },
+        usePlaylistStore.getState()
+      ) as ReturnType<typeof usePlaylistStore.getState>;
+      expect(emptyMerged.playlists[0].id).toBe(DEFAULT_DEMO_PLAYLIST.id);
+
+      const legacyMerged = merge(
+        { playlists: [{ id: "old", name: "Demo", url: "local://doggytv-demo-channels", channels: [], lastUpdated: 1 }] },
+        usePlaylistStore.getState()
+      ) as ReturnType<typeof usePlaylistStore.getState>;
+      expect(legacyMerged.playlists[0].id).toBe(DEFAULT_DEMO_PLAYLIST.id);
     });
   });
 });

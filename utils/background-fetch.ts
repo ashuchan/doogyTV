@@ -67,6 +67,9 @@ export async function checkForUpdatesIfNeeded(): Promise<boolean> {
 
 export async function performUpdate(): Promise<boolean> {
   try {
+    if (usePlaylistStore.persist?.hasHydrated?.() === false) {
+      return false;
+    }
     const { fetchPlaylists } = usePlaylistStore.getState();
     await fetchPlaylists();
     
