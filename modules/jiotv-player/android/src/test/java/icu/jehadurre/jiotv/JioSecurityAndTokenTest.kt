@@ -817,8 +817,17 @@ class JioSecurityAndTokenTest {
     }
     assertEquals("Must cap refreshes at 2 per 60s per channel", 2, always401Refreshes.get())
 
-    // After 60s window expires, refresh is allowed again; returning null marks REAUTH_REQUIRED.
+    // After 60s window expires, capCoord allows a refresh again (verifying actual window rollover).
     elapsed.addAndGet(61_000L)
+    try {
+      capCoord.getActiveStreamBlocking("173")
+      fail("Expected JIO_REAUTH_REQUIRED")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_REAUTH_REQUIRED, e.code)
+    }
+    assertEquals("Refresh must be allowed again after 60s window", 3, always401Refreshes.get())
+
+    // Returning null from tokenRefresher marks REAUTH_REQUIRED.
     val failRefreshVault = AndroidKeyStoreVault(tmpDir.newFolder("reauth_fail"), FakeAesGcmBackend())
     failRefreshVault.saveIfEpochMatches(sampleTokens("stale"), failRefreshVault.currentEpoch())
     val failCoord = SingleFlightTokenCoordinator(

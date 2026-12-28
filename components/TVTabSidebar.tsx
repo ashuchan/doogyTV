@@ -4,11 +4,16 @@ import { useTheme } from "@/context/theme-context";
 import { TVFocusable } from "@/components/TVFocusable";
 import { Home, Tv2, Heart, Settings, Search } from "lucide-react-native";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import { JioTVLoginModal } from "@/components/JioTVLoginModal";
 import {
-  TV_SAFE_MARGIN_Y,
+  TV_COLORS,
+  TV_OVERSCAN_X,
+  TV_OVERSCAN_Y,
   TV_SIDEBAR_COLLAPSED_WIDTH,
   TV_SIDEBAR_EXPANDED_WIDTH,
+  TV_TYPOGRAPHY,
 } from "@/utils/tv-utils";
 
 interface TVTabSidebarProps {
@@ -17,19 +22,31 @@ interface TVTabSidebarProps {
   navigation: any;
 }
 
-const COLLAPSED_WIDTH = TV_SIDEBAR_COLLAPSED_WIDTH;
-const EXPANDED_WIDTH = TV_SIDEBAR_EXPANDED_WIDTH;
+const COLLAPSED_WIDTH = TV_SIDEBAR_COLLAPSED_WIDTH ?? 96;
+const EXPANDED_WIDTH = TV_SIDEBAR_EXPANDED_WIDTH ?? 240;
+const OVERSCAN_X = TV_OVERSCAN_X ?? 48;
+const OVERSCAN_Y = TV_OVERSCAN_Y ?? 27;
 const SLIDE_OFFSET = EXPANDED_WIDTH - COLLAPSED_WIDTH;
 
 export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarProps) {
   const { colors } = useTheme();
   const activeZone = useTVNavigationStore((s) => s.activeZone);
+  const activeSource = useTVNavigationStore((s) => s.activeSource);
+  const setActiveSource = useTVNavigationStore((s) => s.setActiveSource);
+  const sidebarFocusSlot = useTVNavigationStore((s) => s.sidebarFocusSlot);
+  const setSidebarFocusSlot = useTVNavigationStore((s) => s.setSidebarFocusSlot);
   const sidebarIndex = useTVNavigationStore((s) => s.sidebarIndex);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
-  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const topScope = useTVNavigationStore(
+    (s) => s.focusScopeStack[s.focusScopeStack.length - 1]
+  );
+
+  const jioEnabled = useJioTVStore((s) => s.enabled);
+  const jioAuthState = useJioTVStore((s) => s.authState);
 
   const [localExpanded, setLocalExpanded] = useState(false);
+  const [loginModalVisible, setLoginModalVisible] = useState(false);
   const drawerTranslateX = useRef(new Animated.Value(-SLIDE_OFFSET)).current;
   const scrimAnim = useRef(new Animated.Value(0)).current;
   const labelOpacityAnim = useRef(new Animated.Value(0)).current;
@@ -58,7 +75,6 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     ]).start();
   }, [isExpanded, drawerTranslateX, scrimAnim, labelOpacityAnim]);
 
-  // Keep DOM focus synced on web only (on Android TV JS owns focus)
   useEffect(() => {
     if (Platform.OS === "web" && activeZone === "sidebar" && navItemRefs.current[sidebarIndex]) {
       try {
@@ -89,6 +105,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     clearBlurTimer();
     setLocalExpanded(true);
     setActiveZone("sidebar");
+    setSidebarFocusSlot("tabs");
     setSidebarIndex(index);
   };
 
@@ -104,25 +121,48 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
   const collapseSidebar = () => {
     clearBlurTimer();
     setLocalExpanded(false);
+    setSidebarFocusSlot("tabs");
     setActiveZone("content");
   };
 
-  // TV Remote controls when sidebar is active and no modal scope is open
+  const toggleSource = () => {
+    if (activeSource === "iptv") {
+      if (Platform.OS === "web" || jioAuthState !== "LOGGED_IN") {
+        setLoginModalVisible(true);
+        return;
+      }
+      setActiveSource("jiotv");
+    } else {
+      setActiveSource("iptv");
+    }
+  };
+
   useTVRemoteControl({
-    active: isExpanded && focusScopeStackLength === 0,
+    active: isExpanded && topScope === undefined,
     onUp: () => {
-      if (sidebarIndex > 0) {
-        setSidebarIndex(sidebarIndex - 1);
+      if (sidebarFocusSlot === "tabs") {
+        if (sidebarIndex > 0) {
+          setSidebarIndex(sidebarIndex - 1);
+        } else if (jioEnabled) {
+          setSidebarFocusSlot("source");
+        }
       }
     },
     onDown: () => {
-      if (sidebarIndex < state.routes.length - 1) {
+      if (sidebarFocusSlot === "source") {
+        setSidebarFocusSlot("tabs");
+        setSidebarIndex(0);
+      } else if (sidebarIndex < state.routes.length - 1) {
         setSidebarIndex(sidebarIndex + 1);
       }
     },
     onRight: collapseSidebar,
     onBack: collapseSidebar,
     onSelect: () => {
+      if (sidebarFocusSlot === "source" && jioEnabled) {
+        toggleSource();
+        return;
+      }
       const route = state.routes[sidebarIndex];
       if (route) {
         navigation.navigate({ name: route.name, merge: true });
@@ -139,11 +179,14 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     settings: Settings,
   };
 
-  const bgColor = colors.surface || "#1B1C2A";
+  const bgColor = colors.surface || TV_COLORS?.panel || "#1B1C2A";
+  const focusRing = colors.primary || TV_COLORS?.focusRing || "#E0A138";
+  const jioBadge = colors.info || colors.primary || TV_COLORS?.jioBadge || "#6AA6E8";
+  const inactiveSourceColor = colors.textSecondary || TV_COLORS?.textSecondary || "#9D9791";
+  const sourcePillBg = colors.card || colors.surface || "#222436";
 
   return (
     <>
-      {/* Dimming Backdrop Scrim (GPU opacity animation) */}
       <Animated.View
         pointerEvents={isExpanded ? "auto" : "none"}
         style={[
@@ -155,7 +198,6 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
         ]}
       />
 
-      {/* Sliding expanded background panel (GPU transform animation) */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -168,7 +210,6 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
         ]}
       />
 
-      {/* Static hit-target & icon rail overlay */}
       <View
         style={[
           styles.sidebarOverlay,
@@ -179,24 +220,82 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
       >
         <View style={styles.logoContainer}>
           <Text
-            style={[styles.logoText, { color: colors.primary }]}
+            style={[styles.logoText, { color: focusRing }]}
             numberOfLines={1}
           >
             {isExpanded ? "doggyTV" : "dTV"}
           </Text>
         </View>
 
+        {jioEnabled && (
+          <TVFocusable
+            testID="sidebar-source-toggle"
+            accessibilityLabel={`Source mode ${activeSource === "jiotv" ? "JioTV" : "IPTV"}. Press OK to switch.`}
+            isSpatialFocused={isExpanded && sidebarFocusSlot === "source"}
+            onPress={toggleSource}
+            onFocus={() => {
+              clearBlurTimer();
+              setLocalExpanded(true);
+              setActiveZone("sidebar");
+              setSidebarFocusSlot("source");
+            }}
+            style={[
+              styles.sourcePill,
+              { backgroundColor: sourcePillBg, borderColor: colors.border || "transparent" },
+              !isExpanded && styles.sourcePillCollapsed,
+              activeSource === "jiotv" && { borderColor: jioBadge },
+            ]}
+            focusedStyle={{
+              borderColor: focusRing,
+              backgroundColor: colors.card || sourcePillBg,
+            }}
+          >
+            {isExpanded ? (
+              <View style={styles.sourcePillRow}>
+                <Text
+                  style={[
+                    styles.sourceLabel,
+                    { color: activeSource === "iptv" ? colors.text : inactiveSourceColor },
+                  ]}
+                >
+                  IPTV
+                </Text>
+                <Text style={[styles.sourceDivider, { color: inactiveSourceColor }]}>|</Text>
+                <Text
+                  style={[
+                    styles.sourceLabel,
+                    { color: activeSource === "jiotv" ? jioBadge : inactiveSourceColor },
+                  ]}
+                >
+                  JioTV
+                </Text>
+              </View>
+            ) : (
+              <Text
+                style={[
+                  styles.sourceBadgeText,
+                  { color: activeSource === "jiotv" ? jioBadge : colors.text },
+                ]}
+              >
+                {activeSource === "jiotv" ? "JTV" : "M3U"}
+              </Text>
+            )}
+          </TVFocusable>
+        )}
+
         <View style={styles.navItemsContainer}>
           {state.routes.map((route: any, index: number) => {
             const { options } = descriptors[route.key];
             const label = options.title !== undefined ? options.title : route.name;
             const isTabActive = state.index === index;
-            const isItemSpatialFocused = isExpanded && sidebarIndex === index;
+            const isItemSpatialFocused =
+              isExpanded && sidebarFocusSlot === "tabs" && sidebarIndex === index;
 
             const Icon = icons[route.name as keyof typeof icons] || Tv2;
 
             const onPress = () => {
               clearBlurTimer();
+              setSidebarFocusSlot("tabs");
               setSidebarIndex(index);
               const event = navigation.emit({
                 type: "tabPress",
@@ -211,9 +310,9 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
             };
 
             const itemHighlightColor = isItemSpatialFocused
-              ? colors.primary
+              ? focusRing
               : isTabActive
-              ? colors.primary
+              ? focusRing
               : colors.text;
 
             return (
@@ -223,6 +322,9 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 }}
                 key={route.key}
                 testID={`sidebar-nav-${route.name}`}
+                accessibilityRole="tab"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: isTabActive || isItemSpatialFocused }}
                 onPress={onPress}
                 onFocus={() => handleSidebarFocus(index)}
                 onBlur={handleSidebarBlur}
@@ -230,11 +332,11 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 style={[
                   styles.navItem,
                   !isExpanded && styles.navItemCollapsed,
-                  isTabActive && { backgroundColor: "rgba(255, 179, 56, 0.12)" },
+                  isTabActive && { backgroundColor: "rgba(224, 161, 56, 0.12)" },
                 ]}
                 focusedStyle={{
-                  borderColor: colors.primary,
-                  backgroundColor: "rgba(255, 179, 56, 0.16)",
+                  borderColor: focusRing,
+                  backgroundColor: "rgba(224, 161, 56, 0.16)",
                 }}
               >
                 <View style={[styles.navItemContent, !isExpanded && styles.navItemContentCollapsed]}>
@@ -256,6 +358,19 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
           })}
         </View>
       </View>
+
+      <JioTVLoginModal
+        visible={loginModalVisible}
+        onSuccess={() => {
+          setLoginModalVisible(false);
+          setActiveSource("jiotv");
+          collapseSidebar();
+        }}
+        onCancel={() => {
+          setLoginModalVisible(false);
+          setActiveSource("iptv");
+        }}
+      />
     </>
   );
 }
@@ -284,28 +399,57 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     zIndex: 100,
-    paddingVertical: TV_SAFE_MARGIN_Y,
-    paddingLeft: 16,
+    paddingVertical: OVERSCAN_Y,
+    paddingLeft: OVERSCAN_X,
     alignItems: "stretch",
     overflow: "visible",
   },
   logoContainer: {
-    height: 40,
+    height: 36,
     width: "100%",
     justifyContent: "center",
     alignItems: "flex-start",
-    paddingHorizontal: 8,
-    marginBottom: 14,
+    paddingHorizontal: 6,
+    marginBottom: 8,
   },
   logoText: {
     fontSize: 16,
     fontWeight: "bold",
     letterSpacing: 0.5,
   },
+  sourcePill: {
+    height: 40,
+    borderRadius: 10,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 10,
+    paddingHorizontal: 8,
+    borderWidth: 2.5,
+    borderColor: "transparent",
+  },
+  sourcePillCollapsed: {
+    paddingHorizontal: 2,
+  },
+  sourcePillRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  sourceLabel: {
+    fontSize: TV_TYPOGRAPHY?.minFloor ?? 14,
+    fontWeight: "700",
+  },
+  sourceDivider: {
+    fontSize: TV_TYPOGRAPHY?.minFloor ?? 14,
+  },
+  sourceBadgeText: {
+    fontSize: TV_TYPOGRAPHY?.minFloor ?? 14,
+    fontWeight: "700",
+  },
   navItemsContainer: {
     flex: 1,
     width: "100%",
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
     gap: 8,
     overflow: "visible",
   },

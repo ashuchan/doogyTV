@@ -66,6 +66,8 @@ describe("services/jiotv-adapter (.ts and .web.ts)", () => {
     expect(await w.getEpg("173")).toEqual({ isStale: true, programs: [] });
     expect(await w.refreshEpg("173")).toEqual({ isStale: true, programs: [] });
     expect(await w.tuneChannel("173")).toBe(false);
+    expect(await w.tunePreview("173")).toBe(false);
+    expect(await w.stopPreview("173")).toBe(false);
     expect(await w.stopPlayback()).toBe(false);
     expect(await w.getDiagnostics()).toEqual({ events: [], counters: {} });
     expect(await w.resetQuarantine()).toBe(false);

@@ -6,7 +6,9 @@ import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore } from "@/store/playlist-store";
 import { useFavoritesStore } from "@/store/favorites-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { ChannelListItem } from "@/components/ChannelListItem";
 import { Footer } from "@/components/Footer";
@@ -22,6 +24,7 @@ export default function FavoritesScreen() {
   const { colors } = useTheme();
   const playlists = usePlaylistStore((s) => s.playlists);
   const favorites = useFavoritesStore((s) => s.favorites);
+  const jioChannelById = useJioTVStore((s) => s.channelById);
   const activeZone = useTVNavigationStore((s) => s.activeZone);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
@@ -41,12 +44,20 @@ export default function FavoritesScreen() {
   const isAnyModalOpen = menuModalVisible || groupModalVisible;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
-  const favoriteChannels = useMemo(() => {
-    const all = safePlaylists.flatMap((playlist) =>
-      Array.isArray(playlist?.channels) ? playlist.channels : []
-    );
-    return all.filter((channel) => favorites.includes(channel.id));
-  }, [safePlaylists, favorites]);
+  const m3uById = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const playlist of safePlaylists) {
+      if (!Array.isArray(playlist?.channels)) continue;
+      for (const ch of playlist.channels) {
+        map.set(ch.id, ch);
+      }
+    }
+    return map;
+  }, [safePlaylists]);
+  const favoriteChannels = useMemo(
+    () => resolveUnifiedChannelsByIds(favorites, m3uById, jioChannelById),
+    [favorites, m3uById, jioChannelById]
+  );
 
   useEffect(() => {
     if (favoriteChannels.length === 0) {
@@ -58,9 +69,14 @@ export default function FavoritesScreen() {
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
+      const target = favoriteChannels.find((c) => c.id === channelId);
+      if (target?.isOrphanedJioTV) {
+        router.push("/settings");
+        return;
+      }
       router.push(`/player?id=${channelId}`);
     },
-    [router]
+    [router, favoriteChannels]
   );
 
   const isNavActive =

@@ -5,8 +5,10 @@ import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
+import { getJioTVAdapter } from "@/services/jiotv-adapter";
 import {
   Plus,
   Moon,
@@ -16,12 +18,18 @@ import {
   Info,
   ChevronRight,
   Clock,
+  Tv2,
+  LogIn,
+  LogOut,
+  ShieldAlert,
+  Activity,
 } from "lucide-react-native";
 import { Footer } from "@/components/Footer";
 import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize, getSpacing } from "@/utils/tv-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 import { TVConfirmModal } from "@/components/TVConfirmModal";
+import { JioTVLoginModal } from "@/components/JioTVLoginModal";
 import { Playlist } from "@/types/playlist";
 
 interface SettingsRow {
@@ -38,8 +46,27 @@ export default function SettingsScreen() {
   const loading = usePlaylistStore((s) => s.loading);
   const activeZone = useTVNavigationStore((s) => s.activeZone);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
+  const setActiveSource = useTVNavigationStore((s) => s.setActiveSource);
+  const activeSource = useTVNavigationStore((s) => s.activeSource);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
-  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const topScope = useTVNavigationStore(
+    (s) => s.focusScopeStack[s.focusScopeStack.length - 1]
+  );
+
+  const jioEnabled = useJioTVStore((s) => s.enabled);
+  const jioAuthState = useJioTVStore((s) => s.authState);
+  const jioMaskedMobile = useJioTVStore((s) => s.maskedMobile);
+  const jioQuarantined = useJioTVStore((s) => s.quarantined);
+  const jioForceWidevineL3 = useJioTVStore((s) => s.forceWidevineL3);
+  const jioIsLowRam = useJioTVStore((s) => s.isLowRamDevice);
+  const jioPreviewEnabled = useJioTVStore((s) => s.previewEnabled);
+  const jioSyncing = useJioTVStore((s) => s.syncing);
+  const jioSetEnabled = useJioTVStore((s) => s.setEnabled);
+  const jioSetPreviewEnabled = useJioTVStore((s) => s.setPreviewEnabled);
+  const jioRefreshStatus = useJioTVStore((s) => s.refreshStatus);
+  const jioSyncCatalog = useJioTVStore((s) => s.syncCatalog);
+  const jioResetDrmPreference = useJioTVStore((s) => s.resetDrmPreference);
+  const jioResetQuarantine = useJioTVStore((s) => s.resetQuarantine);
   const isScreenFocused = useIsFocused();
 
   const isDarkMode = theme === "dark";
@@ -49,8 +76,25 @@ export default function SettingsScreen() {
   const [focusedRow, setFocusedRow] = useState(0);
   const [focusedCol, setFocusedCol] = useState(0);
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<Playlist | null>(null);
+  const [jioLoginVisible, setJioLoginVisible] = useState(false);
+  const [signOutConfirmVisible, setSignOutConfirmVisible] = useState(false);
+  const [diagEventCount, setDiagEventCount] = useState<number | null>(null);
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
+
+  const refreshDiagnostics = () => {
+    getJioTVAdapter()
+      .getDiagnostics()
+      .then((snap) => setDiagEventCount(snap.events.length))
+      .catch(() => setDiagEventCount(0));
+  };
+
+  useEffect(() => {
+    if (isScreenFocused && jioEnabled) {
+      jioRefreshStatus();
+      refreshDiagnostics();
+    }
+  }, [isScreenFocused, jioEnabled, jioRefreshStatus]);
 
   const handleAddPlaylist = () => router.push("/settings/add-playlist");
   const handleAbout = () => router.push("/settings/about");
@@ -60,6 +104,33 @@ export default function SettingsScreen() {
     resetToDefaultPlaylist();
     fetchPlaylists(DEFAULT_DEMO_PLAYLIST.id);
   };
+
+  const handleToggleJioTV = () => {
+    if (jioEnabled) {
+      jioSetEnabled(false);
+      if (activeSource === "jiotv") {
+        setActiveSource("iptv");
+      }
+    } else {
+      jioSetEnabled(true);
+      jioRefreshStatus();
+      refreshDiagnostics();
+    }
+  };
+
+  const handleToggleJioPreview = () => {
+    if (jioIsLowRam) return;
+    jioSetPreviewEnabled(!jioPreviewEnabled);
+  };
+
+  const jioAccountStatusText =
+    jioAuthState === "LOGGED_IN"
+      ? `Signed in: ${jioMaskedMobile || "+91 ••••••"}`
+      : jioAuthState === "REAUTH_REQUIRED"
+      ? "Session expired — sign in again"
+      : jioAuthState === "VAULT_UNAVAILABLE"
+      ? "Secure storage unavailable"
+      : "Not signed in";
 
   const navRows: SettingsRow[] = useMemo(() => {
     const rows: SettingsRow[] = [
@@ -80,8 +151,64 @@ export default function SettingsScreen() {
     }
     rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
     rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
+
+    // Append JioTV Mode rows strictly AFTER About so existing row indices stay intact
+    rows.push({ actions: [{ id: "jiotv-toggle", onPress: handleToggleJioTV }] });
+    if (jioEnabled) {
+      rows.push({
+        actions: [
+          {
+            id: "jiotv-auth",
+            onPress: () =>
+              jioAuthState === "LOGGED_IN"
+                ? setSignOutConfirmVisible(true)
+                : setJioLoginVisible(true),
+          },
+        ],
+      });
+      rows.push({
+        actions: [{ id: "jiotv-sync", onPress: () => !jioSyncing && jioSyncCatalog() }],
+      });
+      rows.push({
+        actions: [{ id: "jiotv-preview", onPress: handleToggleJioPreview }],
+      });
+      if (jioForceWidevineL3) {
+        rows.push({
+          actions: [{ id: "jiotv-reset-drm", onPress: () => jioResetDrmPreference() }],
+        });
+      }
+      if (jioQuarantined) {
+        rows.push({
+          actions: [{ id: "jiotv-reset-quarantine", onPress: () => jioResetQuarantine() }],
+        });
+      }
+      rows.push({
+        actions: [{ id: "jiotv-diagnostics", onPress: refreshDiagnostics }],
+      });
+    }
     return rows;
-  }, [safePlaylists, loading, toggleTheme, resetToDefaultPlaylist, fetchPlaylists]);
+  }, [
+    safePlaylists,
+    loading,
+    toggleTheme,
+    resetToDefaultPlaylist,
+    fetchPlaylists,
+    jioEnabled,
+    jioAuthState,
+    jioSyncing,
+    jioIsLowRam,
+    jioPreviewEnabled,
+    jioForceWidevineL3,
+    jioQuarantined,
+    activeSource,
+    jioSetEnabled,
+    jioSetPreviewEnabled,
+    jioSyncCatalog,
+    jioResetDrmPreference,
+    jioResetQuarantine,
+    jioRefreshStatus,
+    setActiveSource,
+  ]);
 
   useEffect(() => {
     if (focusedRow >= navRows.length) {
@@ -96,8 +223,10 @@ export default function SettingsScreen() {
     isTV &&
     isScreenFocused &&
     activeZone === "content" &&
-    focusScopeStackLength === 0 &&
-    !pendingDeletePlaylist;
+    topScope === undefined &&
+    !pendingDeletePlaylist &&
+    !jioLoginVisible &&
+    !signOutConfirmVisible;
 
   const isFocusedId = (id: string) => {
     if (!isNavActive) return false;
@@ -485,6 +614,7 @@ export default function SettingsScreen() {
                       <View style={styles.playlistActions}>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`refresh-${playlist.id}`)}
+                          accessibilityLabel={`Refresh playlist ${playlist.name || "Unnamed"}`}
                           style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => fetchPlaylists(playlist.id)}
                           disabled={loading}
@@ -496,6 +626,7 @@ export default function SettingsScreen() {
                         </TVFocusable>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
+                          accessibilityLabel={`Delete playlist ${playlist.name || "Unnamed"}`}
                           style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => setPendingDeletePlaylist(playlist)}
                         >
@@ -558,6 +689,8 @@ export default function SettingsScreen() {
                     </View>
                     <View style={styles.playlistActions}>
                       <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Refresh playlist ${playlist.name || "Unnamed"}`}
                         style={styles.playlistAction}
                         onPress={() => fetchPlaylists(playlist.id)}
                         disabled={loading}
@@ -568,6 +701,8 @@ export default function SettingsScreen() {
                         />
                       </Pressable>
                       <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete playlist ${playlist.name || "Unnamed"}`}
                         style={styles.playlistAction}
                         onPress={() => setPendingDeletePlaylist(playlist)}
                       >
@@ -594,6 +729,244 @@ export default function SettingsScreen() {
             handleAbout
           )}
 
+          {/* JioTV Mode Section (placed after About to preserve existing D-pad row indices) */}
+          <View
+            style={[
+              styles.section,
+              { marginTop: isTV ? 14 : 18 },
+              (isTV || isLarge) && { marginBottom: isTV ? 14 : getSpacing(18) },
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionTitle,
+                {
+                  color: colors.text,
+                  fontSize: isTV ? getFontSize(18) : isLarge ? getFontSize(20) : 18,
+                  marginBottom: isTV ? 6 : isLarge ? 10 : 12,
+                },
+              ]}
+            >
+              JioTV Mode
+            </Text>
+
+            <Text
+              style={[
+                styles.jioDisclosureText,
+                {
+                  color: colors.textSecondary,
+                  fontSize: isTV ? getFontSize(14) : 14,
+                },
+              ]}
+            >
+              Unofficial JioTV integration using your own Jio mobile OTP on any Indian network. Subject to JioTV terms; credentials stay encrypted on this device.
+            </Text>
+
+            {isTV ? (
+              <TVFocusable
+                testID="jiotv-toggle-row"
+                isSpatialFocused={isFocusedId("jiotv-toggle")}
+                style={[
+                  styles.settingItem,
+                  { backgroundColor: colors.card, paddingVertical: 10, paddingHorizontal: 14, marginBottom: 8 },
+                ]}
+                onPress={handleToggleJioTV}
+              >
+                <View style={styles.settingContent}>
+                  <Tv2 size={20} color={colors.primary} style={styles.settingIcon} />
+                  <Text style={[styles.settingText, { color: colors.text, fontSize: getFontSize(15) }]}>
+                    Enable JioTV Mode: {jioEnabled ? "On" : "Off"}
+                  </Text>
+                </View>
+              </TVFocusable>
+            ) : (
+              <View
+                style={[
+                  styles.settingItem,
+                  { backgroundColor: colors.card, padding: isLarge ? 20 : 16, marginBottom: 8 },
+                ]}
+              >
+                <View style={styles.settingContent}>
+                  <Tv2 size={isLarge ? 24 : 20} color={colors.primary} style={styles.settingIcon} />
+                  <Text style={[styles.settingText, { color: colors.text, fontSize: isLarge ? 18 : 16 }]}>
+                    Enable JioTV Mode
+                  </Text>
+                </View>
+                <Switch
+                  value={jioEnabled}
+                  onValueChange={handleToggleJioTV}
+                  trackColor={{ false: colors.border, true: colors.primary }}
+                  thumbColor={colors.white}
+                />
+              </View>
+            )}
+
+            {jioEnabled && (
+              <>
+                <View
+                  style={[
+                    styles.settingItem,
+                    { backgroundColor: colors.card, paddingVertical: 10, paddingHorizontal: 14, marginBottom: 8 },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.jioStatusLabel, { color: colors.textSecondary, fontSize: 14 }]}>
+                      Account Status
+                    </Text>
+                    <Text
+                      testID="jiotv-account-status"
+                      style={[styles.settingText, { color: colors.text, fontSize: isTV ? getFontSize(15) : 15, fontWeight: "600" }]}
+                    >
+                      {jioAccountStatusText}
+                    </Text>
+                  </View>
+                  {isTV ? (
+                    <TVFocusable
+                      testID="jiotv-auth-btn"
+                      isSpatialFocused={isFocusedId("jiotv-auth")}
+                      style={[
+                        styles.addButton,
+                        {
+                          backgroundColor: jioAuthState === "LOGGED_IN" ? colors.error : colors.primary,
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                        },
+                      ]}
+                      focusedStyle={{ borderColor: colors.text }}
+                      onPress={() =>
+                        jioAuthState === "LOGGED_IN"
+                          ? setSignOutConfirmVisible(true)
+                          : setJioLoginVisible(true)
+                      }
+                    >
+                      {jioAuthState === "LOGGED_IN" ? (
+                        <LogOut size={16} color={colors.textInverted || "#12131C"} />
+                      ) : (
+                        <LogIn size={16} color={colors.textInverted || "#12131C"} />
+                      )}
+                      <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C", marginLeft: 6 }]}>
+                        {jioAuthState === "LOGGED_IN" ? "Sign Out" : "Sign In"}
+                      </Text>
+                    </TVFocusable>
+                  ) : (
+                    <Pressable
+                      testID="jiotv-auth-btn"
+                      style={[
+                        styles.addButton,
+                        {
+                          backgroundColor: jioAuthState === "LOGGED_IN" ? colors.error : colors.primary,
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                        },
+                      ]}
+                      onPress={() =>
+                        jioAuthState === "LOGGED_IN"
+                          ? setSignOutConfirmVisible(true)
+                          : setJioLoginVisible(true)
+                      }
+                    >
+                      <Text style={[styles.addButtonText, { color: colors.textInverted || "#12131C" }]}>
+                        {jioAuthState === "LOGGED_IN" ? "Sign Out" : "Sign In"}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+
+                {renderMenuButton(
+                  "jiotv-sync",
+                  <RefreshCw size={20} color={colors.primary} style={styles.settingIcon} />,
+                  jioSyncing ? "Syncing JioTV Channels..." : "Sync Channels",
+                  () => {
+                    if (!jioSyncing) {
+                      jioSyncCatalog();
+                    }
+                  }
+                )}
+
+                {isTV ? (
+                  <TVFocusable
+                    testID="jiotv-preview-row"
+                    isSpatialFocused={isFocusedId("jiotv-preview")}
+                    style={[
+                      styles.settingItem,
+                      {
+                        backgroundColor: colors.card,
+                        paddingVertical: 10,
+                        paddingHorizontal: 14,
+                        marginBottom: 8,
+                        opacity: jioIsLowRam ? 0.6 : 1,
+                      },
+                    ]}
+                    onPress={handleToggleJioPreview}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.settingText, { color: colors.text, fontSize: getFontSize(15) }]}>
+                        Browse Preview: {jioIsLowRam ? "Unavailable" : jioPreviewEnabled ? "On" : "Off"}
+                      </Text>
+                      {jioIsLowRam && (
+                        <Text style={{ color: colors.textSecondary, fontSize: 14, marginTop: 2 }}>
+                          Disabled on low-RAM TV devices to save memory
+                        </Text>
+                      )}
+                    </View>
+                  </TVFocusable>
+                ) : (
+                  <View
+                    style={[
+                      styles.settingItem,
+                      { backgroundColor: colors.card, padding: isLarge ? 20 : 16, marginBottom: 8 },
+                    ]}
+                  >
+                    <View style={{ flex: 1, marginRight: 8 }}>
+                      <Text style={[styles.settingText, { color: colors.text, fontSize: isLarge ? 18 : 16 }]}>
+                        Browse Preview
+                      </Text>
+                      {jioIsLowRam && (
+                        <Text style={{ color: colors.textSecondary, fontSize: 14, marginTop: 2 }}>
+                          Disabled on low-RAM TV devices
+                        </Text>
+                      )}
+                    </View>
+                    <Switch
+                      value={!jioIsLowRam && jioPreviewEnabled}
+                      disabled={jioIsLowRam}
+                      onValueChange={handleToggleJioPreview}
+                      trackColor={{ false: colors.border, true: colors.primary }}
+                      thumbColor={colors.white}
+                    />
+                  </View>
+                )}
+
+                {jioForceWidevineL3 &&
+                  renderMenuButton(
+                    "jiotv-reset-drm",
+                    <ShieldAlert size={20} color={colors.primary} style={styles.settingIcon} />,
+                    "Reset DRM Preference",
+                    () => {
+                      jioResetDrmPreference();
+                    }
+                  )}
+
+                {jioQuarantined &&
+                  renderMenuButton(
+                    "jiotv-reset-quarantine",
+                    <ShieldAlert size={20} color={colors.error} style={styles.settingIcon} />,
+                    "Reset Quarantine",
+                    () => {
+                      jioResetQuarantine();
+                    }
+                  )}
+
+                {renderMenuButton(
+                  "jiotv-diagnostics",
+                  <Activity size={20} color={colors.textSecondary} style={styles.settingIcon} />,
+                  `Diagnostics (${diagEventCount ?? 0} events)`,
+                  refreshDiagnostics
+                )}
+              </>
+            )}
+          </View>
+
           <Footer />
         </ScrollView>
       </ResponsiveLayout>
@@ -612,6 +985,30 @@ export default function SettingsScreen() {
           }
           setPendingDeletePlaylist(null);
         }}
+      />
+
+      <TVConfirmModal
+        visible={signOutConfirmVisible}
+        title="Sign Out of JioTV?"
+        message="This clears your encrypted session and cached catalog. Your favorites and custom groups are kept."
+        confirmLabel="Sign Out"
+        cancelLabel="Cancel"
+        variant="danger"
+        onCancel={() => setSignOutConfirmVisible(false)}
+        onConfirm={() => {
+          setSignOutConfirmVisible(false);
+          useJioTVStore.getState().logout();
+        }}
+      />
+
+      <JioTVLoginModal
+        visible={jioLoginVisible}
+        onSuccess={() => {
+          setJioLoginVisible(false);
+          jioRefreshStatus();
+          refreshDiagnostics();
+        }}
+        onCancel={() => setJioLoginVisible(false)}
       />
     </SafeAreaView>
   );
@@ -727,5 +1124,14 @@ const styles = StyleSheet.create({
   menuContent: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  jioDisclosureText: {
+    fontSize: 14,
+    lineHeight: 19,
+    marginBottom: 10,
+  },
+  jioStatusLabel: {
+    fontSize: 14,
+    marginBottom: 2,
   },
 });

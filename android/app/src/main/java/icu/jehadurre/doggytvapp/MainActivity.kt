@@ -23,14 +23,38 @@ import icu.jehadurre.jiotv.JioTVKeyBridge
 import icu.jehadurre.jiotv.SecureScreenHost
 
 class MainActivity : ReactActivity(), SecureScreenHost {
+  private var secureScreenOwners = 0
+
   override fun setSecureScreen(enabled: Boolean) {
     runOnUiThread {
-      if (enabled && !BuildConfig.ALLOW_E2E_SCREENCAP) {
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      } else {
-        window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      if (enabled) {
+        secureScreenOwners += 1
+      } else if (secureScreenOwners > 0) {
+        secureScreenOwners -= 1
       }
+      applySecureScreenFlag()
     }
+  }
+
+  override fun clearSecureScreen() {
+    runOnUiThread {
+      secureScreenOwners = 0
+      applySecureScreenFlag()
+    }
+  }
+
+  private fun applySecureScreenFlag() {
+    if (secureScreenOwners > 0 && !BuildConfig.ALLOW_E2E_SCREENCAP) {
+      window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+  }
+
+  override fun onDestroy() {
+    secureScreenOwners = 0
+    window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    super.onDestroy()
   }
   override fun onCreate(savedInstanceState: Bundle?) {
     // @generated begin expo-splashscreen - expo prebuild (DO NOT MODIFY) sync-f3ff59a738c56c9a6119210cb55f0b613eb8b6af
