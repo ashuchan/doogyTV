@@ -84,6 +84,19 @@ export function AddToGroupModal({
     return undefined;
   }, [isOpen, pushFocusScope, popFocusScope]);
 
+  const isTV = isTVDevice() || isGoogleTV();
+
+  useEffect(() => {
+    if (!isOpen || !isTV) return undefined;
+    const sub = Keyboard.addListener("keyboardDidHide", () => {
+      inputRef.current?.blur();
+      editInputRef.current?.blur();
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isOpen, isTV]);
+
   // Clamp focus target and edit state when groups change
   useEffect(() => {
     if (editingGroupId && !groups.some((g) => g.id === editingGroupId)) {
@@ -304,7 +317,6 @@ export function AddToGroupModal({
     },
   });
 
-  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const inverted = colors.textInverted || "#12131C";
   const dangerColor = colors.error || "#E86E6E";
@@ -597,7 +609,7 @@ export function AddToGroupModal({
               <Text
                 style={[
                   styles.title,
-                  { color: colors.text, fontSize: isTV || isLarge ? getFontSize(20) : 17 },
+                  { color: colors.text, fontSize: isTV || isLarge ? getFontSize(18) : 17 },
                 ]}
                 numberOfLines={1}
               >
@@ -619,10 +631,10 @@ export function AddToGroupModal({
                       color: colors.text,
                       borderColor: isTV && focusTarget === "input" ? colors.primary : colors.border,
                       borderWidth: isTV && focusTarget === "input" ? 2.5 : 1,
-                      fontSize: isTV || isLarge ? getFontSize(15) : 14,
+                      fontSize: isTV || isLarge ? getFontSize(14) : 14,
                     },
                   ]}
-                  placeholder="New group name (e.g. Sports, Cartoons)..."
+                  placeholder="New group (e.g. Sports)"
                   placeholderTextColor={colors.textSecondary}
                   value={newGroupName}
                   onChangeText={setNewGroupName}
@@ -756,17 +768,17 @@ const styles = StyleSheet.create({
   },
   dialog: {
     width: "100%",
-    maxWidth: 540,
+    maxWidth: 500,
     maxHeight: "88%",
-    borderRadius: 20,
+    borderRadius: 16,
     borderWidth: 1.5,
-    padding: 20,
+    padding: 18,
   },
   header: {
-    marginBottom: 14,
+    marginBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(255, 255, 255, 0.08)",
-    paddingBottom: 10,
+    paddingBottom: 8,
   },
   badge: {
     alignSelf: "flex-start",
@@ -842,13 +854,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
     borderWidth: 1.5,
   },
   iconActionButton: {
-    padding: 10,
+    padding: 8,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",

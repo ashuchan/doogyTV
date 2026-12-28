@@ -94,8 +94,8 @@ export function getTVFocusProperties(isDefault: boolean = false) {
 
 export const TV_SAFE_MARGIN_X = 40;
 export const TV_SAFE_MARGIN_Y = 24;
-export const TV_SIDEBAR_COLLAPSED_WIDTH = 84;
-export const TV_SIDEBAR_EXPANDED_WIDTH = 236;
+export const TV_SIDEBAR_COLLAPSED_WIDTH = 64;
+export const TV_SIDEBAR_EXPANDED_WIDTH = 208;
 
 // Zero-blur single-pass focus stroke definition
 export const tvFocusStroke = {
@@ -112,29 +112,29 @@ export const tvStyles = {
     borderRadius: 12,
   },
   
-  // Larger text for TV viewing distance
+  // Balanced TV text sizes for 960x540dp canvas
   text: {
-    fontSize: 16,
+    fontSize: 15,
   },
   
   title: {
-    fontSize: 26,
+    fontSize: 22,
     fontWeight: "bold",
   },
   
-  // Larger touch targets for remote navigation
+  // Remote-friendly target sizes for TV navigation
   touchable: {
-    minHeight: 56,
-    minWidth: 56,
-    padding: 14,
-    margin: 6,
+    minHeight: 44,
+    minWidth: 44,
+    padding: 10,
+    margin: 4,
   },
   
   // Card styles optimized for TV
   card: {
-    padding: 12,
-    margin: 8,
-    borderRadius: 16,
+    padding: 10,
+    margin: 6,
+    borderRadius: 12,
   },
 };
 
@@ -143,19 +143,20 @@ export function getPlatformStyles(tvStyle: any, mobileStyle: any) {
   return isTVDevice() || isGoogleTV() ? tvStyle : mobileStyle;
 }
 
-// Calculate appropriate font size based on platform with TV 10-foot floors
+// Calculate appropriate font size using monotonic 1.0x TV scale on 960x540dp with 14dp floor
 export function getFontSize(baseFontSize: number): number {
   if (isTVDevice() || isGoogleTV()) {
-    if (baseFontSize >= 24) return Math.min(Math.round(baseFontSize * 1.2), 32);
-    if (baseFontSize >= 16) return Math.min(Math.round(baseFontSize * 1.2), 24);
-    return Math.max(Math.round(baseFontSize * 1.2), 14);
+    if (baseFontSize >= 24) return Math.min(baseFontSize, 26);
+    if (baseFontSize >= 20) return Math.min(baseFontSize, 22);
+    return Math.max(baseFontSize, 14);
   }
-  return isLargeScreen() ? baseFontSize * 1.25 : baseFontSize;
+  return isLargeScreen() ? Math.round(baseFontSize * 1.15) : baseFontSize;
 }
 
-// Calculate appropriate spacing based on platform
+// Calculate appropriate spacing without double-scaling on 960x540dp TV canvas
 export function getSpacing(baseSpacing: number): number {
-  return isTVDevice() || isGoogleTV() || isLargeScreen() ? baseSpacing * 1.5 : baseSpacing;
+  if (isTVDevice() || isGoogleTV()) return baseSpacing;
+  return isLargeScreen() ? Math.round(baseSpacing * 1.25) : baseSpacing;
 }
 
 // Get grid column count based on screen size
