@@ -320,4 +320,53 @@ class JioTVApiClientTest {
     assertEquals(3012, JioTVApiClient.extractUpstreamCode("""{"code":3012}""".toByteArray()))
     assertNull(JioTVApiClient.extractUpstreamCode(ByteArray(0)))
   }
+
+  @Test
+  fun jsonNullAndEmptyFields_neverCorruptTokensAndGetUrl401FallsBackToExchangeToken() {
+    // optNonBlankString treats missing, null, and blank values as null.
+    val sampleJson = JSONObject("""{"a":null,"b":"","c":"   ","d":" ok "}""")
+    assertNull(JioTVApiClient.optNonBlankString(sampleJson, "missing"))
+    assertNull(JioTVApiClient.optNonBlankString(sampleJson, "a"))
+    assertNull(JioTVApiClient.optNonBlankString(sampleJson, "b"))
+    assertNull(JioTVApiClient.optNonBlankString(sampleJson, "c"))
+    assertEquals("ok", JioTVApiClient.optNonBlankString(sampleJson, "d"))
+
+    // verifyOtp with authToken: null falls back to accessToken; uid: null falls back to subscriberId; refreshToken: null becomes "".
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"ssoToken":"sso-ok","authToken":null,"accessToken":"acc-fallback","refreshToken":null,"sessionAttributes":{"user":{"subscriberId":"sub-1","unique":null,"uid":null}}}"""
+      )
+    )
+    val tokens = client.verifyOtp("9876543210", "123456".toCharArray(), coordinator)
+    assertEquals("acc-fallback", tokens.accessToken)
+    assertEquals("sso-ok", tokens.ssoToken)
+    assertEquals("", tokens.refreshToken)
+    assertEquals("sub-1", tokens.crmId)
+    assertEquals("", tokens.uniqueId)
+    assertEquals("sub-1", tokens.userId)
+
+    // refreshAccessToken preserves existing refreshToken when response contains null or "".
+    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"authToken":null,"accessToken":"acc-r2","refreshToken":""}"""))
+    val seeded = tokens.copy(refreshToken = "ref-keep")
+    val refreshed = client.refreshAccessToken(seeded)
+    assertNotNull(refreshed)
+    assertEquals("acc-r2", refreshed!!.accessToken)
+    assertEquals("ref-keep", refreshed.refreshToken)
+
+    // End-to-end geturl 401 -> refreshtoken fails -> otpRefresh -> exchangetoken (with null ssoToken/refreshToken) -> retry geturl 200.
+    vault.saveIfEpochMatches(seeded, vault.currentEpoch())
+    server.enqueue(MockResponse().setResponseCode(401))
+    server.enqueue(MockResponse().setResponseCode(401))
+    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"authToken":null,"accessToken":"acc-exchanged","ssoToken":null,"refreshToken":""}"""))
+    server.enqueue(
+      MockResponse().setResponseCode(200)
+        .setBody("""{"code":200,"result":"https://jiotv.cdn.jio.com/live/173.m3u8?__hdnea__=st=1~exp=1700000090~hmac=ok"}""")
+    )
+    val stream = coordinator.getActiveStreamBlocking("173")
+    assertEquals("173", stream.channelId)
+    assertEquals("acc-exchanged", vault.getCachedTokens()?.accessToken)
+    assertEquals("sso-ok", vault.getCachedTokens()?.ssoToken)
+    assertEquals("ref-keep", vault.getCachedTokens()?.refreshToken)
+  }
 }

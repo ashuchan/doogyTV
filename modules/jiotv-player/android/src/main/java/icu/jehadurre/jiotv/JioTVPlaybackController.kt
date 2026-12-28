@@ -10,6 +10,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -53,14 +55,30 @@ object JioTVPlaybackController {
   var isQuarantined: Boolean = false
     private set
 
+  @Volatile
   private var exoPlayer: ExoPlayer? = null
+  @Volatile
   private var mediaSession: MediaSession? = null
+  @Volatile
   private var currentSurfaceView: SurfaceView? = null
+  @Volatile
   private var currentDrmManager: DrmSessionManager? = null
+  @Volatile
   private var currentMediaDrm: FrameworkMediaDrm? = null
+  @Volatile
   private var currentChannelId: String? = null
+  @Volatile
   private var audioFocusRequest: AudioFocusRequest? = null
+  @Volatile
   private var audioManager: AudioManager? = null
+
+  private fun runOnMain(block: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      block()
+    } else {
+      Handler(Looper.getMainLooper()).post(block)
+    }
+  }
 
   fun nextViewToken(): Long = viewTokenSeq.incrementAndGet()
 
@@ -133,15 +151,20 @@ object JioTVPlaybackController {
       if (token < cur) return
       if (activeViewToken.compareAndSet(cur, token)) break
     }
-    currentSurfaceView = surfaceView
-    exoPlayer?.setVideoSurfaceView(surfaceView)
+    runOnMain {
+      if (activeViewToken.get() != token) return@runOnMain
+      currentSurfaceView = surfaceView
+      exoPlayer?.setVideoSurfaceView(surfaceView)
+    }
   }
 
   fun detachSurface(token: Long, surfaceView: SurfaceView) {
-    if (activeViewToken.get() == token) {
-      exoPlayer?.clearVideoSurfaceView(surfaceView)
-      if (currentSurfaceView === surfaceView) {
-        currentSurfaceView = null
+    runOnMain {
+      if (activeViewToken.get() == token) {
+        exoPlayer?.clearVideoSurfaceView(surfaceView)
+        if (currentSurfaceView === surfaceView) {
+          currentSurfaceView = null
+        }
       }
     }
   }
@@ -313,39 +336,87 @@ object JioTVPlaybackController {
     currentMediaDrm = null
   }
 
+  internal fun tuneIfCurrent(
+    context: Context,
+    channelId: String,
+    stream: JioStreamDescriptor,
+    expectedGen: Long,
+    currentGen: () -> Long,
+    expectedEpoch: Long,
+    currentEpoch: () -> Long,
+    tokenProvider: (String, Long) -> JioStreamDescriptor,
+    authHeadersProvider: () -> Map<String, String>,
+    refreshAuthOnUnauthorized: () -> Boolean,
+    loadErrorPolicy: JioLoadErrorHandlingPolicy,
+    onApplied: ((Boolean) -> Unit)? = null
+  ) {
+    runOnMain {
+      if (isQuarantined || expectedGen != currentGen() || expectedEpoch != currentEpoch()) {
+        onApplied?.invoke(false)
+        return@runOnMain
+      }
+      val source = buildMediaSource(
+        stream = stream,
+        tokenProvider = tokenProvider,
+        authHeadersProvider = authHeadersProvider,
+        refreshAuthOnUnauthorized = refreshAuthOnUnauthorized,
+        loadErrorPolicy = loadErrorPolicy
+      )
+      val player = ensurePlayer(context)
+      setCurrentChannelId(channelId)
+      requestAudioFocus(context) {}
+      player.setMediaSource(source)
+      player.prepare()
+      player.playWhenReady = true
+      onApplied?.invoke(true)
+    }
+  }
+
   fun setPlayWhenReady(play: Boolean): Boolean {
-    val player = exoPlayer ?: return false
-    player.playWhenReady = play
+    if (exoPlayer == null) return false
+    runOnMain {
+      val player = exoPlayer ?: return@runOnMain
+      player.playWhenReady = play
+    }
     return true
   }
 
   fun setMuted(muted: Boolean): Boolean {
-    val player = exoPlayer ?: return false
-    player.volume = if (muted) 0f else 1f
+    if (exoPlayer == null) return false
+    runOnMain {
+      val player = exoPlayer ?: return@runOnMain
+      player.volume = if (muted) 0f else 1f
+    }
     return true
   }
 
   fun selectAudioLanguage(language: String?): Boolean {
-    val player = exoPlayer ?: return false
-    val builder = player.trackSelectionParameters.buildUpon()
-    if (language.isNullOrBlank()) {
-      builder.setPreferredAudioLanguage(null)
-    } else {
-      builder.setPreferredAudioLanguage(language)
+    if (exoPlayer == null) return false
+    runOnMain {
+      val player = exoPlayer ?: return@runOnMain
+      val builder = player.trackSelectionParameters.buildUpon()
+      if (language.isNullOrBlank()) {
+        builder.setPreferredAudioLanguage(null)
+      } else {
+        builder.setPreferredAudioLanguage(language)
+      }
+      player.trackSelectionParameters = builder.build()
     }
-    player.trackSelectionParameters = builder.build()
     return true
   }
 
   fun selectVideoQuality(maxHeightPx: Int): Boolean {
-    val player = exoPlayer ?: return false
-    val builder = player.trackSelectionParameters.buildUpon()
-    if (maxHeightPx <= 0) {
-      builder.clearVideoSizeConstraints()
-    } else {
-      builder.setMaxVideoSize(Int.MAX_VALUE, maxHeightPx)
+    if (exoPlayer == null) return false
+    runOnMain {
+      val player = exoPlayer ?: return@runOnMain
+      val builder = player.trackSelectionParameters.buildUpon()
+      if (maxHeightPx <= 0) {
+        builder.clearVideoSizeConstraints()
+      } else {
+        builder.setMaxVideoSize(Int.MAX_VALUE, maxHeightPx)
+      }
+      player.trackSelectionParameters = builder.build()
     }
-    player.trackSelectionParameters = builder.build()
     return true
   }
 
@@ -386,7 +457,7 @@ object JioTVPlaybackController {
     audioFocusRequest = null
   }
 
-  fun stopPlayback() {
+  private fun stopPlaybackOnMain() {
     exoPlayer?.stop()
     exoPlayer?.clearMediaItems()
     releaseCurrentDrmManager()
@@ -394,14 +465,22 @@ object JioTVPlaybackController {
     abandonAudioFocus()
   }
 
+  fun stopPlayback() {
+    runOnMain {
+      stopPlaybackOnMain()
+    }
+  }
+
   fun releaseAll() {
     clearClaimDigits()
-    stopPlayback()
-    mediaSession?.release()
-    mediaSession = null
-    exoPlayer?.release()
-    exoPlayer = null
-    currentSurfaceView = null
+    runOnMain {
+      stopPlaybackOnMain()
+      mediaSession?.release()
+      mediaSession = null
+      exoPlayer?.release()
+      exoPlayer = null
+      currentSurfaceView = null
+    }
   }
 
   fun classifyPlaybackError(error: PlaybackException): JioErrorCode = when (error.errorCode) {

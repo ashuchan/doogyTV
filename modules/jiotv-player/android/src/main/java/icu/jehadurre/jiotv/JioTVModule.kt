@@ -3,8 +3,44 @@ package icu.jehadurre.jiotv
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.util.UnstableApi
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+
+/**
+ * Converts typed JioTV exceptions (which extend IOException for Media3 compatibility)
+ * into Expo CodedException so JS receives the exact `JIO_*` enum in `err.code`
+ * without leaking raw causes or messages.
+ */
+internal fun mapJioExceptionToCodedException(t: Throwable): CodedException = when (t) {
+  is CodedException -> t
+  is JioPlanBlockedException -> CodedException(
+    JioErrorCode.JIO_PLAN_3012.name,
+    JioErrorCode.JIO_PLAN_3012.safeMessage,
+    null
+  )
+  is JioRateLimitedException -> CodedException(
+    JioErrorCode.JIO_RATE_LIMITED_429.name,
+    JioErrorCode.JIO_RATE_LIMITED_429.safeMessage,
+    null
+  )
+  is JioCodedException -> CodedException(
+    t.code.name,
+    t.code.safeMessage,
+    null
+  )
+  else -> throw t
+}
+
+internal inline fun <T> withJioCodedErrors(block: () -> T): T = try {
+  block()
+} catch (e: JioPlanBlockedException) {
+  throw mapJioExceptionToCodedException(e)
+} catch (e: JioRateLimitedException) {
+  throw mapJioExceptionToCodedException(e)
+} catch (e: JioCodedException) {
+  throw mapJioExceptionToCodedException(e)
+}
 
 /**
  * Thin Expo Modules API boundary (`JioTVPlayer`) exposing only sanitized status/enums.
@@ -137,105 +173,127 @@ class JioTVModule : Module() {
     }
 
     AsyncFunction("sendOtp") { mobile: String ->
-      val deps = ensureInitialized()
-      val cooldownSec = deps.apiClient.sendOtp(mobile, deps.coordinator)
-      mapOf("cooldownSec" to cooldownSec)
+      withJioCodedErrors {
+        val deps = ensureInitialized()
+        val cooldownSec = deps.apiClient.sendOtp(mobile, deps.coordinator)
+        mapOf("cooldownSec" to cooldownSec)
+      }
     }
 
     AsyncFunction("verifyOtp") { mobile: String, otp: String ->
-      val deps = ensureInitialized()
-      val otpChars = otp.toCharArray()
-      try {
-        deps.apiClient.verifyOtp(mobile, otpChars, deps.coordinator)
-      } finally {
-        otpChars.fill('\u0000')
+      withJioCodedErrors {
+        val deps = ensureInitialized()
+        val otpChars = otp.toCharArray()
+        try {
+          deps.apiClient.verifyOtp(mobile, otpChars, deps.coordinator)
+        } finally {
+          otpChars.fill('\u0000')
+        }
+        val status = buildStatusMap(deps.vault)
+        sendEvent("onJioTVStatus", status)
+        status
       }
-      val status = buildStatusMap(deps.vault)
-      sendEvent("onJioTVStatus", status)
-      status
     }
 
     AsyncFunction("syncCatalog") {
-      val deps = ensureInitialized()
-      val count = deps.apiClient.syncCatalog(deps.cacheDb)
-      mapOf("count" to count)
+      withJioCodedErrors {
+        val deps = ensureInitialized()
+        val count = deps.apiClient.syncCatalog(deps.cacheDb)
+        mapOf("count" to count)
+      }
     }
 
     AsyncFunction("listChannels") { category: String?, language: String?, limit: Int, offset: Int ->
-      val (_, db) = ensureInitialized()
-      db.listChannels(category, language, limit, offset).map { ch ->
-        mapOf(
-          "id" to "jiotv:${ch.channelId}",
-          "channelId" to ch.channelId,
-          "name" to ch.name,
-          "logo" to ch.logoUrl,
-          "category" to ch.category,
-          "language" to ch.language,
-          "isHd" to ch.isHd,
-          "drmType" to ch.drmType.name
-        )
+      withJioCodedErrors {
+        val (_, db) = ensureInitialized()
+        db.listChannels(category, language, limit, offset).map { ch ->
+          mapOf(
+            "id" to "jiotv:${ch.channelId}",
+            "channelId" to ch.channelId,
+            "name" to ch.name,
+            "logo" to ch.logoUrl,
+            "category" to ch.category,
+            "language" to ch.language,
+            "isHd" to ch.isHd,
+            "drmType" to ch.drmType.name
+          )
+        }
       }
     }
 
     AsyncFunction("searchChannels") { query: String, limit: Int, offset: Int, requestId: Int ->
-      val (_, db) = ensureInitialized()
-      val results = db.searchChannels(query, limit, offset).map { ch ->
-        mapOf(
-          "id" to "jiotv:${ch.channelId}",
-          "channelId" to ch.channelId,
-          "name" to ch.name,
-          "logo" to ch.logoUrl,
-          "category" to ch.category
-        )
+      withJioCodedErrors {
+        val (_, db) = ensureInitialized()
+        val results = db.searchChannels(query, limit, offset).map { ch ->
+          mapOf(
+            "id" to "jiotv:${ch.channelId}",
+            "channelId" to ch.channelId,
+            "name" to ch.name,
+            "logo" to ch.logoUrl,
+            "category" to ch.category
+          )
+        }
+        mapOf("requestId" to requestId, "channels" to results)
       }
-      mapOf("requestId" to requestId, "channels" to results)
     }
 
     AsyncFunction("getEpg") { channelId: String ->
-      val (_, db) = ensureInitialized()
-      val res = db.getEpgForChannel(channelId)
-      serializeEpg(res)
+      withJioCodedErrors {
+        val (_, db) = ensureInitialized()
+        val res = db.getEpgForChannel(channelId)
+        serializeEpg(res)
+      }
     }
 
     AsyncFunction("refreshEpg") { channelId: String ->
-      val deps = ensureInitialized()
-      val res = deps.apiClient.fetchAndCacheEpg(channelId, deps.cacheDb)
-      serializeEpg(res)
+      withJioCodedErrors {
+        val deps = ensureInitialized()
+        val res = deps.apiClient.fetchAndCacheEpg(channelId, deps.cacheDb)
+        serializeEpg(res)
+      }
     }
 
     AsyncFunction("tuneChannel") { channelId: String ->
-      if (JioTVPlaybackController.isQuarantined) {
-        throw JioCodedException(JioErrorCode.JIO_QUARANTINED)
+      withJioCodedErrors {
+        if (JioTVPlaybackController.isQuarantined) {
+          throw JioCodedException(JioErrorCode.JIO_QUARANTINED)
+        }
+        val deps = ensureInitialized()
+        val gen = deps.coordinator.advanceZapGeneration()
+        val epoch = deps.vault.currentEpoch()
+        val stream = deps.coordinator.getActiveStreamBlocking(channelId)
+        if (gen != deps.coordinator.currentZapGeneration() ||
+          epoch != deps.vault.currentEpoch() ||
+          JioTVPlaybackController.isQuarantined
+        ) {
+          return@withJioCodedErrors false
+        }
+        val ctx = appContext.reactContext ?: throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR)
+        val loadPolicy = JioLoadErrorHandlingPolicy(
+          diagnostics = JioTVPlaybackController.diagnostics,
+          isNetworkAvailable = { JioTVPlaybackController.isNetworkOnline(ctx) }
+        )
+        JioTVPlaybackController.tuneIfCurrent(
+          context = ctx,
+          channelId = channelId,
+          stream = stream,
+          expectedGen = gen,
+          currentGen = { deps.coordinator.currentZapGeneration() },
+          expectedEpoch = epoch,
+          currentEpoch = { deps.vault.currentEpoch() },
+          tokenProvider = { ch, budget -> deps.coordinator.getActiveStreamBlocking(ch, budget) },
+          authHeadersProvider = {
+            deps.vault.getCachedTokens()?.let { deps.apiClient.authHeadersFor(it) } ?: emptyMap()
+          },
+          refreshAuthOnUnauthorized = { deps.coordinator.refreshSessionBlocking() },
+          loadErrorPolicy = loadPolicy
+        )
+        true
       }
-      val deps = ensureInitialized()
-      deps.coordinator.advanceZapGeneration()
-      val stream = deps.coordinator.getActiveStreamBlocking(channelId)
-      val ctx = appContext.reactContext ?: throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR)
-      val loadPolicy = JioLoadErrorHandlingPolicy(
-        diagnostics = JioTVPlaybackController.diagnostics,
-        isNetworkAvailable = { JioTVPlaybackController.isNetworkOnline(ctx) }
-      )
-      val source = JioTVPlaybackController.buildMediaSource(
-        stream = stream,
-        tokenProvider = { ch, budget -> deps.coordinator.getActiveStreamBlocking(ch, budget) },
-        authHeadersProvider = {
-          deps.vault.getCachedTokens()?.let { deps.apiClient.authHeadersFor(it) } ?: emptyMap()
-        },
-        refreshAuthOnUnauthorized = { deps.coordinator.refreshSessionBlocking() },
-        loadErrorPolicy = loadPolicy
-      )
-      Handler(Looper.getMainLooper()).post {
-        val player = JioTVPlaybackController.ensurePlayer(ctx)
-        JioTVPlaybackController.setCurrentChannelId(channelId)
-        JioTVPlaybackController.requestAudioFocus(ctx) {}
-        player.setMediaSource(source)
-        player.prepare()
-        player.playWhenReady = true
-      }
-      true
     }
 
     AsyncFunction("stopPlayback") {
+      coordinator?.advanceZapGeneration()
       Handler(Looper.getMainLooper()).post {
         JioTVPlaybackController.stopPlayback()
         JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
@@ -271,16 +329,18 @@ class JioTVModule : Module() {
     }
 
     AsyncFunction("logout") {
-      val deps = ensureInitialized()
-      (appContext.currentActivity as? SecureScreenHost)?.setSecureScreen(false)
-      JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
-      JioTVPlaybackController.stopPlayback()
-      JioTVKeyBridge.clearClaimDigits()
-      deps.coordinator.clearAllStreams()
-      deps.vault.logout()
-      val status = buildStatusMap(deps.vault)
-      sendEvent("onJioTVStatus", status)
-      true
+      withJioCodedErrors {
+        val deps = ensureInitialized()
+        (appContext.currentActivity as? SecureScreenHost)?.setSecureScreen(false)
+        JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
+        deps.coordinator.clearAllStreams()
+        deps.vault.logout()
+        JioTVPlaybackController.stopPlayback()
+        JioTVKeyBridge.clearClaimDigits()
+        val status = buildStatusMap(deps.vault)
+        sendEvent("onJioTVStatus", status)
+        true
+      }
     }
 
     OnDestroy {

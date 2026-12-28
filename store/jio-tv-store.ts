@@ -43,6 +43,12 @@ function normalizeErrorCode(err: unknown, fallback: JioErrorCode): JioErrorCode 
   if (typeof err === "string" && KNOWN_ERROR_CODES.has(err as JioErrorCode)) {
     return err as JioErrorCode;
   }
+  if (err && typeof err === "object" && "code" in err) {
+    const code = (err as { code: unknown }).code;
+    if (typeof code === "string" && KNOWN_ERROR_CODES.has(code as JioErrorCode)) {
+      return code as JioErrorCode;
+    }
+  }
   const msg =
     err && typeof err === "object" && "message" in err
       ? String((err as { message: unknown }).message)
@@ -126,6 +132,7 @@ export interface JioTVState extends JioTVPersistedPrefs {
 
 const activeEpgRequests = new Map<string, Promise<JioEpgResponse | null>>();
 let runningEpgFetches = 0;
+let logoutGeneration = 0;
 
 export const useJioTVStore = create<JioTVState>()(
   persist(
@@ -175,20 +182,25 @@ export const useJioTVStore = create<JioTVState>()(
       },
 
       sendOtp: async (mobile) => {
+        const gen = logoutGeneration;
         set({ lastError: null });
         try {
           const res = await getJioTVAdapter().sendOtp(mobile);
           return res;
         } catch (err) {
-          set({ lastError: normalizeErrorCode(err, "JIO_NETWORK_ERROR") });
+          if (gen === logoutGeneration) {
+            set({ lastError: normalizeErrorCode(err, "JIO_NETWORK_ERROR") });
+          }
           return null;
         }
       },
 
       verifyOtp: async (mobile, otp) => {
+        const gen = logoutGeneration;
         set({ lastError: null });
         try {
           const status = await getJioTVAdapter().verifyOtp(mobile, otp);
+          if (gen !== logoutGeneration) return false;
           set({
             authState: status.authState,
             maskedMobile: status.maskedMobile,
@@ -197,30 +209,39 @@ export const useJioTVStore = create<JioTVState>()(
           });
           return status.authState === "LOGGED_IN";
         } catch (err) {
-          set({ lastError: normalizeErrorCode(err, "JIO_AUTH_INVALID_OTP") });
+          if (gen === logoutGeneration) {
+            set({ lastError: normalizeErrorCode(err, "JIO_AUTH_INVALID_OTP") });
+          }
           return false;
         }
       },
 
       syncCatalog: async () => {
+        const gen = logoutGeneration;
         set({ syncing: true, lastError: null });
         try {
           await getJioTVAdapter().syncCatalog();
+          if (gen !== logoutGeneration) return 0;
           const count = await get().loadCatalogFromCache();
+          if (gen !== logoutGeneration) return 0;
           set({ syncing: false });
           return count;
         } catch (err) {
-          set({
-            syncing: false,
-            lastError: normalizeErrorCode(err, "JIO_CATALOG_ERROR"),
-          });
+          if (gen === logoutGeneration) {
+            set({
+              syncing: false,
+              lastError: normalizeErrorCode(err, "JIO_CATALOG_ERROR"),
+            });
+          }
           return 0;
         }
       },
 
       loadCatalogFromCache: async () => {
+        const gen = logoutGeneration;
         try {
           const raw = await getJioTVAdapter().listChannels(null, null, CATALOG_PAGE_LIMIT, 0);
+          if (gen !== logoutGeneration) return 0;
           const catalog = raw.map(mapCatalogItem);
           const indices = buildCatalogIndices(catalog);
           set({
@@ -231,7 +252,9 @@ export const useJioTVStore = create<JioTVState>()(
           });
           return catalog.length;
         } catch (err) {
-          set({ lastError: normalizeErrorCode(err, "JIO_CATALOG_ERROR") });
+          if (gen === logoutGeneration) {
+            set({ lastError: normalizeErrorCode(err, "JIO_CATALOG_ERROR") });
+          }
           return 0;
         }
       },
@@ -245,27 +268,46 @@ export const useJioTVStore = create<JioTVState>()(
           return Promise.resolve(get().epgByChannel[cleanId] ?? null);
         }
 
-        const task = (async () => {
+        const gen = logoutGeneration;
+        let task!: Promise<JioEpgResponse | null>;
+        task = (async () => {
           runningEpgFetches += 1;
+          let cachedFallback: JioEpgResponse | null = null;
           try {
             const adapter = getJioTVAdapter();
             const cached = await adapter.getEpg(cleanId);
+            if (gen !== logoutGeneration) return null;
             if (!forceRefresh && !cached.isStale && cached.programs.length > 0) {
               set((state) => ({
                 epgByChannel: { ...state.epgByChannel, [cleanId]: cached },
               }));
               return cached;
             }
+            if (cached.programs.length > 0) {
+              cachedFallback = cached;
+            }
             const refreshed = await adapter.refreshEpg(cleanId);
+            if (gen !== logoutGeneration) return null;
             set((state) => ({
               epgByChannel: { ...state.epgByChannel, [cleanId]: refreshed },
             }));
             return refreshed;
           } catch {
+            if (gen !== logoutGeneration) return null;
+            if (cachedFallback) {
+              set((state) => ({
+                epgByChannel: { ...state.epgByChannel, [cleanId]: cachedFallback! },
+              }));
+              return cachedFallback;
+            }
             return get().epgByChannel[cleanId] ?? null;
           } finally {
-            runningEpgFetches = Math.max(0, runningEpgFetches - 1);
-            activeEpgRequests.delete(cleanId);
+            if (gen === logoutGeneration) {
+              runningEpgFetches = Math.max(0, runningEpgFetches - 1);
+              if (activeEpgRequests.get(cleanId) === task) {
+                activeEpgRequests.delete(cleanId);
+              }
+            }
           }
         })();
 
@@ -274,21 +316,31 @@ export const useJioTVStore = create<JioTVState>()(
       },
 
       logout: async () => {
-        const ok = await getJioTVAdapter().logout();
-        set({
-          authState: "LOGGED_OUT",
-          maskedMobile: "",
-          catalog: [],
-          channelById: {},
-          categories: [],
-          languages: [],
-          epgByChannel: {},
-          returnToChannelId: null,
-          lastError: null,
-        });
-        const nav = useTVNavigationStore.getState();
-        nav.setActiveSource("iptv");
-        nav.clearJioTVFocusMemory();
+        logoutGeneration += 1;
+        activeEpgRequests.clear();
+        runningEpgFetches = 0;
+        let ok = false;
+        try {
+          ok = await getJioTVAdapter().logout();
+        } catch {
+          ok = false;
+        } finally {
+          set({
+            authState: "LOGGED_OUT",
+            maskedMobile: "",
+            catalog: [],
+            channelById: {},
+            categories: [],
+            languages: [],
+            epgByChannel: {},
+            syncing: false,
+            returnToChannelId: null,
+            lastError: null,
+          });
+          const nav = useTVNavigationStore.getState();
+          nav.setActiveSource("iptv");
+          nav.clearJioTVFocusMemory();
+        }
         return ok;
       },
 

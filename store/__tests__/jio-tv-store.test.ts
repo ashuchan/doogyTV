@@ -192,4 +192,73 @@ describe("useJioTVStore", () => {
     resolve2({ isStale: false, programs: [] });
     await Promise.all([p1, p2]);
   });
+
+  it("reads typed error codes from err.code before falling back to message", async () => {
+    const codedError = (code: string, message = "Safe user-facing copy") =>
+      Object.assign(new Error(message), { code });
+
+    for (const code of [
+      "JIO_AUTH_OTP_COOLDOWN",
+      "JIO_AUTH_ATTEMPTS_EXCEEDED",
+      "JIO_PLAN_3012",
+      "JIO_GEO_BLOCKED",
+      "JIO_RATE_LIMITED_429",
+      "JIO_REAUTH_REQUIRED",
+    ] as const) {
+      mockAdapter.sendOtp.mockRejectedValueOnce(codedError(code));
+      expect(await useJioTVStore.getState().sendOtp("9876543210")).toBeNull();
+      expect(useJioTVStore.getState().lastError).toBe(code);
+    }
+  });
+
+  it("cleans up JS state even if native logout throws and fences in-flight async calls", async () => {
+    let resolveCatalog!: (v: any) => void;
+    let resolveEpg!: (v: any) => void;
+    let resolveSync!: (v: any) => void;
+
+    mockAdapter.syncCatalog.mockReturnValueOnce(new Promise((r) => { resolveSync = r; }));
+    mockAdapter.listChannels.mockReturnValueOnce(new Promise((r) => { resolveCatalog = r; }));
+    mockAdapter.getEpg.mockReturnValueOnce(new Promise((r) => { resolveEpg = r; }));
+    mockAdapter.logout.mockRejectedValueOnce(new Error("native logout boom"));
+
+    const syncP = useJioTVStore.getState().syncCatalog();
+    const cacheP = useJioTVStore.getState().loadCatalogFromCache();
+    const epgP = useJioTVStore.getState().loadEpg("173");
+
+    const ok = await useJioTVStore.getState().logout();
+    expect(ok).toBe(false);
+    expect(useJioTVStore.getState().authState).toBe("LOGGED_OUT");
+    expect(useJioTVStore.getState().syncing).toBe(false);
+    expect(useTVNavigationStore.getState().activeSource).toBe("iptv");
+    expect(useTVNavigationStore.getState().screenFocusMemory).toEqual({
+      "iptv:channels": { row: 1, col: 0 },
+    });
+
+    // Late-resolving pre-logout calls must NOT repopulate state.
+    resolveSync({ count: 1 });
+    resolveCatalog([
+      { id: "jiotv:173", channelId: "173", name: "Stale", logo: "", category: "News", language: "Hindi", isHd: false, drmType: "NONE" },
+    ]);
+    resolveEpg({
+      isStale: false,
+      programs: [{ title: "Stale Show", description: "", category: "News", startEpochMs: 1, endEpochMs: 2 }],
+    });
+    await Promise.all([syncP, cacheP, epgP]);
+
+    expect(useJioTVStore.getState().catalog).toEqual([]);
+    expect(useJioTVStore.getState().epgByChannel).toEqual({});
+  });
+
+  it("preserves and persists stale cached EPG programs when offline refresh fails", async () => {
+    const staleCached = {
+      isStale: true,
+      programs: [{ title: "Cached Offline Show", description: "", category: "News", startEpochMs: 10, endEpochMs: 20 }],
+    };
+    mockAdapter.getEpg.mockResolvedValueOnce(staleCached);
+    mockAdapter.refreshEpg.mockRejectedValueOnce(new Error("offline"));
+
+    const res = await useJioTVStore.getState().loadEpg("173");
+    expect(res).toEqual(staleCached);
+    expect(useJioTVStore.getState().epgByChannel["173"]).toEqual(staleCached);
+  });
 });

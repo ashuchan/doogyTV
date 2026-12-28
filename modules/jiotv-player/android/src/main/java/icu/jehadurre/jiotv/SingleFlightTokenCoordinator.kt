@@ -99,6 +99,7 @@ class SingleFlightTokenCoordinator(
 
   private val streamCache = ConcurrentHashMap<String, JioStreamDescriptor>()
   private val inFlight = ConcurrentHashMap<FlightKey, InFlight>()
+  private val authRefreshWindowByChannel = ConcurrentHashMap<String, ArrayDeque<Long>>()
   private val rateLimitedUntilElapsedMs = AtomicLong(0L)
   private val zapGeneration = AtomicLong(0L)
   private val refreshLock = Any()
@@ -120,6 +121,7 @@ class SingleFlightTokenCoordinator(
   fun clearAllStreams() {
     advanceZapGeneration()
     streamCache.clear()
+    authRefreshWindowByChannel.clear()
   }
 
   fun invalidateChannel(channelId: String) {
@@ -243,19 +245,40 @@ class SingleFlightTokenCoordinator(
     }
   }
 
+  private fun allowAuthRefreshForChannel(channelId: String): Boolean {
+    val now = elapsedRealtimeMs()
+    val deque = authRefreshWindowByChannel.getOrPut(channelId) { ArrayDeque() }
+    synchronized(deque) {
+      while (deque.isNotEmpty() && now - deque.first() > AUTH_REFRESH_WINDOW_MS) {
+        deque.removeFirst()
+      }
+      if (deque.size >= MAX_AUTH_REFRESHES_PER_CHANNEL) {
+        return false
+      }
+      deque.addLast(now)
+      return true
+    }
+  }
+
+  private fun cacheAndReturnIfCurrentEpoch(
+    channelId: String,
+    fresh: JioStreamDescriptor,
+    startEpoch: Long
+  ): JioStreamDescriptor {
+    if (vault.currentEpoch() == startEpoch) {
+      val anchored = fresh.copy(sessionEpoch = startEpoch)
+      streamCache[channelId] = anchored
+      return anchored
+    }
+    throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+  }
+
   private fun fetchStreamInternal(channelId: String, startEpoch: Long): JioStreamDescriptor {
     val tokens = vault.getCachedTokens() ?: vault.load()
       ?: throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
 
     return try {
-      val fresh = streamFetcher(channelId, tokens)
-      if (vault.currentEpoch() == startEpoch) {
-        val anchored = fresh.copy(sessionEpoch = startEpoch)
-        streamCache[channelId] = anchored
-        anchored
-      } else {
-        throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
-      }
+      cacheAndReturnIfCurrentEpoch(channelId, streamFetcher(channelId, tokens), startEpoch)
     } catch (pb: JioPlanBlockedException) {
       throttleStore.addBlockedChannel(channelId)
       diagnostics.record(JioDiagEventCode.PLAN_3012, channelId = channelId, errorEnum = JioErrorCode.JIO_PLAN_3012)
@@ -263,6 +286,36 @@ class SingleFlightTokenCoordinator(
     } catch (rl: JioRateLimitedException) {
       recordRateLimit(rl.retryAfterMs)
       throw rl
+    } catch (e: JioCodedException) {
+      if (e.code != JioErrorCode.JIO_REAUTH_REQUIRED) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = e.code)
+        throw e
+      }
+      if (vault.currentEpoch() != startEpoch || !allowAuthRefreshForChannel(channelId)) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_REAUTH_REQUIRED)
+        throw e
+      }
+      val refreshedOk = refreshSessionBlocking()
+      if (!refreshedOk || vault.currentEpoch() != startEpoch) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_REAUTH_REQUIRED)
+        throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+      }
+      val refreshedTokens = vault.getCachedTokens() ?: vault.load()
+        ?: throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+      try {
+        cacheAndReturnIfCurrentEpoch(channelId, streamFetcher(channelId, refreshedTokens), startEpoch)
+      } catch (pb: JioPlanBlockedException) {
+        throttleStore.addBlockedChannel(channelId)
+        diagnostics.record(JioDiagEventCode.PLAN_3012, channelId = channelId, errorEnum = JioErrorCode.JIO_PLAN_3012)
+        throw pb
+      } catch (rl: JioRateLimitedException) {
+        recordRateLimit(rl.retryAfterMs)
+        throw rl
+      } catch (retryErr: Exception) {
+        val errCode = (retryErr as? JioCodedException)?.code ?: JioErrorCode.JIO_NETWORK_ERROR
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = errCode)
+        throw retryErr
+      }
     } catch (e: Exception) {
       diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_NETWORK_ERROR)
       throw e
@@ -380,6 +433,8 @@ class SingleFlightTokenCoordinator(
     const val MAX_TTL_MS = 120_000L
     const val MIN_RETRY_AFTER_MS = 2_000L
     const val MAX_RETRY_AFTER_MS = 30_000L
+    const val AUTH_REFRESH_WINDOW_MS = 60_000L
+    const val MAX_AUTH_REFRESHES_PER_CHANNEL = 2
 
     const val OTP_BASE_COOLDOWN_MS = 60_000L
     const val OTP_ESCALATED_COOLDOWN_MS = 5L * 60_000L

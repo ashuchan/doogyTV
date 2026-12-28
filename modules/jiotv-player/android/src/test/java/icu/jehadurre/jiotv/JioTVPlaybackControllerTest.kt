@@ -3,6 +3,7 @@ package icu.jehadurre.jiotv
 import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
+import android.os.Looper
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.media3.common.PlaybackException
@@ -11,6 +12,7 @@ import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSessionManager
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import expo.modules.kotlin.exception.CodedException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,13 +20,19 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -242,5 +250,168 @@ class JioTVPlaybackControllerTest {
     JioTVPlaybackController.isLowRamDevice(context)
     JioTVPlaybackController.isNetworkOnline(context)
     assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+  }
+
+  @Test
+  fun mapJioExceptionToCodedException_preservesExactEnumCodeAndSafeMessageWithoutCause() {
+    val cases = listOf(
+      JioPlanBlockedException("173") to JioErrorCode.JIO_PLAN_3012,
+      JioRateLimitedException(5_000L, RuntimeException("raw-secret-url")) to JioErrorCode.JIO_RATE_LIMITED_429,
+      JioCodedException(JioErrorCode.JIO_GEO_BLOCKED, 451, RuntimeException("raw")) to JioErrorCode.JIO_GEO_BLOCKED,
+      JioCodedException(JioErrorCode.JIO_AUTH_OTP_COOLDOWN) to JioErrorCode.JIO_AUTH_OTP_COOLDOWN,
+      JioCodedException(JioErrorCode.JIO_AUTH_ATTEMPTS_EXCEEDED) to JioErrorCode.JIO_AUTH_ATTEMPTS_EXCEEDED,
+      JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED) to JioErrorCode.JIO_REAUTH_REQUIRED
+    )
+    for ((err, expected) in cases) {
+      try {
+        withJioCodedErrors { throw err }
+        fail("Expected CodedException for ${expected.name}")
+      } catch (ce: CodedException) {
+        assertEquals(expected.name, ce.code)
+        assertEquals(expected.safeMessage, ce.message)
+        assertNull("Cause must be stripped before crossing JS bridge", ce.cause)
+      }
+    }
+
+    val existing = CodedException("JIO_CUSTOM", "custom", null)
+    assertSame(existing, mapJioExceptionToCodedException(existing))
+
+    try {
+      withJioCodedErrors { throw IllegalStateException("non-jio") }
+      fail("Expected non-Jio exception passthrough")
+    } catch (e: IllegalStateException) {
+      assertEquals("non-jio", e.message)
+    }
+  }
+
+  @Test
+  fun offMainThreadControls_dispatchToMainLooperWithoutCrashing() {
+    val player = JioTVPlaybackController.ensurePlayer(context)
+    val executor = Executors.newSingleThreadExecutor()
+    val error = AtomicReference<Throwable?>(null)
+    try {
+      executor.submit {
+        try {
+          assertTrue(JioTVPlaybackController.setPlayWhenReady(false))
+          assertTrue(JioTVPlaybackController.setMuted(true))
+          assertTrue(JioTVPlaybackController.selectAudioLanguage("hin"))
+          assertTrue(JioTVPlaybackController.selectVideoQuality(720))
+          JioTVPlaybackController.stopPlayback()
+        } catch (t: Throwable) {
+          error.set(t)
+        }
+      }.get(5, TimeUnit.SECONDS)
+    } finally {
+      executor.shutdown()
+    }
+    assertNull("Off-main-thread controls must not throw: ${error.get()}", error.get())
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(player.playWhenReady)
+    assertEquals(0f, player.volume)
+    assertNull(readControllerField("currentDrmManager"))
+
+    val relErr = AtomicReference<Throwable?>(null)
+    val relExec = Executors.newSingleThreadExecutor()
+    try {
+      relExec.submit {
+        try {
+          JioTVPlaybackController.releaseAll()
+        } catch (t: Throwable) {
+          relErr.set(t)
+        }
+      }.get(5, TimeUnit.SECONDS)
+    } finally {
+      relExec.shutdown()
+    }
+    assertNull("Off-main-thread releaseAll must not throw: ${relErr.get()}", relErr.get())
+    shadowOf(Looper.getMainLooper()).idle()
+    assertNull(readControllerField("exoPlayer"))
+    assertNull(readControllerField("mediaSession"))
+  }
+
+  @Test
+  fun tuneIfCurrent_rejectsStaleZapEpochOrQuarantineAndAppliesWhenCurrent() {
+    val currentGen = AtomicLong(1L)
+    val currentEpoch = AtomicLong(10L)
+    val stream = inlineClearKeyStream(isMpd = false)
+    val policy = JioLoadErrorHandlingPolicy()
+    val results = mutableListOf<Boolean>()
+
+    // Stale zapGeneration -> skipped.
+    JioTVPlaybackController.tuneIfCurrent(
+      context = context,
+      channelId = "173",
+      stream = stream,
+      expectedGen = 1L,
+      currentGen = { 2L },
+      expectedEpoch = 10L,
+      currentEpoch = currentEpoch::get,
+      tokenProvider = { _, _ -> stream },
+      authHeadersProvider = { emptyMap() },
+      refreshAuthOnUnauthorized = { false },
+      loadErrorPolicy = policy,
+      onApplied = { results.add(it) }
+    )
+    assertEquals(listOf(false), results)
+    assertNull(readControllerField("exoPlayer"))
+
+    // Stale sessionEpoch (logout occurred) -> skipped.
+    JioTVPlaybackController.tuneIfCurrent(
+      context = context,
+      channelId = "173",
+      stream = stream,
+      expectedGen = 1L,
+      currentGen = currentGen::get,
+      expectedEpoch = 10L,
+      currentEpoch = { 11L },
+      tokenProvider = { _, _ -> stream },
+      authHeadersProvider = { emptyMap() },
+      refreshAuthOnUnauthorized = { false },
+      loadErrorPolicy = policy,
+      onApplied = { results.add(it) }
+    )
+    assertEquals(listOf(false, false), results)
+    assertNull(readControllerField("exoPlayer"))
+
+    // Quarantined -> skipped.
+    JioTVPlaybackController.recordCrashAndCheckQuarantine(1_000L)
+    JioTVPlaybackController.recordCrashAndCheckQuarantine(2_000L)
+    assertTrue(JioTVPlaybackController.isQuarantined)
+    JioTVPlaybackController.tuneIfCurrent(
+      context = context,
+      channelId = "173",
+      stream = stream,
+      expectedGen = 1L,
+      currentGen = currentGen::get,
+      expectedEpoch = 10L,
+      currentEpoch = currentEpoch::get,
+      tokenProvider = { _, _ -> stream },
+      authHeadersProvider = { emptyMap() },
+      refreshAuthOnUnauthorized = { false },
+      loadErrorPolicy = policy,
+      onApplied = { results.add(it) }
+    )
+    assertEquals(listOf(false, false, false), results)
+    assertNull(readControllerField("exoPlayer"))
+
+    // Matching gen + epoch + unquarantined -> applied on main looper.
+    JioTVPlaybackController.resetQuarantine()
+    JioTVPlaybackController.tuneIfCurrent(
+      context = context,
+      channelId = "173",
+      stream = stream,
+      expectedGen = 1L,
+      currentGen = currentGen::get,
+      expectedEpoch = 10L,
+      currentEpoch = currentEpoch::get,
+      tokenProvider = { _, _ -> stream },
+      authHeadersProvider = { emptyMap() },
+      refreshAuthOnUnauthorized = { false },
+      loadErrorPolicy = policy,
+      onApplied = { results.add(it) }
+    )
+    assertEquals(listOf(false, false, false, true), results)
+    assertNotNull(readControllerField("exoPlayer"))
+    assertEquals("173", readControllerField("currentChannelId"))
   }
 }

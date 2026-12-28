@@ -107,8 +107,8 @@ class JioTVApiClient(
       val resp = executeAuthPost(endpoints.refreshTokenUrl, refreshBody, refreshHeaders)
       if (resp.code in 200..299) {
         val json = JSONObject(String(resp.body, Charsets.UTF_8))
-        val newAccess = json.optString("authToken", json.optString("accessToken", "")).trim()
-        val newRefresh = json.optString("refreshToken", tokens.refreshToken).trim()
+        val newAccess = (optNonBlankString(json, "authToken") ?: optNonBlankString(json, "accessToken")).orEmpty()
+        val newRefresh = optNonBlankString(json, "refreshToken") ?: tokens.refreshToken
         if (newAccess.isNotBlank()) {
           return tokens.copy(accessToken = newAccess, refreshToken = newRefresh)
         }
@@ -133,13 +133,13 @@ class JioTVApiClient(
       )
       if (exchangeResp.code !in 200..299) return null
       val json = JSONObject(String(exchangeResp.body, Charsets.UTF_8))
-      val exchangedAccess = json.optString("authToken", json.optString("accessToken", "")).trim()
-      val exchangedSso = json.optString("ssoToken", tokens.ssoToken).trim()
+      val exchangedAccess = (optNonBlankString(json, "authToken") ?: optNonBlankString(json, "accessToken")).orEmpty()
+      val exchangedSso = optNonBlankString(json, "ssoToken") ?: tokens.ssoToken
       if (exchangedAccess.isBlank()) null
       else tokens.copy(
         accessToken = exchangedAccess,
         ssoToken = exchangedSso,
-        refreshToken = json.optString("refreshToken", tokens.refreshToken).trim()
+        refreshToken = optNonBlankString(json, "refreshToken") ?: tokens.refreshToken
       )
     } catch (_: Exception) {
       null
@@ -194,9 +194,9 @@ class JioTVApiClient(
     if (upstreamCode in GEO_ERROR_CODES) throw JioCodedException(JioErrorCode.JIO_GEO_BLOCKED, httpStatus = upstreamCode)
 
     val mpdObj = json.optJSONObject("mpd")
-    val hlsUrl = json.optString("result", "").trim()
-    val mpdUrl = mpdObj?.optString("result", "")?.trim().orEmpty()
-    val mpdKey = mpdObj?.optString("key", "")?.trim().orEmpty()
+    val hlsUrl = optNonBlankString(json, "result").orEmpty()
+    val mpdUrl = mpdObj?.let { optNonBlankString(it, "result") }.orEmpty()
+    val mpdKey = mpdObj?.let { optNonBlankString(it, "key") }.orEmpty()
 
     val isMpd = mpdUrl.isNotBlank()
     val streamUrl = if (isMpd) mpdUrl else hlsUrl
@@ -287,7 +287,7 @@ class JioTVApiClient(
           val item = arr.optJSONObject(i) ?: continue
           val start = item.optLong("startEpoch", 0L)
           val end = item.optLong("endEpoch", 0L)
-          val title = item.optString("showname", "").trim()
+          val title = optNonBlankString(item, "showname").orEmpty()
           if (title.isBlank() || end <= start) continue
           programs.add(
             JioEpgProgram(
@@ -295,8 +295,8 @@ class JioTVApiClient(
               startEpochMs = start,
               endEpochMs = end,
               title = title,
-              description = item.optString("description", "").trim(),
-              category = item.optString("showCategory", "").trim()
+              description = optNonBlankString(item, "description").orEmpty(),
+              category = optNonBlankString(item, "showCategory").orEmpty()
             )
           )
         }
@@ -354,17 +354,17 @@ class JioTVApiClient(
 
   private fun parseAuthTokens(body: ByteArray, normalizedMobile: String, deviceId: String): JioAuthTokens? {
     val json = JSONObject(String(body, Charsets.UTF_8))
-    val sso = json.optString("ssoToken", "").trim()
-    val access = json.optString("authToken", json.optString("accessToken", "")).trim()
+    val sso = optNonBlankString(json, "ssoToken").orEmpty()
+    val access = (optNonBlankString(json, "authToken") ?: optNonBlankString(json, "accessToken")).orEmpty()
     if (sso.isBlank() && access.isBlank()) return null
     val userObj = json.optJSONObject("sessionAttributes")?.optJSONObject("user")
-    val subscriberId = userObj?.optString("subscriberId", "")?.trim().orEmpty()
-    val uniqueId = userObj?.optString("unique", "")?.trim().orEmpty()
-    val uid = userObj?.optString("uid", subscriberId)?.trim().orEmpty()
+    val subscriberId = userObj?.let { optNonBlankString(it, "subscriberId") }.orEmpty()
+    val uniqueId = userObj?.let { optNonBlankString(it, "unique") }.orEmpty()
+    val uid = userObj?.let { optNonBlankString(it, "uid") } ?: subscriberId
     return JioAuthTokens(
       ssoToken = sso,
       accessToken = access,
-      refreshToken = json.optString("refreshToken", "").trim(),
+      refreshToken = optNonBlankString(json, "refreshToken").orEmpty(),
       crmId = subscriberId,
       uniqueId = uniqueId,
       deviceId = deviceId,
@@ -392,6 +392,12 @@ class JioTVApiClient(
     const val APP_KEY = "NzNiMDhlYzQyNjJm"
     const val VERSION_CODE = "422"
     private val GEO_ERROR_CODES = setOf(451, 3001, 3013)
+
+    internal fun optNonBlankString(json: JSONObject, key: String): String? {
+      if (!json.has(key) || json.isNull(key)) return null
+      val value = json.optString(key, "").trim()
+      return value.takeIf { it.isNotBlank() }
+    }
 
     fun parseRetryAfterMs(headers: Map<String, List<String>>): Long {
       val raw = headers.entries
