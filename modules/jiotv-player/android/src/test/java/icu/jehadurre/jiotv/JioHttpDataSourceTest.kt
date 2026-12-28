@@ -176,6 +176,17 @@ class JioHttpDataSourceTest {
     )
     assertEquals("keep=1", cleanedUri.rawQuery)
 
+    val encodedUri = JioUrlSecurity.stripSensitiveQueryParams(
+      URI("https://cdn.example.com/dir%20name/a.ts?__hdnea__=secret&sig=a%2Fb%20c&keep=1#frag%20id")
+    )
+    assertEquals(
+      "https://cdn.example.com/dir%20name/a.ts?sig=a%2Fb%20c&keep=1#frag%20id",
+      encodedUri.toString()
+    )
+    assertEquals("sig=a%2Fb%20c&keep=1", encodedUri.rawQuery)
+    assertEquals("/dir%20name/a.ts", encodedUri.rawPath)
+    assertEquals("frag%20id", encodedUri.rawFragment)
+
     val allStripped = JioUrlSecurity.stripSensitiveQueryParams(
       URI("https://cdn.example.com/a.ts?__hdnea__=secret")
     )
@@ -304,6 +315,101 @@ class JioHttpDataSourceTest {
     assertNull(cdnReq.getHeader("ssoToken"))
     assertEquals("ok", cdnReq.getHeader("X-Safe"))
     assertEquals("/media.m3u8?ok=1", cdnReq.path)
+  }
+
+  @Test
+  fun open_nonAllowlistedHop0GetStripsWhenAllowedAndFailsClosedOtherwise() {
+    // Hop == 0 GET to non-allowlisted host strips sensitive headers & query params when allowed.
+    cdnServer.enqueue(MockResponse().setResponseCode(200).setBody("stripped-ok"))
+    val directUrl = cdnServer.url("/seg%201.ts?__hdnea__=secret&hdnea=old&hdnts=t&sig=a%2Fb%20c").toString()
+      .replace(cdnServer.hostName, "127.0.0.1")
+    val dsAllowed = JioHttpDataSource(
+      localPolicy(allowedHosts = setOf("only.jio.com"), allowCrossHostGetWithStripping = true)
+    )
+    dsAllowed.open(
+      DataSpec.Builder()
+        .setUri(Uri.parse(directUrl))
+        .setHttpRequestHeaders(
+          mapOf(
+            "Cookie" to "__hdnea__=secret",
+            "Authorization" to "Bearer secret",
+            "ssoToken" to "sso",
+            "X-Safe" to "kept"
+          )
+        )
+        .build()
+    )
+    val buf = ByteArray(32)
+    val read = dsAllowed.read(buf, 0, buf.size)
+    assertEquals("stripped-ok", String(buf, 0, read))
+    dsAllowed.close()
+
+    val directReq = cdnServer.takeRequest()
+    assertNull(directReq.getHeader("Cookie"))
+    assertNull(directReq.getHeader("Authorization"))
+    assertNull(directReq.getHeader("ssoToken"))
+    assertEquals("kept", directReq.getHeader("X-Safe"))
+    assertEquals("/seg%201.ts?sig=a%2Fb%20c", directReq.path)
+    val countAfterAllowed = cdnServer.requestCount
+    assertEquals(1, countAfterAllowed)
+
+    // Hop == 0 GET to non-allowlisted host fails closed when allowCrossHostGetWithStripping == false.
+    val dsClosed = JioHttpDataSource(
+      localPolicy(allowedHosts = setOf("only.jio.com"), allowCrossHostGetWithStripping = false)
+    )
+    try {
+      dsClosed.open(
+        DataSpec.Builder()
+          .setUri(Uri.parse(directUrl))
+          .setHttpRequestHeaders(mapOf("Authorization" to "Bearer secret"))
+          .build()
+      )
+      fail("Expected JIO_INSECURE_TRANSPORT on non-allowlisted hop 0 GET when stripping disabled")
+    } catch (e: HttpDataSource.HttpDataSourceException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, (e.cause as JioCodedException).code)
+    }
+    assertEquals(countAfterAllowed, cdnServer.requestCount)
+
+    // Hop > 0 cross-host GET redirect fails closed when allowCrossHostGetWithStripping == false.
+    val originUrl = originServer.url("/start.m3u8").toString().replace(originServer.hostName, "localhost")
+    originServer.enqueue(
+      MockResponse()
+        .setResponseCode(302)
+        .setHeader("Location", directUrl)
+    )
+    val dsRedirectClosed = JioHttpDataSource(
+      localPolicy(allowedHosts = setOf("localhost"), allowCrossHostGetWithStripping = false)
+    )
+    try {
+      dsRedirectClosed.open(
+        DataSpec.Builder()
+          .setUri(Uri.parse(originUrl))
+          .setHttpRequestHeaders(mapOf("Authorization" to "Bearer secret"))
+          .build()
+      )
+      fail("Expected JIO_INSECURE_TRANSPORT on cross-host GET redirect when stripping disabled")
+    } catch (e: HttpDataSource.HttpDataSourceException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, (e.cause as JioCodedException).code)
+    }
+    originServer.takeRequest()
+    assertEquals(countAfterAllowed, cdnServer.requestCount)
+
+    // Non-GET (HEAD) to non-allowlisted host fails closed even when GET stripping is enabled.
+    val dsHeadClosed = JioHttpDataSource(
+      localPolicy(allowedHosts = setOf("only.jio.com"), allowCrossHostGetWithStripping = true)
+    )
+    try {
+      dsHeadClosed.open(
+        DataSpec.Builder()
+          .setUri(Uri.parse(directUrl))
+          .setHttpMethod(DataSpec.HTTP_METHOD_HEAD)
+          .build()
+      )
+      fail("Expected JIO_INSECURE_TRANSPORT on non-allowlisted HEAD")
+    } catch (e: HttpDataSource.HttpDataSourceException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, (e.cause as JioCodedException).code)
+    }
+    assertEquals(countAfterAllowed, cdnServer.requestCount)
   }
 
   @Test

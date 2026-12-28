@@ -111,6 +111,42 @@ class JioTVCacheDbTest {
   }
 
   @Test
+  fun parseAndSwapCatalogStream_handlesNullFieldsAndLogoEdgeCases() {
+    val items = buildList {
+      add("""{"channel_id":"null-all","channel_name":"Null Fields","logoUrl":null,"channelCategoryId":null,"channelLanguageId":null,"isDrm":null}""")
+      add("""{"channel_id":"blank-logo","channel_name":"Blank Logo","logoUrl":"   ","channelCategoryId":"","channelLanguageId":"","isDrm":false}""")
+      add("""{"channel_id":"http-logo","channel_name":"Http Logo","logoUrl":"http://insecure.example.com/a.png","channelCategoryId":"5","channelLanguageId":"1","isDrm":true}""")
+      add("""{"channel_id":"https-logo","channel_name":"Https Logo","logoUrl":"https://cdn.jio.com/a.png","channelCategoryId":"5","channelLanguageId":"1","isDrm":false}""")
+      add("""{"channel_id":"slash-logo","channel_name":"Slash Logo","logoUrl":"/rel.png","channelCategoryId":"5","channelLanguageId":"1","isDrm":false}""")
+      // Missing/null id or name entries must be skipped cleanly without aborting the swap.
+      add("""{"channel_id":null,"channel_name":"No Id","logoUrl":"x.png"}""")
+      add("""{"channel_id":"no-name","channel_name":null,"logoUrl":"x.png"}""")
+      for (i in 1..50) {
+        add("""{"channel_id":"c-$i","channel_name":"Chan $i","logoUrl":"logo_$i.png","channelCategoryId":"5","channelLanguageId":"1","isDrm":false}""")
+      }
+    }
+    val json = """{"result":[${items.joinToString(",")}]}"""
+    val swapped = db.parseAndSwapCatalogStream(StringReader(json))
+    assertEquals(55, swapped)
+    assertEquals(55, db.channelCount())
+
+    val nullAll = db.searchChannels("Null Fields").single()
+    assertEquals("", nullAll.logoUrl)
+    assertEquals("Others", nullAll.category)
+    assertEquals("Others", nullAll.language)
+    assertEquals(JioDrmType.NONE, nullAll.drmType)
+
+    assertEquals("", db.searchChannels("Blank Logo").single().logoUrl)
+    assertEquals("", db.searchChannels("Http Logo").single().logoUrl)
+    assertEquals(JioDrmType.WIDEVINE, db.searchChannels("Http Logo").single().drmType)
+    assertEquals("https://cdn.jio.com/a.png", db.searchChannels("Https Logo").single().logoUrl)
+    assertEquals(
+      "https://jiotvimages.cdn.jio.com/dare_images/images/rel.png",
+      db.searchChannels("Slash Logo").single().logoUrl
+    )
+  }
+
+  @Test
   fun epg_upsertPruneStaleReadAndTtlClamp() {
     val now = clock.get()
     val programs = listOf(

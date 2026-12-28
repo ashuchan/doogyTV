@@ -570,6 +570,47 @@ class JioSecurityAndTokenTest {
       assertEquals(JioErrorCode.JIO_NETWORK_ERROR, e.code)
     }
 
+    // Timeout by one waiter must NOT cancel a shared in-flight Deferred while a peer waiter remains.
+    val fetchStarted = CountDownLatch(1)
+    val allowFinish = CountDownLatch(1)
+    val sharedFetches = AtomicInteger(0)
+    val sharedCoord = SingleFlightTokenCoordinator(
+      vault = vault,
+      throttleStore = store,
+      wallClockMs = wall::get,
+      elapsedRealtimeMs = elapsed::get,
+      streamFetcher = { ch, _ ->
+        sharedFetches.incrementAndGet()
+        fetchStarted.countDown()
+        assertTrue(allowFinish.await(2, TimeUnit.SECONDS))
+        JioStreamDescriptor(ch, "https://jiotv.cdn.jio.com/$ch.m3u8", expiresAtElapsedMs = elapsed.get() + 90_000L)
+      },
+      tokenRefresher = { sampleTokens("rotated") }
+    )
+    val pool = Executors.newFixedThreadPool(2)
+    try {
+      val shortWaiter = pool.submit(Callable {
+        try {
+          sharedCoord.getActiveStreamBlocking("shared", budgetMs = 120L)
+          false
+        } catch (e: JioCodedException) {
+          e.code == JioErrorCode.JIO_NETWORK_ERROR
+        }
+      })
+      assertTrue(fetchStarted.await(2, TimeUnit.SECONDS))
+      val longWaiter = pool.submit(Callable {
+        sharedCoord.getActiveStreamBlocking("shared", budgetMs = 2_000L)
+      })
+      assertTrue(shortWaiter.get(2, TimeUnit.SECONDS))
+      allowFinish.countDown()
+      val result = longWaiter.get(2, TimeUnit.SECONDS)
+      assertEquals("shared", result.channelId)
+      assertEquals(1, sharedFetches.get())
+    } finally {
+      allowFinish.countDown()
+      pool.shutdown()
+    }
+
     // Cache lifecycle helpers.
     val genBefore = coord.currentZapGeneration()
     coord.invalidateChannel("173")

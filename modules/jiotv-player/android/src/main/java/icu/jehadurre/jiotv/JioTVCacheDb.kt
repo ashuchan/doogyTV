@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.JsonReader
+import android.util.JsonToken
 import java.io.File
 import java.io.Reader
 
@@ -165,6 +166,30 @@ class JioTVCacheDb(
     return if (swapCatalogAtomically(parsed, minChannels)) parsed.size else 0
   }
 
+  private fun JsonReader.readNullableString(): String? = when (peek()) {
+    JsonToken.NULL -> {
+      nextNull()
+      null
+    }
+    JsonToken.STRING, JsonToken.NUMBER -> nextString()
+    else -> {
+      skipValue()
+      null
+    }
+  }
+
+  private fun JsonReader.readBooleanOrDefault(default: Boolean = false): Boolean = when (peek()) {
+    JsonToken.NULL -> {
+      nextNull()
+      default
+    }
+    JsonToken.BOOLEAN -> nextBoolean()
+    else -> {
+      skipValue()
+      default
+    }
+  }
+
   private fun readChannelObject(jr: JsonReader, nowMs: Long): JioCatalogChannel? {
     var id = ""
     var name = ""
@@ -175,18 +200,23 @@ class JioTVCacheDb(
     jr.beginObject()
     while (jr.hasNext()) {
       when (jr.nextName()) {
-        "channel_id" -> id = jr.nextString()
-        "channel_name" -> name = jr.nextString().trim()
-        "logoUrl" -> logo = jr.nextString().trim()
-        "channelCategoryId" -> category = jr.nextString()
-        "channelLanguageId" -> language = jr.nextString()
-        "isDrm" -> isDrm = jr.nextBoolean()
+        "channel_id" -> id = jr.readNullableString().orEmpty()
+        "channel_name" -> name = jr.readNullableString()?.trim().orEmpty()
+        "logoUrl" -> logo = jr.readNullableString()?.trim().orEmpty()
+        "channelCategoryId" -> category = jr.readNullableString()?.takeIf { it.isNotBlank() } ?: "Others"
+        "channelLanguageId" -> language = jr.readNullableString()?.takeIf { it.isNotBlank() } ?: "Others"
+        "isDrm" -> isDrm = jr.readBooleanOrDefault(false)
         else -> jr.skipValue()
       }
     }
     jr.endObject()
     if (id.isBlank() || name.isBlank()) return null
-    val resolvedLogo = if (logo.startsWith("https://")) logo else "https://jiotvimages.cdn.jio.com/dare_images/images/$logo"
+    val resolvedLogo = when {
+      logo.isBlank() -> ""
+      logo.startsWith("https://", ignoreCase = true) -> logo
+      logo.startsWith("http://", ignoreCase = true) -> ""
+      else -> "https://jiotvimages.cdn.jio.com/dare_images/images/${logo.trimStart('/')}"
+    }
     return JioCatalogChannel(
       channelId = id,
       name = name,

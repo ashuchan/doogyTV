@@ -138,8 +138,7 @@ class JioTVModule : Module() {
     }
 
     OnDestroy {
-      JioTVPlaybackController.clearClaimDigits()
-      JioTVPlaybackController.stopPlayback()
+      JioTVPlaybackController.releaseAll()
       cacheDb?.close()
       cacheDb = null
     }

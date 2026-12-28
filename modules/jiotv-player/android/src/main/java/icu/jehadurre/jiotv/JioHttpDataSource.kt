@@ -201,7 +201,17 @@ object JioUrlSecurity {
       key.isNotEmpty() && key !in STRIPPED_JIO_QUERY_PARAMS
     }
     val newQuery = if (kept.isEmpty()) null else kept.joinToString("&")
-    return URI(uri.scheme, uri.authority, uri.rawPath, newQuery, uri.rawFragment)
+    val sb = StringBuilder()
+    uri.scheme?.let { sb.append(it).append(':') }
+    if (uri.rawAuthority != null) {
+      sb.append("//").append(uri.rawAuthority)
+    }
+    uri.rawPath?.let { sb.append(it) }
+    if (newQuery != null) {
+      sb.append('?').append(newQuery)
+    }
+    uri.rawFragment?.let { sb.append('#').append(it) }
+    return URI(sb.toString())
   }
 
   fun stripSensitiveHeaders(headers: Map<String, String>): Map<String, String> =
@@ -333,22 +343,25 @@ class JioHttpDataSource(
       }
       val allowlisted = JioUrlSecurity.isHostAllowlisted(normalizedHost, policy.allowedHosts)
       if (!allowlisted) {
-        if (method == "POST" && policy.rejectCrossHostPost) {
-          throw HttpDataSource.HttpDataSourceException(
-            JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT),
-            dataSpec,
-            HttpDataSource.HttpDataSourceException.TYPE_OPEN
-          )
-        }
-        if (hop > 0 && policy.allowCrossHostGetWithStripping) {
-          effectiveHeaders = JioUrlSecurity.stripSensitiveHeaders(effectiveHeaders)
-          currentUri = JioUrlSecurity.stripSensitiveQueryParams(currentUri)
-        } else if (method != "GET") {
-          throw HttpDataSource.HttpDataSourceException(
-            JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT),
-            dataSpec,
-            HttpDataSource.HttpDataSourceException.TYPE_OPEN
-          )
+        when {
+          method == "POST" && policy.rejectCrossHostPost -> {
+            throw HttpDataSource.HttpDataSourceException(
+              JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT),
+              dataSpec,
+              HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+          }
+          method == "GET" && policy.allowCrossHostGetWithStripping -> {
+            effectiveHeaders = JioUrlSecurity.stripSensitiveHeaders(effectiveHeaders)
+            currentUri = JioUrlSecurity.stripSensitiveQueryParams(currentUri)
+          }
+          else -> {
+            throw HttpDataSource.HttpDataSourceException(
+              JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT),
+              dataSpec,
+              HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+          }
         }
       }
 

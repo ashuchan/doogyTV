@@ -164,33 +164,46 @@ class SingleFlightTokenCoordinator(
 
     return try {
       val result = future.get(budgetMs.coerceAtLeast(100L), TimeUnit.MILLISECONDS)
-      if (flight.waiters.decrementAndGet() == 0) {
-        inFlight.remove(key, flight)
-      }
+      releaseFlight(key, flight, cancelIfAbandoned = false)
       result
     } catch (te: TimeoutException) {
-      if (flight.waiters.decrementAndGet() <= 0 || zapGeneration.get() != gen) {
-        inFlight.remove(key, flight)
-        flight.deferred.cancel()
-      }
+      releaseFlight(key, flight, cancelIfAbandoned = true)
       throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, cause = te)
     } catch (ie: InterruptedException) {
-      if (flight.waiters.decrementAndGet() <= 0 || zapGeneration.get() != gen) {
-        inFlight.remove(key, flight)
-        flight.deferred.cancel()
-      }
+      releaseFlight(key, flight, cancelIfAbandoned = true)
       Thread.currentThread().interrupt()
       throw ie
     } catch (ee: ExecutionException) {
-      if (flight.waiters.decrementAndGet() == 0) {
-        inFlight.remove(key, flight)
-      }
+      releaseFlight(key, flight, cancelIfAbandoned = false)
       when (val cause = ee.cause) {
         is JioPlanBlockedException -> throw cause
         is JioRateLimitedException -> throw cause
         is JioCodedException -> throw cause
         is CancellationException -> throw InterruptedException("Token lookup cancelled")
         else -> throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, cause = cause)
+      }
+    }
+  }
+
+  private fun releaseFlight(
+    key: FlightKey,
+    flight: InFlight,
+    cancelIfAbandoned: Boolean
+  ) {
+    val staleGen = cancelIfAbandoned && zapGeneration.get() != key.zapGeneration
+    inFlight.computeIfPresent(key) { _, current ->
+      if (current !== flight) {
+        current
+      } else {
+        val remaining = current.waiters.decrementAndGet()
+        if (remaining <= 0 || staleGen) {
+          if (cancelIfAbandoned) {
+            current.deferred.cancel()
+          }
+          null
+        } else {
+          current
+        }
       }
     }
   }

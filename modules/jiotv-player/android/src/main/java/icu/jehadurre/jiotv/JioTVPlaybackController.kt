@@ -231,6 +231,7 @@ object JioTVPlaybackController {
     } else {
       HlsMediaSource.Factory(resolvingFactory)
         .setLoadErrorHandlingPolicy(loadErrorPolicy)
+        .setDrmSessionManagerProvider { drmManager }
         .setAllowChunklessPreparation(true)
         .createMediaSource(item)
     }
