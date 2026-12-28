@@ -5,7 +5,7 @@ import { Platform, View, Text, StyleSheet, Pressable } from "react-native";
 import { Video, ResizeMode } from "expo-av";
 import { ErrorBoundary } from "./error-boundary";
 import { ThemeProvider } from "@/context/theme-context";
-import { setupBackgroundFetch } from "@/utils/background-fetch";
+import { setupBackgroundFetch, stopBackgroundFetch } from "@/utils/background-fetch";
 import { usePlaylistStore } from "@/store/playlist-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
@@ -100,6 +100,9 @@ export default function RootLayout() {
         document.head.appendChild(style);
       }
     }
+    return () => {
+      stopBackgroundFetch?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -116,13 +119,31 @@ export default function RootLayout() {
     return () => clearTimeout(timer);
   }, []);
 
+  const unloadIntroVideo = useCallback(() => {
+    const video = videoRef.current as any;
+    if (video && typeof video.unloadAsync === "function") {
+      video.unloadAsync().catch(() => {});
+    }
+  }, []);
+
   const skipIntro = useCallback(() => {
+    unloadIntroVideo();
     setSkipped(true);
     setVideoFinished(true);
-  }, []);
+  }, [unloadIntroVideo]);
 
   const isTV = isTVDevice() || isGoogleTV();
   const showIntroActive = !skipped && (!videoFinished || !dataLoaded);
+
+  // Release intro MediaCodec decoder immediately when splash closes or unmounts
+  useEffect(() => {
+    if (!showIntroActive) {
+      unloadIntroVideo();
+    }
+    return () => {
+      unloadIntroVideo();
+    };
+  }, [showIntroActive, unloadIntroVideo]);
 
   // Lock background screen focus while the intro splash is visible
   useEffect(() => {
@@ -192,6 +213,7 @@ export default function RootLayout() {
                     isLooping={!dataLoaded}
                     onPlaybackStatusUpdate={(status: any) => {
                       if (status?.didJustFinish && dataLoaded) {
+                        unloadIntroVideo();
                         setVideoFinished(true);
                       }
                     }}

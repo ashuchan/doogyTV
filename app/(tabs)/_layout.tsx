@@ -24,7 +24,7 @@ export default function TabLayout() {
         },
         headerTintColor: colors.text,
         tabBarLabelStyle: {
-          fontSize: 12,
+          fontSize: isTV ? 14 : 12,
         },
       }}
       tabBar={isTV ? (props) => <TVTabSidebar {...props} /> : undefined}

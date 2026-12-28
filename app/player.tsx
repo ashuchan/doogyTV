@@ -11,6 +11,7 @@ import { useFavoritesStore } from "@/store/favorites-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
+import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
 import {
   ArrowLeft,
   Heart,
@@ -42,6 +43,7 @@ const GUIDE_ITEM_HEIGHT = 56;
 export default function PlayerScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const sanitizedRouteId = useMemo(() => sanitizePlayerRouteId(id), [id]);
   const { colors } = useTheme();
   const playlists = usePlaylistStore((s) => s.playlists);
   const favorites = useFavoritesStore((s) => s.favorites);
@@ -65,7 +67,7 @@ export default function PlayerScreen() {
   const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
-  const [currentChannelId, setCurrentChannelId] = useState<string | undefined>(id);
+  const [currentChannelId, setCurrentChannelId] = useState<string | undefined>(sanitizedRouteId);
   const [focusedGuideIdx, setFocusedGuideIdx] = useState<number>(0);
   const [hudFocusIdx, setHudFocusIdx] = useState<number>(HUD_PLAY_PAUSE);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -415,10 +417,12 @@ export default function PlayerScreen() {
   }, []);
 
   useEffect(() => {
-    if (id) {
-      setCurrentChannelId(id);
+    if (sanitizedRouteId) {
+      setCurrentChannelId(sanitizedRouteId);
+    } else if (id !== undefined) {
+      setCurrentChannelId(undefined);
     }
-  }, [id]);
+  }, [id, sanitizedRouteId]);
 
   useEffect(() => {
     if (currentChannelId) {
@@ -737,7 +741,7 @@ export default function PlayerScreen() {
             source={{ uri: channel.url }}
             resizeMode={ResizeMode.CONTAIN}
             shouldPlay
-            isLooping
+            isLooping={channel.isLive === false}
             onPlaybackStatusUpdate={handlePlaybackStatusUpdate}
             onError={handleError}
             isMuted={muted}
