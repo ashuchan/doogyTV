@@ -318,4 +318,55 @@ describe("Store Tests", () => {
       expect(legacyMerged.playlists[0].id).toBe(DEFAULT_DEMO_PLAYLIST.id);
     });
   });
+
+  describe("useTVNavigationStore", () => {
+    it("bounds screenFocusMemory, clears jiotv entries, tracks source/slot, and warns on deep scope stack", () => {
+      const { useTVNavigationStore } = require("../tv-navigation-store");
+      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+      useTVNavigationStore.setState({
+        activeSource: "iptv",
+        sidebarFocusSlot: "tabs",
+        screenFocusMemory: {},
+        focusScopeStack: [],
+      });
+
+      const store = useTVNavigationStore.getState();
+      store.setActiveZone("sidebar");
+      store.setSidebarIndex(2);
+      store.setLastFocusedCardKey("card-1");
+      store.setActiveSource("jiotv");
+      store.setSidebarFocusSlot("source");
+      store.setScreenFocus("home", 1, 2);
+      store.setScreenFocus("jiotv:channels", 3, 1);
+      store.setScreenFocus("iptv:channels", 2, 0);
+      store.setScreenFocus("unbounded:arbitrary-key", 9, 9);
+      store.setScreenFocus("a:b:c", 1, 1);
+
+      expect(useTVNavigationStore.getState().activeZone).toBe("sidebar");
+      expect(useTVNavigationStore.getState().sidebarIndex).toBe(2);
+      expect(useTVNavigationStore.getState().lastFocusedCardKey).toBe("card-1");
+      expect(useTVNavigationStore.getState().activeSource).toBe("jiotv");
+      expect(useTVNavigationStore.getState().sidebarFocusSlot).toBe("source");
+      expect(useTVNavigationStore.getState().screenFocusMemory).toEqual({
+        home: { row: 1, col: 2 },
+        "jiotv:channels": { row: 3, col: 1 },
+        "iptv:channels": { row: 2, col: 0 },
+      });
+
+      store.clearJioTVFocusMemory();
+      expect(useTVNavigationStore.getState().screenFocusMemory).toEqual({
+        home: { row: 1, col: 2 },
+        "iptv:channels": { row: 2, col: 0 },
+      });
+
+      store.pushFocusScope("s1");
+      store.pushFocusScope("s2");
+      store.pushFocusScope("s3");
+      store.pushFocusScope("s4");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      store.popFocusScope("s4");
+      expect(useTVNavigationStore.getState().focusScopeStack).toEqual(["s1", "s2", "s3"]);
+      warnSpy.mockRestore();
+    });
+  });
 });

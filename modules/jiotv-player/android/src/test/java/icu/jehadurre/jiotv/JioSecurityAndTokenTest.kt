@@ -760,4 +760,80 @@ class JioSecurityAndTokenTest {
     } catch (_: IOException) {
     }
   }
+
+  @Test
+  fun singleFlightCoordinator_refreshesOnceOnGetUrlReauthAndRespects2Per60sCap() {
+    val wall = AtomicLong(1_700_000_000_000L)
+    val elapsed = AtomicLong(50_000L)
+    val vault = AndroidKeyStoreVault(tmpDir.newFolder("reauth_retry"), FakeAesGcmBackend())
+    vault.saveIfEpochMatches(sampleTokens("expired"), vault.currentEpoch())
+
+    val refreshCalls = AtomicInteger(0)
+    val fetchCalls = AtomicInteger(0)
+    val coord = SingleFlightTokenCoordinator(
+      vault = vault,
+      wallClockMs = wall::get,
+      elapsedRealtimeMs = elapsed::get,
+      streamFetcher = { ch, tokens ->
+        fetchCalls.incrementAndGet()
+        if (tokens.accessToken == "acc-expired") {
+          throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = 401)
+        }
+        JioStreamDescriptor(ch, "https://jiotv.cdn.jio.com/$ch.m3u8", expiresAtElapsedMs = elapsed.get() + 90_000L)
+      },
+      tokenRefresher = {
+        refreshCalls.incrementAndGet()
+        sampleTokens("fresh")
+      }
+    )
+
+    val stream = coord.getActiveStreamBlocking("173")
+    assertEquals("173", stream.channelId)
+    assertEquals(1, refreshCalls.get())
+    assertEquals(2, fetchCalls.get())
+    assertEquals("acc-fresh", vault.getCachedTokens()?.accessToken)
+
+    // When fetch still returns 401 even with refreshed tokens, cap at 2 refreshes / 60s / channel.
+    val always401Refreshes = AtomicInteger(0)
+    val capVault = AndroidKeyStoreVault(tmpDir.newFolder("reauth_cap"), FakeAesGcmBackend())
+    capVault.saveIfEpochMatches(sampleTokens("v0"), capVault.currentEpoch())
+    val capCoord = SingleFlightTokenCoordinator(
+      vault = capVault,
+      wallClockMs = wall::get,
+      elapsedRealtimeMs = elapsed::get,
+      streamFetcher = { _, _ -> throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = 401) },
+      tokenRefresher = {
+        val n = always401Refreshes.incrementAndGet()
+        sampleTokens("v$n")
+      }
+    )
+    repeat(3) {
+      try {
+        capCoord.getActiveStreamBlocking("173")
+        fail("Expected JIO_REAUTH_REQUIRED")
+      } catch (e: JioCodedException) {
+        assertEquals(JioErrorCode.JIO_REAUTH_REQUIRED, e.code)
+      }
+    }
+    assertEquals("Must cap refreshes at 2 per 60s per channel", 2, always401Refreshes.get())
+
+    // After 60s window expires, refresh is allowed again; returning null marks REAUTH_REQUIRED.
+    elapsed.addAndGet(61_000L)
+    val failRefreshVault = AndroidKeyStoreVault(tmpDir.newFolder("reauth_fail"), FakeAesGcmBackend())
+    failRefreshVault.saveIfEpochMatches(sampleTokens("stale"), failRefreshVault.currentEpoch())
+    val failCoord = SingleFlightTokenCoordinator(
+      vault = failRefreshVault,
+      wallClockMs = wall::get,
+      elapsedRealtimeMs = elapsed::get,
+      streamFetcher = { _, _ -> throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = 403) },
+      tokenRefresher = { null }
+    )
+    try {
+      failCoord.getActiveStreamBlocking("173")
+      fail("Expected JIO_REAUTH_REQUIRED")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_REAUTH_REQUIRED, e.code)
+    }
+    assertEquals(JioAuthState.REAUTH_REQUIRED, failRefreshVault.authState)
+  }
 }

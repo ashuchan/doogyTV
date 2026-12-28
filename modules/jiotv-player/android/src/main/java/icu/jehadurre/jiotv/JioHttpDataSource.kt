@@ -291,7 +291,15 @@ class JioHttpDataSource(
     transferInitializing(dataSpec)
 
     val deadlineNs = clockNanos() + policy.totalBudgetMs * 1_000_000L
-    var currentUri = URI(dataSpec.uri.toString())
+    var currentUri = try {
+      URI(dataSpec.uri.toString())
+    } catch (e: java.net.URISyntaxException) {
+      throw HttpDataSource.HttpDataSourceException(
+        JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT, cause = e),
+        dataSpec,
+        HttpDataSource.HttpDataSourceException.TYPE_OPEN
+      )
+    }
     var method = when (dataSpec.httpMethod) {
       DataSpec.HTTP_METHOD_POST -> "POST"
       DataSpec.HTTP_METHOD_HEAD -> "HEAD"
@@ -431,7 +439,13 @@ class JioHttpDataSource(
 
       if (code !in 200..299) {
         val respMsg = try { conn.responseMessage } catch (_: Exception) { null }
-        val errBytes = conn.errorStream?.use { readCapped(it, 8 * 1024L) } ?: ByteArray(0)
+        val errBytes = try {
+          conn.errorStream?.use { readCapped(it, 8 * 1024L) } ?: ByteArray(0)
+        } catch (t: Throwable) {
+          conn.disconnect()
+          connection = null
+          throw t
+        }
         val headersCopy = responseHeaders
         conn.disconnect()
         connection = null
@@ -445,7 +459,13 @@ class JioHttpDataSource(
         )
       }
 
-      inputStream = conn.inputStream
+      inputStream = try {
+        conn.inputStream
+      } catch (t: Throwable) {
+        conn.disconnect()
+        connection = null
+        throw t
+      }
       bytesToRead = if (contentLength >= 0L) contentLength else C.LENGTH_UNSET.toLong()
       opened = true
       transferStarted(dataSpec)
@@ -469,11 +489,16 @@ class JioHttpDataSource(
       headers.forEach { (k, v) -> setRequestProperty(k, v) }
     }
     if (method == "POST") {
-      conn.doOutput = true
-      val payload = body ?: ByteArray(0)
-      conn.setFixedLengthStreamingMode(payload.size)
-      if (payload.isNotEmpty()) {
-        conn.outputStream.use { it.write(payload) }
+      try {
+        conn.doOutput = true
+        val payload = body ?: ByteArray(0)
+        conn.setFixedLengthStreamingMode(payload.size)
+        if (payload.isNotEmpty()) {
+          conn.outputStream.use { it.write(payload) }
+        }
+      } catch (t: Throwable) {
+        conn.disconnect()
+        throw t
       }
     }
     return conn
@@ -587,9 +612,14 @@ class JioHttpClient(
   ): JioHttpResponse {
     val dsPolicy = policy.copy(maxResponseBytes = maxResponseBytes)
     val ds = JioHttpDataSource(dsPolicy, userAgent)
+    val httpMethod = when (method.uppercase()) {
+      "POST" -> DataSpec.HTTP_METHOD_POST
+      "HEAD" -> DataSpec.HTTP_METHOD_HEAD
+      else -> DataSpec.HTTP_METHOD_GET
+    }
     val spec = DataSpec.Builder()
       .setUri(Uri.parse(url))
-      .setHttpMethod(if (method == "POST") DataSpec.HTTP_METHOD_POST else DataSpec.HTTP_METHOD_GET)
+      .setHttpMethod(httpMethod)
       .setHttpBody(body)
       .setHttpRequestHeaders(headers)
       .build()

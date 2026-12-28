@@ -12,6 +12,7 @@ export type JioErrorCode =
   | "JIO_AUTH_INVALID_PHONE"
   | "JIO_REAUTH_REQUIRED"
   | "JIO_PLAN_3012"
+  | "JIO_GEO_BLOCKED"
   | "JIO_RATE_LIMITED_429"
   | "JIO_INSECURE_TRANSPORT"
   | "JIO_DRM_UNSUPPORTED"
@@ -41,6 +42,12 @@ export interface JioSearchChannel {
   name: string;
   logo: string;
   category: string;
+}
+
+export interface JioCatalogItem extends JioSearchChannel {
+  language: string;
+  isHd: boolean;
+  drmType: string;
 }
 
 export interface JioSearchResponse {
@@ -94,8 +101,24 @@ export interface JioTVPlayerViewProps {
 export interface JioTVNativeBinding {
   getStatus(): JioStatus;
   getDeviceCapabilities(): JioDeviceCapabilities;
+  getOtpCooldownSec(): number;
   acquireClaimDigits(ownerId: string): boolean;
   releaseClaimDigits(ownerId: string): boolean;
+  setPlayWhenReady(play: boolean): boolean;
+  setMuted(muted: boolean): boolean;
+  selectAudioTrack(language: string | null): boolean;
+  selectVideoQuality(maxHeightPx: number): boolean;
+  setKeepScreenOn(enabled: boolean): boolean;
+  setSecureScreen(enabled: boolean): boolean;
+  sendOtp(mobile: string): Promise<{ cooldownSec: number }>;
+  verifyOtp(mobile: string, otp: string): Promise<JioStatus>;
+  syncCatalog(): Promise<{ count: number }>;
+  listChannels(
+    category: string | null,
+    language: string | null,
+    limit: number,
+    offset: number
+  ): Promise<JioCatalogItem[]>;
   searchChannels(
     query: string,
     limit: number,
@@ -103,6 +126,9 @@ export interface JioTVNativeBinding {
     requestId: number
   ): Promise<JioSearchResponse>;
   getEpg(channelId: string): Promise<JioEpgResponse>;
+  refreshEpg(channelId: string): Promise<JioEpgResponse>;
+  tuneChannel(channelId: string): Promise<boolean>;
+  stopPlayback(): Promise<boolean>;
   getDiagnostics(): Promise<JioDiagnosticsSnapshot>;
   resetQuarantine(): Promise<boolean>;
   resetDrmPreference(): Promise<boolean>;

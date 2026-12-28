@@ -10,6 +10,13 @@ interface RemoteControlConfig {
   onBack?: () => void;
   onMenu?: () => void;
   onOptions?: () => void;
+  onInfo?: () => void;
+  onDigit?: (digit: number) => void;
+  onBackspace?: () => void;
+  onAudioTrack?: () => void;
+  onCaptions?: () => void;
+  onGuide?: () => void;
+  onLastChannel?: () => void;
   onPlayPause?: () => void;
   onPlay?: () => void;
   onPause?: () => void;
@@ -29,6 +36,13 @@ export function useTVRemoteControl({
   onBack,
   onMenu,
   onOptions,
+  onInfo,
+  onDigit,
+  onBackspace,
+  onAudioTrack,
+  onCaptions,
+  onGuide,
+  onLastChannel,
   onPlayPause,
   onPlay,
   onPause,
@@ -47,6 +61,13 @@ export function useTVRemoteControl({
     onBack,
     onMenu,
     onOptions,
+    onInfo,
+    onDigit,
+    onBackspace,
+    onAudioTrack,
+    onCaptions,
+    onGuide,
+    onLastChannel,
     onPlayPause,
     onPlay,
     onPause,
@@ -65,6 +86,13 @@ export function useTVRemoteControl({
     onBack,
     onMenu,
     onOptions,
+    onInfo,
+    onDigit,
+    onBackspace,
+    onAudioTrack,
+    onCaptions,
+    onGuide,
+    onLastChannel,
     onPlayPause,
     onPlay,
     onPause,
@@ -123,10 +151,47 @@ export function useTVRemoteControl({
             }
             break;
           case "Escape":
-          case "Backspace":
             if (handlers.onBack) {
               e.preventDefault();
               handlers.onBack();
+            }
+            break;
+          case "Backspace":
+            if (handlers.onBackspace) {
+              e.preventDefault();
+              handlers.onBackspace();
+            } else if (handlers.onBack) {
+              e.preventDefault();
+              handlers.onBack();
+            }
+            break;
+          case "0":
+          case "1":
+          case "2":
+          case "3":
+          case "4":
+          case "5":
+          case "6":
+          case "7":
+          case "8":
+          case "9":
+            if (handlers.onDigit) {
+              e.preventDefault();
+              handlers.onDigit(Number(e.key));
+            }
+            break;
+          case "i":
+          case "I":
+            if (handlers.onInfo) {
+              e.preventDefault();
+              handlers.onInfo();
+            }
+            break;
+          case "g":
+          case "G":
+            if (handlers.onGuide) {
+              e.preventDefault();
+              handlers.onGuide();
             }
             break;
           case "m":
@@ -163,7 +228,7 @@ export function useTVRemoteControl({
       // MainActivity.kt dispatchKeyEvent bridge via DeviceEventEmitter.
       const subscription = DeviceEventEmitter.addListener(
         "onTVKeyEvent",
-        (evt: { eventType: string; keyCode: number }) => {
+        (evt: { eventType: string; keyCode: number; digit?: number }) => {
           if (!evt) return;
           const handlers = handlersRef.current;
           switch (evt.eventType) {
@@ -193,6 +258,38 @@ export function useTVRemoteControl({
               } else if (handlers.onOptions) {
                 handlers.onOptions();
               }
+              break;
+            case "info":
+              if (handlers.onInfo) {
+                handlers.onInfo();
+              } else if (handlers.onMenu) {
+                handlers.onMenu();
+              } else if (handlers.onOptions) {
+                handlers.onOptions();
+              }
+              break;
+            case "digit": {
+              const digit =
+                typeof evt.digit === "number" ? evt.digit : evt.keyCode - 7;
+              if (digit >= 0 && digit <= 9) {
+                handlers.onDigit?.(digit);
+              }
+              break;
+            }
+            case "backspace":
+              handlers.onBackspace?.();
+              break;
+            case "audioTrack":
+              handlers.onAudioTrack?.();
+              break;
+            case "captions":
+              handlers.onCaptions?.();
+              break;
+            case "guide":
+              handlers.onGuide?.();
+              break;
+            case "lastChannel":
+              handlers.onLastChannel?.();
               break;
             case "playPause":
               handlers.onPlayPause?.();

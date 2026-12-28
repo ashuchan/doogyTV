@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule, requireNativeView } from "expo";
 import type { ComponentType } from "react";
 import type {
+  JioCatalogItem,
   JioDeviceCapabilities,
   JioDiagnosticsSnapshot,
   JioEpgResponse,
@@ -28,8 +29,24 @@ export interface JioTVAdapter {
   readonly isAvailable: boolean;
   getStatus(): JioStatus;
   getDeviceCapabilities(): JioDeviceCapabilities;
+  getOtpCooldownSec(): number;
   acquireClaimDigits(ownerId: string): boolean;
   releaseClaimDigits(ownerId: string): boolean;
+  setPlayWhenReady(play: boolean): boolean;
+  setMuted(muted: boolean): boolean;
+  selectAudioTrack(language: string | null): boolean;
+  selectVideoQuality(maxHeightPx: number): boolean;
+  setKeepScreenOn(enabled: boolean): boolean;
+  setSecureScreen(enabled: boolean): boolean;
+  sendOtp(mobile: string): Promise<{ cooldownSec: number }>;
+  verifyOtp(mobile: string, otp: string): Promise<JioStatus>;
+  syncCatalog(): Promise<{ count: number }>;
+  listChannels(
+    category: string | null,
+    language: string | null,
+    limit: number,
+    offset: number
+  ): Promise<JioCatalogItem[]>;
   searchChannels(
     query: string,
     limit: number,
@@ -37,6 +54,9 @@ export interface JioTVAdapter {
     requestId: number
   ): Promise<JioSearchResponse>;
   getEpg(channelId: string): Promise<JioEpgResponse>;
+  refreshEpg(channelId: string): Promise<JioEpgResponse>;
+  tuneChannel(channelId: string): Promise<boolean>;
+  stopPlayback(): Promise<boolean>;
   getDiagnostics(): Promise<JioDiagnosticsSnapshot>;
   resetQuarantine(): Promise<boolean>;
   resetDrmPreference(): Promise<boolean>;
@@ -57,13 +77,29 @@ export function createJioTVAdapter(
       isAvailable: false,
       getStatus: () => ({ ...DEFAULT_UNAVAILABLE_STATUS }),
       getDeviceCapabilities: () => ({ ...DEFAULT_CAPABILITIES }),
+      getOtpCooldownSec: () => 0,
       acquireClaimDigits: () => false,
       releaseClaimDigits: () => false,
+      setPlayWhenReady: () => false,
+      setMuted: () => false,
+      selectAudioTrack: () => false,
+      selectVideoQuality: () => false,
+      setKeepScreenOn: () => false,
+      setSecureScreen: () => false,
+      sendOtp: async () => {
+        throw new Error("JIO_NETWORK_ERROR");
+      },
+      verifyOtp: async () => ({ ...DEFAULT_UNAVAILABLE_STATUS }),
+      syncCatalog: async () => ({ count: 0 }),
+      listChannels: async () => [],
       searchChannels: async (_q, _limit, _offset, requestId) => ({
         requestId,
         channels: [],
       }),
       getEpg: async () => ({ isStale: true, programs: [] }),
+      refreshEpg: async () => ({ isStale: true, programs: [] }),
+      tuneChannel: async () => false,
+      stopPlayback: async () => false,
       getDiagnostics: async () => ({ events: [], counters: {} }),
       resetQuarantine: async () => false,
       resetDrmPreference: async () => false,
@@ -76,11 +112,26 @@ export function createJioTVAdapter(
     isAvailable: true,
     getStatus: () => nativeBinding.getStatus(),
     getDeviceCapabilities: () => nativeBinding.getDeviceCapabilities(),
+    getOtpCooldownSec: () => nativeBinding.getOtpCooldownSec(),
     acquireClaimDigits: (ownerId) => nativeBinding.acquireClaimDigits(ownerId),
     releaseClaimDigits: (ownerId) => nativeBinding.releaseClaimDigits(ownerId),
+    setPlayWhenReady: (play) => nativeBinding.setPlayWhenReady(play),
+    setMuted: (muted) => nativeBinding.setMuted(muted),
+    selectAudioTrack: (language) => nativeBinding.selectAudioTrack(language),
+    selectVideoQuality: (maxHeightPx) => nativeBinding.selectVideoQuality(maxHeightPx),
+    setKeepScreenOn: (enabled) => nativeBinding.setKeepScreenOn(enabled),
+    setSecureScreen: (enabled) => nativeBinding.setSecureScreen(enabled),
+    sendOtp: (mobile) => nativeBinding.sendOtp(mobile),
+    verifyOtp: (mobile, otp) => nativeBinding.verifyOtp(mobile, otp),
+    syncCatalog: () => nativeBinding.syncCatalog(),
+    listChannels: (category, language, limit, offset) =>
+      nativeBinding.listChannels(category, language, limit, offset),
     searchChannels: (query, limit, offset, requestId) =>
       nativeBinding.searchChannels(query, limit, offset, requestId),
     getEpg: (channelId) => nativeBinding.getEpg(channelId),
+    refreshEpg: (channelId) => nativeBinding.refreshEpg(channelId),
+    tuneChannel: (channelId) => nativeBinding.tuneChannel(channelId),
+    stopPlayback: () => nativeBinding.stopPlayback(),
     getDiagnostics: () => nativeBinding.getDiagnostics(),
     resetQuarantine: () => nativeBinding.resetQuarantine(),
     resetDrmPreference: () => nativeBinding.resetDrmPreference(),
