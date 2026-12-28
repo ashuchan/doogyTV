@@ -90,14 +90,17 @@ class JioTVModule : Module() {
       ).also {
         apiClient = it
       }
-      val coord = coordinator ?: SingleFlightTokenCoordinator(
-        vault = v,
-        throttleStore = SharedPrefsOtpThrottleStore(ctx),
-        diagnostics = JioTVPlaybackController.diagnostics,
-        streamFetcher = { ch, tokens -> api.fetchPlaybackUrl(ch, tokens, coordinator!!) },
-        tokenRefresher = { tokens -> api.refreshAccessToken(tokens) }
-      ).also {
-        coordinator = it
+      val coord = coordinator ?: run {
+        lateinit var createdCoord: SingleFlightTokenCoordinator
+        createdCoord = SingleFlightTokenCoordinator(
+          vault = v,
+          throttleStore = SharedPrefsOtpThrottleStore(ctx),
+          diagnostics = JioTVPlaybackController.diagnostics,
+          streamFetcher = { ch, tokens -> api.fetchPlaybackUrl(ch, tokens, createdCoord) },
+          tokenRefresher = { tokens -> api.refreshAccessToken(tokens) }
+        )
+        coordinator = createdCoord
+        createdCoord
       }
       RuntimeDeps(v, db, api, coord)
     }

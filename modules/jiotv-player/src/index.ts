@@ -67,10 +67,16 @@ export interface JioTVAdapter {
   ): { remove(): void };
 }
 
+function getOptionalNativeBinding(): JioTVNativeBinding | null {
+  try {
+    return requireOptionalNativeModule<JioTVNativeBinding>("JioTVPlayer") ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createJioTVAdapter(
-  nativeBinding: JioTVNativeBinding | null = requireOptionalNativeModule<JioTVNativeBinding>(
-    "JioTVPlayer"
-  )
+  nativeBinding: JioTVNativeBinding | null = getOptionalNativeBinding()
 ): JioTVAdapter {
   if (!nativeBinding) {
     return {

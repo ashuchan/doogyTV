@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.MainThread
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.media3.common.C
@@ -169,10 +170,14 @@ object JioTVPlaybackController {
     }
   }
 
+  @MainThread
   fun ensurePlayer(
     context: Context,
     listener: Player.Listener? = null
   ): ExoPlayer {
+    check(Looper.myLooper() == Looper.getMainLooper()) {
+      "JioTVPlaybackController.ensurePlayer must run on Android MainLooper"
+    }
     exoPlayer?.let { return it }
     val appCtx = context.applicationContext
     val player = ExoPlayer.Builder(appCtx).build()
@@ -197,6 +202,7 @@ object JioTVPlaybackController {
     return player
   }
 
+  @MainThread
   fun buildMediaSource(
     stream: JioStreamDescriptor,
     tokenProvider: (String, Long) -> JioStreamDescriptor,

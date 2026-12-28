@@ -282,4 +282,57 @@ describe("SearchScreen", () => {
     expect(getByText("📁 CUSTOM GROUPS")).toBeTruthy();
     fireEvent.press(getByText("Done"));
   });
+
+  it("merges 150ms-debounced JioTV native search results and discards stale requestId", async () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    let resolveFirst: ((v: any) => void) | null = null;
+    const searchMock = jest.fn().mockImplementation((query: string, _l: number, _o: number, reqId: number) => {
+      if (query === "old") {
+        return new Promise((res) => {
+          resolveFirst = (channels: any[]) => res({ requestId: reqId, channels });
+        });
+      }
+      return Promise.resolve({
+        requestId: reqId,
+        channels: [
+          { id: "jiotv:99", channelId: "99", name: "Sony Live HD", logo: "", category: "Entertainment" },
+        ],
+      });
+    });
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      searchChannels: searchMock,
+    } as any);
+
+    useJioTVStore.setState({ enabled: true, authState: "LOGGED_IN", channelById: {} });
+
+    const { getByPlaceholderText, getByText, queryByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+
+    act(() => {
+      fireEvent.changeText(input, "old");
+    });
+    act(() => {
+      jest.advanceTimersByTime(160);
+    });
+    act(() => {
+      fireEvent.changeText(input, "Sony");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(260);
+      await Promise.resolve();
+    });
+    expect(getByText("Sony Live HD")).toBeTruthy();
+
+    // Late stale response must be ignored
+    await act(async () => {
+      resolveFirst?.([{ id: "jiotv:1", channelId: "1", name: "STALE CHANNEL", logo: "", category: "Old" }]);
+      await Promise.resolve();
+    });
+    expect(queryByText("STALE CHANNEL")).toBeNull();
+    expect(getByText("Sony Live HD")).toBeTruthy();
+
+    adapterSpy.mockRestore();
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT" });
+  });
 });

@@ -632,4 +632,109 @@ describe("PlayerScreen", () => {
 
     mockParams = { id: "c1" };
   });
+
+  it("never passes jiotv:// to expo-av and shows honest unsupported card on Web", () => {
+    const origWin = (global as any).window;
+    (global as any).window = { addEventListener: jest.fn(), removeEventListener: jest.fn() };
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    jest.replaceProperty(Platform, "OS", "web");
+    mockParams = { id: "jiotv:143" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:143": { id: "jiotv:143", name: "DD National", url: "jiotv://channel/143", category: "General", source: "jiotv", isLive: true },
+      },
+      catalog: [
+        { id: "jiotv:143", name: "DD National", url: "jiotv://channel/143", category: "General", source: "jiotv", isLive: true },
+      ],
+    });
+
+    try {
+      const { getByText, queryByTestId, unmount } = render(<PlayerScreen />);
+      expect(queryByTestId("player-video")).toBeNull();
+      expect(getByText("JioTV Playback Unavailable on Web")).toBeTruthy();
+      expect(getByText("Switch to IPTV")).toBeTruthy();
+      unmount();
+    } finally {
+      (global as any).window = origWin;
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
+
+  it("handles JioTV native view, 350ms zap debounce, track drawer, and WakeLock cleanup", async () => {
+    const React = require("react");
+    const { View } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+
+    const tuneMock = jest.fn().mockResolvedValue(true);
+    const keepScreenOnMock = jest.fn().mockReturnValue(true);
+    const stopPlaybackMock = jest.fn().mockResolvedValue(true);
+    const selectAudioMock = jest.fn().mockReturnValue(true);
+    const selectQualityMock = jest.fn().mockReturnValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      tuneChannel: tuneMock,
+      setKeepScreenOn: keepScreenOnMock,
+      stopPlayback: stopPlaybackMock,
+      setPlayWhenReady: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      selectAudioTrack: selectAudioMock,
+      selectVideoQuality: selectQualityMock,
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+
+    mockParams = { id: "jiotv:101" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:101": { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        "jiotv:102": { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      },
+      catalog: [
+        { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const { AppState } = require("react-native");
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+    try {
+      const { getByTestId, getByText, unmount } = render(<PlayerScreen />);
+      expect(getByTestId("jiotv-native-view")).toBeTruthy();
+      expect(tuneMock).toHaveBeenCalledWith("101");
+      expect(keepScreenOnMock).toHaveBeenCalledWith(true);
+
+      // Down zap updates OSD immediately and debounces tuneChannel by 350ms
+      tuneMock.mockClear();
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      expect(tuneMock).not.toHaveBeenCalled();
+      act(() => {
+        jest.advanceTimersByTime(360);
+      });
+      expect(tuneMock).toHaveBeenCalledWith("102");
+
+      // Audio track shortcut opens JioTVTrackDrawer
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "audioTrack", keyCode: 222 });
+      });
+      expect(getByText("Audio Language")).toBeTruthy();
+
+      unmount();
+      expect(keepScreenOnMock).toHaveBeenLastCalledWith(false);
+      expect(stopPlaybackMock).toHaveBeenCalled();
+    } finally {
+      AppState.currentState = origAppState;
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
 });

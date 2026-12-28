@@ -3,6 +3,7 @@ import { DeviceEventEmitter, Platform } from "react-native";
 import { render, fireEvent, act } from "@testing-library/react-native";
 import { TVTabSidebar } from "../TVTabSidebar";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
 
 jest.mock("react-native", () => {
   const reactNative = jest.requireActual("react-native");
@@ -43,10 +44,34 @@ jest.mock("@/context/theme-context", () => ({
   }),
 }));
 
-// Mock tv-utils to force TV layout
 jest.mock("@/utils/tv-utils", () => ({
   isTVDevice: jest.fn().mockReturnValue(true),
   isGoogleTV: jest.fn().mockReturnValue(false),
+  TV_OVERSCAN_X: 48,
+  TV_OVERSCAN_Y: 27,
+  TV_SIDEBAR_COLLAPSED_WIDTH: 96,
+  TV_SIDEBAR_EXPANDED_WIDTH: 240,
+  TV_COLORS: {
+    canvas: "#12131C",
+    panel: "#1B1C2A",
+    chip: "#222436",
+    text: "#E6E2DC",
+    textSecondary: "#9D9791",
+    focusRing: "#E0A138",
+    jioBadge: "#6AA6E8",
+    error: "#E86E6E",
+    success: "#459A49",
+    accent: "#D96B78",
+  },
+  TV_TYPOGRAPHY: {
+    header: 28,
+    sectionTitle: 22,
+    body: 18,
+    row: 17,
+    epg: 15,
+    minFloor: 14,
+    dialpadDigit: 24,
+  },
 }));
 
 describe("TVTabSidebar component", () => {
@@ -70,6 +95,14 @@ describe("TVTabSidebar component", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    useTVNavigationStore.setState({
+      activeZone: "content",
+      activeSource: "iptv",
+      sidebarFocusSlot: "tabs",
+      sidebarIndex: 0,
+      focusScopeStack: [],
+    });
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT" });
   });
 
   it("should render collapsed sidebar routes correctly", () => {
@@ -214,6 +247,78 @@ describe("TVTabSidebar component", () => {
     });
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(useTVNavigationStore.getState().activeZone).toBe("content");
+  });
+
+  it("focuses source pill on Up from Home, opens login gate when logged out, and restores IPTV on cancel", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    useJioTVStore.setState({ enabled: true, authState: "LOGGED_OUT" });
+    useTVNavigationStore.setState({
+      activeZone: "sidebar",
+      activeSource: "iptv",
+      sidebarFocusSlot: "tabs",
+      sidebarIndex: 0,
+      focusScopeStack: [],
+    });
+
+    const { getByTestId } = render(
+      <TVTabSidebar
+        state={mockState}
+        descriptors={mockDescriptors}
+        navigation={mockNavigation}
+      />
+    );
+    expect(getByTestId("sidebar-source-toggle")).toBeTruthy();
+
+    // Up from Home -> source pill
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    expect(useTVNavigationStore.getState().sidebarFocusSlot).toBe("source");
+
+    // OK on source pill while logged out -> opens login modal, source stays iptv
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(useTVNavigationStore.getState().focusScopeStack).toContain("jiotv-login");
+    expect(useTVNavigationStore.getState().activeSource).toBe("iptv");
+
+    // Back cancels login modal and keeps iptv
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(useTVNavigationStore.getState().activeSource).toBe("iptv");
+    expect(useTVNavigationStore.getState().focusScopeStack).not.toContain("jiotv-login");
+
+    // Down from source pill -> tabs index 0
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    expect(useTVNavigationStore.getState().sidebarFocusSlot).toBe("tabs");
+    expect(useTVNavigationStore.getState().sidebarIndex).toBe(0);
+
+    // When logged in, OK toggles source directly
+    act(() => {
+      useJioTVStore.setState({ enabled: true, authState: "LOGGED_IN" });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(useTVNavigationStore.getState().activeSource).toBe("jiotv");
+
+    // Focus source pill directly via onFocus, toggle back to IPTV, and collapse on Right
+    const { fireEvent } = require("@testing-library/react-native");
+    fireEvent(getByTestId("sidebar-source-toggle"), "onFocus");
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(useTVNavigationStore.getState().activeSource).toBe("iptv");
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
     });
     expect(useTVNavigationStore.getState().activeZone).toBe("content");
   });

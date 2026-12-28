@@ -388,4 +388,86 @@ describe("ChannelsScreen integration tests", () => {
     (global as any).window = origWin;
     jest.dontMock("hls.js");
   });
+
+  it("renders low-RAM JioTV browser with EPG dwell, hardware digit jump OSD, and empty filter recovery", () => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const acquireSpy = jest.fn().mockReturnValue(true);
+    const releaseSpy = jest.fn().mockReturnValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      acquireClaimDigits: acquireSpy,
+      releaseClaimDigits: releaseSpy,
+    } as any);
+    const loadEpgMock = jest.fn().mockResolvedValue(null);
+
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "jiotv", sidebarIndex: 1, focusScopeStack: [] });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+    useJioTVStore.setState({
+      enabled: true,
+      authState: "LOGGED_IN",
+      isLowRamDevice: true,
+      previewEnabled: false,
+      selectedCategory: null,
+      selectedLanguage: null,
+      categories: ["News", "Sports"],
+      languages: ["English", "Hindi"],
+      catalog: [
+        { id: "jiotv:101", name: "DD News", url: "jiotv://channel/101", category: "News", language: "Hindi", source: "jiotv", isLive: true, channelNumber: 1, isHD: true },
+        { id: "jiotv:102", name: "Star Sports", url: "jiotv://channel/102", category: "Sports", language: "English", source: "jiotv", isLive: true, channelNumber: 2 },
+      ],
+      epgByChannel: {
+        "101": {
+          isStale: false,
+          programs: [
+            { title: "Morning Bulletin", description: "Headlines", category: "News", startEpochMs: Date.now() - 600000, endEpochMs: Date.now() + 600000 },
+            { title: "Midday News", description: "Updates", category: "News", startEpochMs: Date.now() + 600000, endEpochMs: Date.now() + 1800000 },
+          ],
+        },
+      },
+      loadEpg: loadEpgMock,
+    });
+
+    const { getByText, getByTestId, unmount } = render(<ChannelsScreen />);
+    expect(getByText("JioTV")).toBeTruthy();
+    expect(getByText("NOW: Morning Bulletin")).toBeTruthy();
+    expect(acquireSpy).toHaveBeenCalledWith("channels-jump");
+
+    // 300ms dwell triggers EPG load
+    act(() => {
+      jest.advanceTimersByTime(350);
+    });
+    expect(loadEpgMock).toHaveBeenCalledWith("101");
+
+    // Hardware digit jump OSD commits after 1500ms
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "digit", digit: 2, keyCode: 9 });
+    });
+    expect(getByTestId("channel-jump-osd")).toBeTruthy();
+    act(() => {
+      jest.advanceTimersByTime(1550);
+    });
+    expect(mockPush).toHaveBeenCalledWith("/player?id=jiotv:102");
+
+    // Empty category ∩ language shows Clear Language & Clear All Filters
+    act(() => {
+      useJioTVStore.setState({ selectedCategory: "Sports", selectedLanguage: "Hindi" });
+    });
+    expect(getByText("No channels match this category and language.")).toBeTruthy();
+    expect(getByTestId("clear-language-btn")).toBeTruthy();
+    expect(getByTestId("clear-all-filters-btn")).toBeTruthy();
+
+    unmount();
+    expect(releaseSpy).toHaveBeenCalledWith("channels-jump");
+    adapterSpy.mockRestore();
+    useTVNavigationStore.setState({ activeSource: "iptv" });
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", catalog: [], selectedCategory: null, selectedLanguage: null });
+    jest.useRealTimers();
+  });
 });
