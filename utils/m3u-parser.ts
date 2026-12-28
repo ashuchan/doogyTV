@@ -1,7 +1,8 @@
 import { Channel } from "@/types/channel";
 import { Playlist } from "@/types/playlist";
 
-const FETCH_TIMEOUT_MS = 15000;
+const FETCH_TIMEOUT_MS = 30000;
+export const DEFAULT_MAX_CHANNELS = 25000;
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
   try {
@@ -118,7 +119,7 @@ export async function fetchM3uPlaylist(url: string, name?: string, id?: string):
   }
 }
 
-export function parseM3u(content: string, maxChannels: number = 500): Channel[] {
+export function parseM3u(content: string, maxChannels: number = DEFAULT_MAX_CHANNELS): Channel[] {
   const lines = content.split(/\r?\n/);
   const channels: Channel[] = [];
   const seenKeyCounts = new Map<string, number>();

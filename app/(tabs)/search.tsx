@@ -18,6 +18,8 @@ import { CuteEmptyState } from "@/components/CuteEmptyState";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
 
+export const MAX_SEARCH_RESULTS = 200;
+
 type SearchFocusSlot = "input" | "clear" | "empty-clear" | number;
 
 export default function SearchScreen() {
@@ -32,6 +34,7 @@ export default function SearchScreen() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Channel[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
   const [focusSlot, setFocusSlot] = useState<SearchFocusSlot>("input");
   const [selectedMenuChannel, setSelectedMenuChannel] = useState<Channel | null>(null);
@@ -56,24 +59,34 @@ export default function SearchScreen() {
     [safePlaylists]
   );
 
-  // Debounced search function
+  // Debounced search function (caps rendered results for low-RAM TV responsiveness)
   const performSearch = useCallback(
     (query: string) => {
       if (query.trim().length > 0) {
         setIsSearching(true);
         const lowered = query.trim().toLowerCase();
         const timer = setTimeout(() => {
-          const results = allChannels.filter(
-            (channel) =>
-              channel.name.toLowerCase().includes(lowered) ||
-              channel.category.toLowerCase().includes(lowered)
-          );
+          const results: Channel[] = [];
+          let matches = 0;
+          for (const channel of allChannels) {
+            if (
+              (channel.name ?? "").toLowerCase().includes(lowered) ||
+              (channel.category ?? "").toLowerCase().includes(lowered)
+            ) {
+              matches += 1;
+              if (results.length < MAX_SEARCH_RESULTS) {
+                results.push(channel);
+              }
+            }
+          }
           setSearchResults(results);
+          setTotalMatches(matches);
           setIsSearching(false);
         }, 250);
         return timer;
       } else {
         setSearchResults([]);
+        setTotalMatches(0);
         setIsSearching(false);
         return undefined;
       }
@@ -120,6 +133,7 @@ export default function SearchScreen() {
   const clearSearch = useCallback(() => {
     setSearchQuery("");
     setSearchResults([]);
+    setTotalMatches(0);
     setFocusSlot("input");
   }, []);
 
@@ -315,6 +329,12 @@ export default function SearchScreen() {
           </Text>
         )}
 
+        {!isSearching && totalMatches > searchResults.length && (
+          <Text style={[styles.truncatedHint, { color: colors.textSecondary }]}>
+            Showing first {MAX_SEARCH_RESULTS} of {totalMatches.toLocaleString()} matches — refine your search
+          </Text>
+        )}
+
         {isSearching ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={colors.primary} />
@@ -334,6 +354,9 @@ export default function SearchScreen() {
             ]}
             numColumns={numColumns}
             key={isTV ? "tv-grid" : isLarge ? "grid" : "list"}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
             onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
               hasQuery ? (
@@ -413,6 +436,12 @@ const styles = StyleSheet.create({
   remoteHint: {
     fontSize: 14,
     fontWeight: "600",
+    paddingHorizontal: 16,
+    marginBottom: 8,
+  },
+  truncatedHint: {
+    fontSize: 14,
+    fontWeight: "500",
     paddingHorizontal: 16,
     marginBottom: 8,
   },
