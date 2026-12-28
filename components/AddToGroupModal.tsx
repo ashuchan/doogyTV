@@ -84,6 +84,19 @@ export function AddToGroupModal({
     return undefined;
   }, [isOpen, pushFocusScope, popFocusScope]);
 
+  const isTV = isTVDevice() || isGoogleTV();
+
+  useEffect(() => {
+    if (!isOpen || !isTV) return undefined;
+    const sub = Keyboard.addListener("keyboardDidHide", () => {
+      inputRef.current?.blur();
+      editInputRef.current?.blur();
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isOpen, isTV]);
+
   // Clamp focus target and edit state when groups change
   useEffect(() => {
     if (editingGroupId && !groups.some((g) => g.id === editingGroupId)) {
@@ -304,7 +317,6 @@ export function AddToGroupModal({
     },
   });
 
-  const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const inverted = colors.textInverted || "#12131C";
   const dangerColor = colors.error || "#E86E6E";
@@ -622,7 +634,7 @@ export function AddToGroupModal({
                       fontSize: isTV || isLarge ? getFontSize(15) : 14,
                     },
                   ]}
-                  placeholder="New group name (e.g. Sports, Cartoons)..."
+                  placeholder="New group (e.g. Sports)"
                   placeholderTextColor={colors.textSecondary}
                   value={newGroupName}
                   onChangeText={setNewGroupName}
