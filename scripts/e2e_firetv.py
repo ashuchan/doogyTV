@@ -433,6 +433,74 @@ def _audit_merged_report(report_text: str) -> list[str]:
     return findings
 
 
+def _audit_network_security_config(nsc_path: Path) -> tuple[bool, str]:
+    """Parses `network_security_config.xml` and enforces Jio HTTPS + system-only CAs."""
+    if not nsc_path.is_file():
+        return False, f"Missing network security config: {nsc_path}"
+
+    try:
+        nsc_root = ET.fromstring(nsc_path.read_text(encoding="utf-8", errors="replace"))
+    except ET.ParseError as exc:
+        return False, f"Malformed network security config XML: {exc}"
+
+    if nsc_root.tag != "network-security-config":
+        return False, f"Unexpected root element <{nsc_root.tag}> in {nsc_path.name}"
+
+    non_system_certs = [
+        el.attrib.get("src", "").strip() or "<missing>"
+        for el in nsc_root.findall(".//certificates")
+        if el.attrib.get("src", "").strip().lower() != "system"
+    ]
+
+    has_jio_https = False
+    jio_cleartext_conflicts: list[str] = []
+    for dc in nsc_root.findall(".//domain-config"):
+        cleartext_attr = dc.attrib.get("cleartextTrafficPermitted")
+        domains = dc.findall("domain")
+        has_jio_domain_ref = False
+        has_jio_include_subdomains = False
+        for d in domains:
+            domain_text = (d.text or "").strip().lower()
+            if domain_text == "jio.com" or domain_text.endswith(".jio.com"):
+                has_jio_domain_ref = True
+                if (
+                    domain_text == "jio.com"
+                    and d.attrib.get("includeSubdomains") == "true"
+                ):
+                    has_jio_include_subdomains = True
+
+        if has_jio_domain_ref and cleartext_attr != "false":
+            jio_cleartext_conflicts.append(
+                f'cleartextTrafficPermitted="{cleartext_attr}"'
+            )
+
+        if cleartext_attr == "false" and has_jio_include_subdomains:
+            trust_certs = dc.findall("trust-anchors/certificates")
+            dc_system_only = bool(trust_certs) and all(
+                c.attrib.get("src", "").strip().lower() == "system"
+                for c in trust_certs
+            )
+            if dc_system_only:
+                has_jio_https = True
+
+    issues: list[str] = []
+    if not has_jio_https:
+        issues.append(
+            'missing <domain-config cleartextTrafficPermitted="false"> with '
+            '<domain includeSubdomains="true">jio.com</domain> and system-only <trust-anchors>'
+        )
+    if jio_cleartext_conflicts:
+        issues.append(
+            f"conflicting jio.com domain-config ({', '.join(jio_cleartext_conflicts)})"
+        )
+    if non_system_certs:
+        issues.append(f"non-system certificates src={non_system_certs}")
+
+    if issues:
+        return False, "; ".join(issues)
+    return True, "OK (jio.com HTTPS enforced, system-only trust anchors)"
+
+
 def audit_manifest(
     manifest_path: Path = MANIFEST_PATH,
     merged_report_path: Path | None = MERGED_MANIFEST_REPORT_PATH,
@@ -463,6 +531,16 @@ def audit_manifest(
             detail=f"Declared permissions: {perms}",
         )
     )
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-network-state-permission",
+            passed="android.permission.ACCESS_NETWORK_STATE" in perms,
+            detail="OK (ACCESS_NETWORK_STATE declared)"
+            if "android.permission.ACCESS_NETWORK_STATE" in perms
+            else "Missing android.permission.ACCESS_NETWORK_STATE",
+        )
+    )
     forbidden_found = [p for p in perms if p in FORBIDDEN_RELEASE_PERMISSIONS]
     results.append(
         CheckResult(
@@ -481,6 +559,9 @@ def audit_manifest(
     cleartext = (
         app_el.attrib.get(f"{ANDROID_NS}usesCleartextTraffic") if app_el is not None else None
     )
+    net_sec_cfg = (
+        app_el.attrib.get(f"{ANDROID_NS}networkSecurityConfig") if app_el is not None else None
+    )
 
     results.append(
         CheckResult(
@@ -490,6 +571,25 @@ def audit_manifest(
             detail=f'android:allowBackup="{allow_backup}"',
         )
     )
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-network-security-config",
+            passed=net_sec_cfg == "@xml/network_security_config",
+            detail=f'android:networkSecurityConfig="{net_sec_cfg}"',
+        )
+    )
+    if net_sec_cfg == "@xml/network_security_config":
+        nsc_path = manifest_path.parent / "res" / "xml" / "network_security_config.xml"
+        nsc_ok, nsc_detail = _audit_network_security_config(nsc_path)
+        results.append(
+            CheckResult(
+                phase=0,
+                name="network-security-config-policy",
+                passed=nsc_ok,
+                detail=nsc_detail,
+            )
+        )
     results.append(
         CheckResult(
             phase=0,
@@ -508,6 +608,20 @@ def audit_manifest(
         )
     )
 
+    schemes = [
+        el.attrib.get(f"{ANDROID_NS}scheme", "").lower()
+        for el in root.findall(".//intent-filter/data")
+        if el.attrib.get(f"{ANDROID_NS}scheme")
+    ]
+    results.append(
+        CheckResult(
+            phase=0,
+            name="manifest-no-jiotv-scheme",
+            passed="jiotv" not in schemes,
+            detail=f"Registered schemes: {sorted(set(schemes))}",
+        )
+    )
+
     categories = [
         el.attrib.get(f"{ANDROID_NS}name", "")
         for el in root.findall(".//intent-filter/category")
@@ -520,6 +634,51 @@ def audit_manifest(
             detail=f"Launcher categories: {sorted(set(categories))}",
         )
     )
+
+    # Release Gradle config assertions when auditing a full Android project tree
+    android_dir = manifest_path.parent.parent.parent.parent
+    gradle_props = android_dir / "gradle.properties"
+    if gradle_props.is_file():
+        props_text = gradle_props.read_text(encoding="utf-8", errors="replace")
+        inspector_disabled = bool(
+            re.search(
+                r"^EX_DEV_CLIENT_NETWORK_INSPECTOR\s*=\s*false\s*$",
+                props_text,
+                re.MULTILINE | re.IGNORECASE,
+            )
+        )
+        results.append(
+            CheckResult(
+                phase=0,
+                name="release-network-inspector-disabled",
+                passed=inspector_disabled,
+                detail="OK (EX_DEV_CLIENT_NETWORK_INSPECTOR=false)"
+                if inspector_disabled
+                else "EX_DEV_CLIENT_NETWORK_INSPECTOR must be false by default",
+            )
+        )
+
+    app_gradle = manifest_path.parent.parent.parent / "build.gradle"
+    if app_gradle.is_file():
+        gradle_text = app_gradle.read_text(encoding="utf-8", errors="replace")
+        rel_match = re.search(r"release\s*\{([^}]*)\}", gradle_text, re.DOTALL)
+        rel_body = rel_match.group(1) if rel_match else ""
+        screencap_safe = bool(
+            re.search(
+                r'buildConfigField\s+"boolean",\s*"ALLOW_E2E_SCREENCAP",\s*"false"',
+                rel_body,
+            )
+        )
+        results.append(
+            CheckResult(
+                phase=0,
+                name="release-allow-e2e-screencap-false",
+                passed=screencap_safe,
+                detail='OK (release ALLOW_E2E_SCREENCAP="false")'
+                if screencap_safe
+                else 'release buildType must set ALLOW_E2E_SCREENCAP="false"',
+            )
+        )
 
     if merged_report_path is not None and merged_report_path.is_file():
         if merged_report_path.stat().st_mtime < manifest_path.stat().st_mtime:

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <!-- Preserve cleartext HTTP support for legacy M3U / LAN IPTV playlists with system-only roots -->
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+  <!-- Strictly enforce HTTPS with system-only trust anchors for all JioTV domains -->
+  <domain-config cleartextTrafficPermitted="false">
+    <domain includeSubdomains="true">jio.com</domain>
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </domain-config>
+</network-security-config>

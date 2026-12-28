@@ -8,4 +8,5 @@ export interface Channel {
   tvgId?: string;
   tvgName?: string;
   tvgLogo?: string;
+  isLive?: boolean;
 }
