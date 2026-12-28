@@ -8,12 +8,16 @@ function Boom({ message = "Kaboom!" }: { message?: string }): React.ReactElement
 }
 
 describe("ErrorBoundary", () => {
+  const originalDev = (global as any).__DEV__;
+
   beforeEach(() => {
+    (global as any).__DEV__ = true;
     jest.spyOn(console, "error").mockImplementation(() => {});
     jest.spyOn(console, "debug").mockImplementation(() => {});
   });
 
   afterEach(() => {
+    (global as any).__DEV__ = originalDev;
     jest.restoreAllMocks();
   });
 
@@ -26,7 +30,7 @@ describe("ErrorBoundary", () => {
     expect(getByText("Safe Content")).toBeTruthy();
   });
 
-  it("catches error on native and invokes onError callback", () => {
+  it("shows raw error message in __DEV__ on native and invokes onError callback", () => {
     jest.replaceProperty(Platform, "OS", "android");
     const onError = jest.fn();
     const { getByText } = render(
@@ -37,11 +41,25 @@ describe("ErrorBoundary", () => {
 
     expect(getByText("Something went wrong")).toBeTruthy();
     expect(getByText("Native crash")).toBeTruthy();
-    expect(getByText("Please check your device logs for more details.")).toBeTruthy();
+    expect(getByText("Please restart the app or try again.")).toBeTruthy();
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
-  it("renders web fallback when Platform.OS is web", () => {
+  it("redacts raw error message in production builds on native", () => {
+    (global as any).__DEV__ = false;
+    jest.replaceProperty(Platform, "OS", "android");
+    const { getByText, queryByText } = render(
+      <ErrorBoundary>
+        <Boom message="SECRET_TOKEN=abc123" />
+      </ErrorBoundary>
+    );
+
+    expect(getByText("Something went wrong")).toBeTruthy();
+    expect(getByText("An unexpected error occurred. Please try again.")).toBeTruthy();
+    expect(queryByText("SECRET_TOKEN=abc123")).toBeNull();
+  });
+
+  it("sends error to allowed parent origin on web using parsed origin (no wildcard)", () => {
     jest.replaceProperty(Platform, "OS", "web");
     const origWindow = (global as any).window;
     const postMessage = jest.fn();
@@ -49,7 +67,7 @@ describe("ErrorBoundary", () => {
       parent: { postMessage },
       addEventListener: jest.fn(),
     };
-    (global as any).document = { referrer: "http://localhost:3000" };
+    (global as any).document = { referrer: "http://localhost:3000/preview/123" };
 
     const { toJSON } = render(
       <ErrorBoundary>
@@ -60,13 +78,109 @@ describe("ErrorBoundary", () => {
     const rendered = JSON.stringify(toJSON());
     expect(rendered).toContain("Something went wrong");
     expect(rendered).toContain("Web crash");
-    expect(postMessage).toHaveBeenCalled();
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "ERROR",
+        error: expect.objectContaining({ message: "Web crash" }),
+      }),
+      "http://localhost:3000"
+    );
+    expect(console.debug).not.toHaveBeenCalled();
 
     (global as any).window = origWindow;
     delete (global as any).document;
   });
 
-  it("registers global error and unhandledrejection listeners when imported on web", () => {
+  it("redacts stack/message in production on web and drops untrusted parent origins", () => {
+    (global as any).__DEV__ = false;
+    jest.replaceProperty(Platform, "OS", "web");
+    const origWindow = (global as any).window;
+    const postMessage = jest.fn();
+    (global as any).window = {
+      parent: { postMessage },
+      addEventListener: jest.fn(),
+    };
+    (global as any).document = { referrer: "https://evil.example/frame" };
+
+    const { toJSON } = render(
+      <ErrorBoundary>
+        <Boom message="SECRET_WEB_STACK" />
+      </ErrorBoundary>
+    );
+
+    const rendered = JSON.stringify(toJSON());
+    expect(rendered).toContain("An unexpected error occurred. Please try again.");
+    expect(rendered).not.toContain("SECRET_WEB_STACK");
+    expect(rendered).not.toContain("<pre");
+    expect(postMessage).not.toHaveBeenCalled();
+
+    (global as any).window = origWindow;
+    delete (global as any).document;
+  });
+
+  it("redacts postMessage payload in production even for allowed parent origins", () => {
+    (global as any).__DEV__ = false;
+    jest.replaceProperty(Platform, "OS", "web");
+    const origWindow = (global as any).window;
+    const postMessage = jest.fn();
+    (global as any).window = {
+      parent: { postMessage },
+      addEventListener: jest.fn(),
+    };
+    (global as any).document = { referrer: "https://rork.app/embed" };
+
+    render(
+      <ErrorBoundary>
+        <Boom message="LEAKED_JWT_XYZ" />
+      </ErrorBoundary>
+    );
+
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    const [payload, targetOrigin] = postMessage.mock.calls[0];
+    expect(targetOrigin).toBe("https://rork.app");
+    expect(payload.error.message).toBe("An unexpected error occurred.");
+    expect(payload.error.stack).toBeUndefined();
+    expect(payload.error.componentStack).toBeUndefined();
+
+    (global as any).window = origWindow;
+    delete (global as any).document;
+  });
+
+  it("ignores malformed referrer and postMessage exceptions without monkey-patching console.error", () => {
+    jest.replaceProperty(Platform, "OS", "web");
+    const origWindow = (global as any).window;
+    const postMessage = jest.fn(() => {
+      throw new Error("postMessage blocked");
+    });
+    (global as any).window = {
+      parent: { postMessage },
+      addEventListener: jest.fn(),
+    };
+    (global as any).document = { referrer: "not-a-valid-url" };
+
+    expect(() =>
+      render(
+        <ErrorBoundary>
+          <Boom message="Bad ref" />
+        </ErrorBoundary>
+      )
+    ).not.toThrow();
+    expect(postMessage).not.toHaveBeenCalled();
+
+    (global as any).document = { referrer: "https://rorkai.com/app" };
+    expect(() =>
+      render(
+        <ErrorBoundary>
+          <Boom message="Blocked pm" />
+        </ErrorBoundary>
+      )
+    ).not.toThrow();
+
+    (global as any).window = origWindow;
+    delete (global as any).document;
+  });
+
+  it("registers global error and unhandledrejection listeners without monkey-patching console.error", () => {
     jest.isolateModules(() => {
       const rn = require("react-native");
       jest.replaceProperty(rn.Platform, "OS", "web");
@@ -75,15 +189,28 @@ describe("ErrorBoundary", () => {
       const origWin = (global as any).window;
       const origConsoleError = console.error;
       (global as any).window = {
-        addEventListener: jest.fn((evt: string, cb: any) => { listeners[evt] = cb; }),
+        addEventListener: jest.fn((evt: string, cb: any) => {
+          listeners[evt] = cb;
+        }),
         parent: { postMessage },
       };
-      (global as any).document = { referrer: "https://other.example" };
+      (global as any).document = { referrer: "https://rork.app/test" };
+
       require("../error-boundary");
+      expect(console.error).toBe(origConsoleError);
+
       listeners.error?.({ error: new Error("win err") });
+      listeners.error?.({ message: "fallback err" });
       listeners.unhandledrejection?.({ reason: "rej" });
-      console.error = origConsoleError;
-      expect(postMessage).toHaveBeenCalled();
+      expect(postMessage).toHaveBeenCalledTimes(3);
+      expect(postMessage).toHaveBeenCalledWith(expect.anything(), "https://rork.app");
+
+      // Untrusted origin receives zero calls
+      postMessage.mockClear();
+      (global as any).document = { referrer: "https://other.example" };
+      listeners.error?.({ error: new Error("blocked") });
+      expect(postMessage).not.toHaveBeenCalled();
+
       (global as any).window = origWin;
       delete (global as any).document;
     });

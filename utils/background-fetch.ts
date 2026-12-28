@@ -18,20 +18,34 @@ export const UPDATE_INTERVALS = [
   { label: "Manual only", value: 0 },
 ];
 
-export async function setupBackgroundFetch() {
+let pollIntervalId: ReturnType<typeof setInterval> | null = null;
+
+export function stopBackgroundFetch(): void {
+  if (pollIntervalId !== null) {
+    clearInterval(pollIntervalId);
+    pollIntervalId = null;
+  }
+}
+
+export async function setupBackgroundFetch(): Promise<() => void> {
   if (Platform.OS === "web") {
     console.log("Background fetch not supported on web");
-    return;
+    return () => {};
   }
-  
+
+  // Clear any prior interval so repeated setup never leaks duplicate timers
+  stopBackgroundFetch();
+
   // Check if we need to update on app start
   await checkForUpdatesIfNeeded();
-  
+
   // Set up a periodic check
   // This is a simplified version since we can't use actual background fetch in Expo without ejecting
-  setInterval(async () => {
+  pollIntervalId = setInterval(async () => {
     await checkForUpdatesIfNeeded();
   }, 15 * 60 * 1000); // Check every 15 minutes if an update is needed
+
+  return stopBackgroundFetch;
 }
 
 export async function checkForUpdatesIfNeeded(): Promise<boolean> {

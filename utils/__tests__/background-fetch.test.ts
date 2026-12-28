@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   setupBackgroundFetch,
+  stopBackgroundFetch,
   checkForUpdatesIfNeeded,
   performUpdate,
   getLastUpdateTime,
@@ -31,13 +32,20 @@ describe("background-fetch", () => {
     expect(AsyncStorage.getItem).not.toHaveBeenCalled();
   });
 
-  it("runs initial check and sets interval on native", async () => {
+  it("runs initial check, clears prior interval on re-setup, and stops cleanly", async () => {
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue("0");
     const intervalSpy = jest.spyOn(global, "setInterval");
+    const clearSpy = jest.spyOn(global, "clearInterval");
     usePlaylistStore.setState({ fetchPlaylists: jest.fn().mockResolvedValue(undefined) });
 
-    await setupBackgroundFetch();
+    const cleanup1 = await setupBackgroundFetch();
     expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 15 * 60 * 1000);
+    const cleanup2 = await setupBackgroundFetch();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    cleanup2();
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+    cleanup1();
+    stopBackgroundFetch();
   });
 
   it("checkForUpdatesIfNeeded returns false for manual-only interval (0)", async () => {

@@ -25,7 +25,8 @@
       "package": "icu.jehadurre.doggytvapp",
       "softwareKeyboardLayoutMode": "pan",
       "permissions": [
-        "INTERNET"
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
       ],
       "blockedPermissions": [
         "android.permission.ACCESS_COARSE_LOCATION",

@@ -284,11 +284,44 @@ class ManifestAndValidationTests(unittest.TestCase):
             )
             res_map = {r.name: r for r in e2e.audit_manifest(bad, report)}
             self.assertFalse(res_map["manifest-internet-permission"].passed)
+            self.assertFalse(res_map["manifest-network-state-permission"].passed)
             self.assertFalse(res_map["manifest-no-forbidden-permissions"].passed)
             self.assertFalse(res_map["manifest-allow-backup-false"].passed)
+            self.assertFalse(res_map["manifest-network-security-config"].passed)
             self.assertFalse(res_map["manifest-tv-banner"].passed)
             self.assertFalse(res_map["manifest-leanback-launcher"].passed)
+            self.assertTrue(res_map["manifest-no-jiotv-scheme"].passed)
             self.assertFalse(res_map["manifest-merged-release-report"].passed)
+
+            # Reject jiotv intent-filter scheme and user trust anchors in network_security_config
+            jiotv_scheme = Path(tmp) / "jiotv-scheme.xml"
+            jiotv_scheme.write_text(
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                  <uses-permission android:name="android.permission.INTERNET"/>
+                  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+                  <application android:allowBackup="false" android:banner="@drawable/tv_banner"
+                               android:networkSecurityConfig="@xml/network_security_config">
+                    <activity android:name=".MainActivity">
+                      <intent-filter>
+                        <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                        <data android:scheme="jiotv"/>
+                      </intent-filter>
+                    </activity>
+                  </application>
+                </manifest>""",
+                encoding="utf-8",
+            )
+            nsc_dir = Path(tmp) / "res" / "xml"
+            nsc_dir.mkdir(parents=True, exist_ok=True)
+            (nsc_dir / "network_security_config.xml").write_text(
+                '<network-security-config><base-config><trust-anchors><certificates src="user"/></trust-anchors></base-config></network-security-config>',
+                encoding="utf-8",
+            )
+            js_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertTrue(js_map["manifest-network-state-permission"].passed)
+            self.assertTrue(js_map["manifest-network-security-config"].passed)
+            self.assertFalse(js_map["network-security-config-policy"].passed)
+            self.assertFalse(js_map["manifest-no-jiotv-scheme"].passed)
 
             # Self tools:node="remove" entry followed by un-keyed `queries` block MUST NOT bleed
             bleed_check = Path(tmp) / "queries-bleed.txt"

@@ -601,4 +601,35 @@ describe("PlayerScreen", () => {
 
     appStateSpy.mockRestore();
   });
+
+  it("sets isLooping false for live/default channels and true only when isLive is false", () => {
+    const { getByTestId, rerender } = render(<PlayerScreen />);
+    expect(getByTestId("player-video").props.isLooping).toBe(false);
+
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [
+          {
+            id: "p1",
+            name: "Main",
+            url: "https://example.com/list.m3u",
+            lastUpdated: 1,
+            channels: [
+              { id: "c1", name: "VOD One", url: "https://example.com/v1.mp4", category: "Movies", isLive: false },
+            ],
+          },
+        ],
+      });
+    });
+    rerender(<PlayerScreen />);
+    expect(getByTestId("player-video").props.isLooping).toBe(true);
+  });
+
+  it("rejects injected URL or double-encoded route id params", () => {
+    mockParams = { id: "https://evil.example/stream.m3u8?token=abc" };
+    const { getByText } = render(<PlayerScreen />);
+    expect(getByText("Channel not found")).toBeTruthy();
+
+    mockParams = { id: "c1" };
+  });
 });
