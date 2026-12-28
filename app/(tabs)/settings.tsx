@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
-import { StyleSheet, View, Text, ScrollView, Switch, Pressable } from "react-native";
+import { StyleSheet, View, Text, ScrollView, Switch, Pressable, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
@@ -486,17 +486,29 @@ export default function SettingsScreen() {
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`refresh-${playlist.id}`)}
                           style={[styles.playlistAction, { padding: 8 }]}
-                          onPress={() => fetchPlaylists(playlist.id)}
-                          disabled={loading}
+                          focusedStyle={{
+                            borderColor: colors.primary,
+                            backgroundColor: "rgba(224, 161, 56, 0.16)",
+                          }}
+                          accessibilityLabel={loading ? "Refreshing playlist" : "Refresh playlist"}
+                          onPress={() => {
+                            if (!loading) fetchPlaylists(playlist.id);
+                          }}
                         >
-                          <RefreshCw
-                            size={20}
-                            color={loading ? colors.textSecondary : colors.primary}
-                          />
+                          {loading ? (
+                            <ActivityIndicator size="small" color={colors.primary} />
+                          ) : (
+                            <RefreshCw size={20} color={colors.primary} />
+                          )}
                         </TVFocusable>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
                           style={[styles.playlistAction, { padding: 8 }]}
+                          focusedStyle={{
+                            borderColor: colors.primary,
+                            backgroundColor: "rgba(232, 110, 110, 0.16)",
+                          }}
+                          accessibilityLabel="Delete playlist"
                           onPress={() => setPendingDeletePlaylist(playlist)}
                         >
                           <Trash2 size={20} color={colors.error} />
@@ -562,10 +574,11 @@ export default function SettingsScreen() {
                         onPress={() => fetchPlaylists(playlist.id)}
                         disabled={loading}
                       >
-                        <RefreshCw
-                          size={isLarge ? 24 : 20}
-                          color={loading ? colors.textSecondary : colors.primary}
-                        />
+                        {loading ? (
+                          <ActivityIndicator size="small" color={colors.primary} />
+                        ) : (
+                          <RefreshCw size={isLarge ? 24 : 20} color={colors.primary} />
+                        )}
                       </Pressable>
                       <Pressable
                         style={styles.playlistAction}
