@@ -48,6 +48,54 @@ describe("background-fetch", () => {
     stopBackgroundFetch();
   });
 
+  it("does not schedule an interval if stopped while initial check is pending", async () => {
+    let resolveStorage!: (value: string) => void;
+    (AsyncStorage.getItem as jest.Mock)
+      .mockImplementationOnce(
+        () => new Promise<string>((resolve) => { resolveStorage = resolve; })
+      )
+      .mockResolvedValueOnce("0");
+    const intervalSpy = jest.spyOn(global, "setInterval");
+
+    const setupPromise = setupBackgroundFetch();
+    stopBackgroundFetch();
+    resolveStorage("0");
+    const cleanup = await setupPromise;
+
+    expect(intervalSpy).not.toHaveBeenCalled();
+    cleanup();
+    stopBackgroundFetch();
+  });
+
+  it("only schedules one interval when setupBackgroundFetch is called concurrently", async () => {
+    const resolvers: Array<(value: string) => void> = [];
+    (AsyncStorage.getItem as jest.Mock)
+      .mockImplementationOnce(
+        () => new Promise<string>((resolve) => { resolvers.push(resolve); })
+      )
+      .mockImplementationOnce(
+        () => new Promise<string>((resolve) => { resolvers.push(resolve); })
+      )
+      .mockResolvedValueOnce("0")
+      .mockResolvedValueOnce("0");
+    const intervalSpy = jest.spyOn(global, "setInterval");
+    const clearSpy = jest.spyOn(global, "clearInterval");
+
+    const first = setupBackgroundFetch();
+    const second = setupBackgroundFetch();
+    // Resolve the superseded call first, then the latest call
+    resolvers[0]("0");
+    resolvers[1]("0");
+    const [cleanup1, cleanup2] = await Promise.all([first, second]);
+
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
+    expect(clearSpy).not.toHaveBeenCalled();
+    cleanup2();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    cleanup1();
+    stopBackgroundFetch();
+  });
+
   it("checkForUpdatesIfNeeded returns false for manual-only interval (0)", async () => {
     (AsyncStorage.getItem as jest.Mock)
       .mockResolvedValueOnce("0")

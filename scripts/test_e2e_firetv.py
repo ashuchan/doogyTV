@@ -323,6 +323,90 @@ class ManifestAndValidationTests(unittest.TestCase):
             self.assertFalse(js_map["network-security-config-policy"].passed)
             self.assertFalse(js_map["manifest-no-jiotv-scheme"].passed)
 
+            # Missing network_security_config.xml must fail closed
+            missing_nsc_dir = Path(tmp) / "missing_nsc"
+            missing_nsc_dir.mkdir(parents=True, exist_ok=True)
+            missing_nsc_manifest = missing_nsc_dir / "AndroidManifest.xml"
+            missing_nsc_manifest.write_text(
+                jiotv_scheme.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            mn_map = {r.name: r for r in e2e.audit_manifest(missing_nsc_manifest, None)}
+            self.assertFalse(mn_map["network-security-config-policy"].passed)
+            self.assertIn("Missing network security config", mn_map["network-security-config-policy"].detail)
+
+            # Malformed XML must fail closed
+            (nsc_dir / "network_security_config.xml").write_text(
+                "<network-security-config><broken>", encoding="utf-8"
+            )
+            bad_xml_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertFalse(bad_xml_map["network-security-config-policy"].passed)
+            self.assertIn("Malformed", bad_xml_map["network-security-config-policy"].detail)
+
+            # Misleading comment + separate domain-config with cleartextTrafficPermitted="true" for jio.com MUST fail
+            (nsc_dir / "network_security_config.xml").write_text(
+                """<network-security-config>
+                  <!-- cleartextTrafficPermitted="false" jio.com -->
+                  <domain-config cleartextTrafficPermitted="false">
+                    <domain includeSubdomains="true">other.example</domain>
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </domain-config>
+                  <domain-config cleartextTrafficPermitted="true">
+                    <domain includeSubdomains="true">jio.com</domain>
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </domain-config>
+                </network-security-config>""",
+                encoding="utf-8",
+            )
+            bypass_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertFalse(bypass_map["network-security-config-policy"].passed)
+            self.assertIn("conflicting jio.com", bypass_map["network-security-config-policy"].detail)
+
+            # Missing includeSubdomains="true" or single-quoted src='user' MUST fail
+            (nsc_dir / "network_security_config.xml").write_text(
+                """<network-security-config>
+                  <domain-config cleartextTrafficPermitted="false">
+                    <domain>jio.com</domain>
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </domain-config>
+                </network-security-config>""",
+                encoding="utf-8",
+            )
+            no_sub_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertFalse(no_sub_map["network-security-config-policy"].passed)
+
+            (nsc_dir / "network_security_config.xml").write_text(
+                """<network-security-config>
+                  <base-config cleartextTrafficPermitted="true">
+                    <trust-anchors><certificates src='user'/></trust-anchors>
+                  </base-config>
+                  <domain-config cleartextTrafficPermitted="false">
+                    <domain includeSubdomains="true">jio.com</domain>
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </domain-config>
+                </network-security-config>""",
+                encoding="utf-8",
+            )
+            single_quote_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertFalse(single_quote_map["network-security-config-policy"].passed)
+            self.assertIn("non-system certificates", single_quote_map["network-security-config-policy"].detail)
+
+            # Valid XML with comment containing src="user" MUST pass (comments ignored by ElementTree)
+            (nsc_dir / "network_security_config.xml").write_text(
+                """<network-security-config>
+                  <!-- Never allow src="user" trust anchors -->
+                  <base-config cleartextTrafficPermitted="true">
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </base-config>
+                  <domain-config cleartextTrafficPermitted="false">
+                    <domain includeSubdomains="true">jio.com</domain>
+                    <trust-anchors><certificates src="system"/></trust-anchors>
+                  </domain-config>
+                </network-security-config>""",
+                encoding="utf-8",
+            )
+            valid_nsc_map = {r.name: r for r in e2e.audit_manifest(jiotv_scheme, None)}
+            self.assertTrue(valid_nsc_map["network-security-config-policy"].passed)
+
             # Self tools:node="remove" entry followed by un-keyed `queries` block MUST NOT bleed
             bleed_check = Path(tmp) / "queries-bleed.txt"
             bleed_check.write_text(

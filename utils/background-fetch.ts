@@ -19,8 +19,10 @@ export const UPDATE_INTERVALS = [
 ];
 
 let pollIntervalId: ReturnType<typeof setInterval> | null = null;
+let setupGeneration = 0;
 
 export function stopBackgroundFetch(): void {
+  setupGeneration += 1;
   if (pollIntervalId !== null) {
     clearInterval(pollIntervalId);
     pollIntervalId = null;
@@ -33,11 +35,17 @@ export async function setupBackgroundFetch(): Promise<() => void> {
     return () => {};
   }
 
-  // Clear any prior interval so repeated setup never leaks duplicate timers
+  // Clear any prior interval and invalidate in-flight setup calls so unmount or re-setup never leaks timers
   stopBackgroundFetch();
+  const generation = setupGeneration;
 
   // Check if we need to update on app start
   await checkForUpdatesIfNeeded();
+
+  // Bail out if stopped or superseded while awaiting the initial check
+  if (generation !== setupGeneration) {
+    return stopBackgroundFetch;
+  }
 
   // Set up a periodic check
   // This is a simplified version since we can't use actual background fetch in Expo without ejecting

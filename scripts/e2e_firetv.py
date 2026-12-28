@@ -433,6 +433,74 @@ def _audit_merged_report(report_text: str) -> list[str]:
     return findings
 
 
+def _audit_network_security_config(nsc_path: Path) -> tuple[bool, str]:
+    """Parses `network_security_config.xml` and enforces Jio HTTPS + system-only CAs."""
+    if not nsc_path.is_file():
+        return False, f"Missing network security config: {nsc_path}"
+
+    try:
+        nsc_root = ET.fromstring(nsc_path.read_text(encoding="utf-8", errors="replace"))
+    except ET.ParseError as exc:
+        return False, f"Malformed network security config XML: {exc}"
+
+    if nsc_root.tag != "network-security-config":
+        return False, f"Unexpected root element <{nsc_root.tag}> in {nsc_path.name}"
+
+    non_system_certs = [
+        el.attrib.get("src", "").strip() or "<missing>"
+        for el in nsc_root.findall(".//certificates")
+        if el.attrib.get("src", "").strip().lower() != "system"
+    ]
+
+    has_jio_https = False
+    jio_cleartext_conflicts: list[str] = []
+    for dc in nsc_root.findall(".//domain-config"):
+        cleartext_attr = dc.attrib.get("cleartextTrafficPermitted")
+        domains = dc.findall("domain")
+        has_jio_domain_ref = False
+        has_jio_include_subdomains = False
+        for d in domains:
+            domain_text = (d.text or "").strip().lower()
+            if domain_text == "jio.com" or domain_text.endswith(".jio.com"):
+                has_jio_domain_ref = True
+                if (
+                    domain_text == "jio.com"
+                    and d.attrib.get("includeSubdomains") == "true"
+                ):
+                    has_jio_include_subdomains = True
+
+        if has_jio_domain_ref and cleartext_attr != "false":
+            jio_cleartext_conflicts.append(
+                f'cleartextTrafficPermitted="{cleartext_attr}"'
+            )
+
+        if cleartext_attr == "false" and has_jio_include_subdomains:
+            trust_certs = dc.findall("trust-anchors/certificates")
+            dc_system_only = bool(trust_certs) and all(
+                c.attrib.get("src", "").strip().lower() == "system"
+                for c in trust_certs
+            )
+            if dc_system_only:
+                has_jio_https = True
+
+    issues: list[str] = []
+    if not has_jio_https:
+        issues.append(
+            'missing <domain-config cleartextTrafficPermitted="false"> with '
+            '<domain includeSubdomains="true">jio.com</domain> and system-only <trust-anchors>'
+        )
+    if jio_cleartext_conflicts:
+        issues.append(
+            f"conflicting jio.com domain-config ({', '.join(jio_cleartext_conflicts)})"
+        )
+    if non_system_certs:
+        issues.append(f"non-system certificates src={non_system_certs}")
+
+    if issues:
+        return False, "; ".join(issues)
+    return True, "OK (jio.com HTTPS enforced, system-only trust anchors)"
+
+
 def audit_manifest(
     manifest_path: Path = MANIFEST_PATH,
     merged_report_path: Path | None = MERGED_MANIFEST_REPORT_PATH,
@@ -511,20 +579,9 @@ def audit_manifest(
             detail=f'android:networkSecurityConfig="{net_sec_cfg}"',
         )
     )
-    nsc_path = manifest_path.parent / "res" / "xml" / "network_security_config.xml"
-    if nsc_path.is_file():
-        nsc_text = nsc_path.read_text(encoding="utf-8", errors="replace")
-        has_jio_https = (
-            "jio.com" in nsc_text
-            and 'cleartextTrafficPermitted="false"' in nsc_text
-        )
-        has_user_cert = 'src="user"' in nsc_text
-        nsc_ok = has_jio_https and not has_user_cert
-        nsc_detail = (
-            "OK (jio.com HTTPS enforced, system-only trust anchors)"
-            if nsc_ok
-            else f"has_jio_https={has_jio_https}, has_user_cert={has_user_cert}"
-        )
+    if net_sec_cfg == "@xml/network_security_config":
+        nsc_path = manifest_path.parent / "res" / "xml" / "network_security_config.xml"
+        nsc_ok, nsc_detail = _audit_network_security_config(nsc_path)
         results.append(
             CheckResult(
                 phase=0,
