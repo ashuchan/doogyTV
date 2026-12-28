@@ -59,7 +59,7 @@ function formatProgramTime(epochMs: number): string {
 
 export default function ChannelsScreen() {
   const router = useRouter();
-  const { colors } = useTheme();
+  const { theme, colors } = useTheme();
   const playlists = usePlaylistStore((s) => s.playlists);
   const loading = usePlaylistStore((s) => s.loading);
   const groups = useCustomGroupStore((s) => s.groups);
@@ -1094,6 +1094,8 @@ export default function ChannelsScreen() {
           </View>
           {Platform.OS === "web" && (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Options for ${item.name}`}
               style={styles.channelItemOptions}
               onPress={(e) => {
                 e.stopPropagation();
@@ -1245,6 +1247,8 @@ export default function ChannelsScreen() {
           </Text>
         </View>
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Options for ${item.name}`}
           style={styles.mobileOptionsBtn}
           onPress={() => {
             setSelectedMenuChannel(item);
@@ -1391,7 +1395,17 @@ export default function ChannelsScreen() {
                     </Text>
                     {nowProgram ? (
                       <>
-                        <View style={styles.jioProgressTrack}>
+                        <View
+                          style={[
+                            styles.jioProgressTrack,
+                            {
+                              backgroundColor:
+                                theme === "light"
+                                  ? "rgba(18, 19, 28, 0.14)"
+                                  : "rgba(255, 255, 255, 0.22)",
+                            },
+                          ]}
+                        >
                           <View
                             style={[
                               styles.jioProgressFill,
@@ -1503,9 +1517,9 @@ export default function ChannelsScreen() {
         {jioJumpDigits.length > 0 && (
           <View
             testID="channel-jump-osd"
-            style={[styles.jioJumpOsd, { top: OVERSCAN_Y, right: OVERSCAN_X, borderColor: colors.primary }]}
+            style={[styles.jioJumpOsd, { top: OVERSCAN_Y, right: OVERSCAN_X, borderColor: TV_COLORS?.focusRing ?? "#E0A138" }]}
           >
-            <Text style={[styles.jioJumpDigits, { color: colors.primary }]}>
+            <Text style={[styles.jioJumpDigits, { color: TV_COLORS?.focusRing ?? "#E0A138" }]}>
               {jioJumpDigits}
             </Text>
             <Text style={styles.jioJumpMatch} numberOfLines={1}>
@@ -1600,7 +1614,7 @@ export default function ChannelsScreen() {
                         isMuted
                       />
                     ) : (
-                      <View style={styles.previewPausedPlaceholder}>
+                      <View style={[styles.previewPausedPlaceholder, { backgroundColor: colors.card }]}>
                         <Tv2 size={32} color={colors.textSecondary} />
                       </View>
                     )}

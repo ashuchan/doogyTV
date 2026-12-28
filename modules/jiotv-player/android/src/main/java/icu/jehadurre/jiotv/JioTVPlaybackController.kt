@@ -314,7 +314,10 @@ object JioTVPlaybackController {
 
     val dedupedPlayer = object : ForwardingPlayer(player) {
       override fun play() {
-        if (shouldDispatchMediaToggle()) super.play()
+        if (!shouldDispatchMediaToggle()) return
+        if (acquireFocusForPlayback()) {
+          super.play()
+        }
       }
 
       override fun pause() {
@@ -584,32 +587,40 @@ object JioTVPlaybackController {
     }
   }
 
+  private fun acquireFocusForPlayback(): Boolean {
+    if (pendingMuted == true) {
+      abandonAudioFocus()
+      return true
+    }
+    if (hasAudioFocus) return true
+    val ctx = lastAppContext ?: return true
+    return requestAudioFocus(ctx) { focusChange -> handleAudioFocusChange(focusChange) }
+  }
+
   fun setPlayWhenReady(play: Boolean): Boolean {
     if (exoPlayer == null) return false
+    val allowed = if (play) acquireFocusForPlayback() else true
     runOnMain {
       val player = exoPlayer ?: return@runOnMain
-      if (play && pendingMuted != true && !hasAudioFocus) {
-        val ctx = lastAppContext
-        val granted = if (ctx != null) {
-          requestAudioFocus(ctx) { focusChange -> handleAudioFocusChange(focusChange) }
-        } else {
-          true
-        }
-        player.playWhenReady = granted
-      } else {
-        player.playWhenReady = play
-      }
+      player.playWhenReady = if (play) allowed else false
     }
-    return true
+    return allowed
   }
 
   fun setMuted(muted: Boolean): Boolean {
     pendingMuted = muted
+    if (muted) {
+      abandonAudioFocus()
+    }
     val player = exoPlayer ?: return false
+    val allowed = if (muted) true else acquireFocusForPlayback()
     runOnMain {
       player.volume = if (muted) 0f else 1f
+      if (!muted && !allowed && player.playWhenReady) {
+        player.playWhenReady = false
+      }
     }
-    return true
+    return allowed
   }
 
   fun selectAudioLanguage(language: String?): Boolean {

@@ -673,4 +673,45 @@ class JioTVPlaybackControllerTest {
     shadowOf(Looper.getMainLooper()).idle()
     assertEquals(0f, player.volume)
   }
+
+  @Test
+  fun audioFocus_setMutedSetPlayWhenReadyAndMediaSessionPlayStaySynchronized() {
+    // setMuted returns false when no ExoPlayer exists
+    assertFalse(JioTVPlaybackController.setMuted(false))
+
+    val player = JioTVPlaybackController.ensurePlayer(context)
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val shadowAm = shadowOf(am)
+    val fieldCtx = JioTVPlaybackController::class.java.getDeclaredField("lastAppContext").apply { isAccessible = true }
+    fieldCtx.set(JioTVPlaybackController, context)
+    val fieldFocus = JioTVPlaybackController::class.java.getDeclaredField("hasAudioFocus").apply { isAccessible = true }
+
+    // Granted focus allows setPlayWhenReady(true) and unmute
+    shadowAm.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+    assertTrue(JioTVPlaybackController.setMuted(false))
+    assertTrue(fieldFocus.getBoolean(JioTVPlaybackController))
+    assertTrue(JioTVPlaybackController.setPlayWhenReady(true))
+    shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(player.playWhenReady)
+
+    // Muting abandons AudioFocus
+    assertTrue(JioTVPlaybackController.setMuted(true))
+    assertFalse(fieldFocus.getBoolean(JioTVPlaybackController))
+
+    // Denied focus rejects setPlayWhenReady(true), setMuted(false), and MediaSession play()
+    shadowAm.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+    assertFalse(JioTVPlaybackController.setMuted(false))
+    assertFalse(fieldFocus.getBoolean(JioTVPlaybackController))
+    assertFalse(JioTVPlaybackController.setPlayWhenReady(true))
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(player.playWhenReady)
+
+    // MediaSession ForwardingPlayer.play() acquires focus before delegating
+    shadowAm.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+    val session = readControllerField("mediaSession") as androidx.media3.session.MediaSession
+    session.player.play()
+    shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(fieldFocus.getBoolean(JioTVPlaybackController))
+    assertTrue(player.playWhenReady)
+  }
 }

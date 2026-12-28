@@ -344,6 +344,7 @@ export default function SearchScreen() {
       return (
         <TVFocusable
           isSpatialFocused={isNavActive && focusSlot === "clear"}
+          accessibilityLabel="Clear search"
           style={styles.clearButton}
           onPress={clearSearch}
         >
@@ -353,7 +354,12 @@ export default function SearchScreen() {
     }
 
     return (
-      <Pressable onPress={clearSearch} style={styles.clearButton}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Clear search"
+        onPress={clearSearch}
+        style={styles.clearButton}
+      >
         <X size={isLarge ? 24 : 20} color={colors.text} />
       </Pressable>
     );

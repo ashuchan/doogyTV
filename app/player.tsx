@@ -38,6 +38,7 @@ import {
   isTVDevice,
   isLargeScreen,
   isGoogleTV,
+  TV_COLORS,
   TV_OVERSCAN_X,
   TV_OVERSCAN_Y,
 } from "@/utils/tv-utils";
@@ -310,8 +311,8 @@ export default function PlayerScreen() {
     }
     if (isJioTV && Platform.OS !== "web") {
       const nextPlay = !status.isPlaying;
-      getJioTVAdapter().setPlayWhenReady(nextPlay);
-      setStatus({ isPlaying: nextPlay });
+      const applied = getJioTVAdapter().setPlayWhenReady(nextPlay);
+      setStatus({ isPlaying: nextPlay ? applied : false });
       showControls();
       return;
     }
@@ -343,8 +344,8 @@ export default function PlayerScreen() {
       return;
     }
     if (isJioTV && Platform.OS !== "web") {
-      getJioTVAdapter().setPlayWhenReady(true);
-      setStatus({ isPlaying: true });
+      const applied = getJioTVAdapter().setPlayWhenReady(true);
+      setStatus({ isPlaying: applied });
       showControls();
       return;
     }
@@ -999,7 +1000,7 @@ export default function PlayerScreen() {
             styles.guideItem,
             isCurrent && { backgroundColor: "rgba(224, 161, 56, 0.18)" },
           ]}
-          focusedStyle={{ borderColor: colors.primary }}
+          focusedStyle={{ borderColor: TV_COLORS.focusRing }}
           isSpatialFocused={isSpatialFocused}
           onPress={() => {
             setGuideVisible(false);
@@ -1026,7 +1027,7 @@ export default function PlayerScreen() {
             <Text
               style={[
                 styles.guideItemName,
-                isCurrent && { color: colors.primary },
+                isCurrent && { color: TV_COLORS.focusRing },
               ]}
               numberOfLines={1}
             >

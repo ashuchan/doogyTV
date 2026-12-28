@@ -614,6 +614,7 @@ export default function SettingsScreen() {
                       <View style={styles.playlistActions}>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`refresh-${playlist.id}`)}
+                          accessibilityLabel={`Refresh playlist ${playlist.name || "Unnamed"}`}
                           style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => fetchPlaylists(playlist.id)}
                           disabled={loading}
@@ -625,6 +626,7 @@ export default function SettingsScreen() {
                         </TVFocusable>
                         <TVFocusable
                           isSpatialFocused={isFocusedId(`delete-${playlist.id}`)}
+                          accessibilityLabel={`Delete playlist ${playlist.name || "Unnamed"}`}
                           style={[styles.playlistAction, { padding: 8 }]}
                           onPress={() => setPendingDeletePlaylist(playlist)}
                         >
@@ -687,6 +689,8 @@ export default function SettingsScreen() {
                     </View>
                     <View style={styles.playlistActions}>
                       <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Refresh playlist ${playlist.name || "Unnamed"}`}
                         style={styles.playlistAction}
                         onPress={() => fetchPlaylists(playlist.id)}
                         disabled={loading}
@@ -697,6 +701,8 @@ export default function SettingsScreen() {
                         />
                       </Pressable>
                       <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete playlist ${playlist.name || "Unnamed"}`}
                         style={styles.playlistAction}
                         onPress={() => setPendingDeletePlaylist(playlist)}
                       >
