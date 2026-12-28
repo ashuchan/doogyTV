@@ -128,6 +128,8 @@ export interface JioTVNativeBinding {
   getEpg(channelId: string): Promise<JioEpgResponse>;
   refreshEpg(channelId: string): Promise<JioEpgResponse>;
   tuneChannel(channelId: string): Promise<boolean>;
+  tunePreview(channelId: string): Promise<boolean>;
+  stopPreview(channelId: string): Promise<boolean>;
   stopPlayback(): Promise<boolean>;
   getDiagnostics(): Promise<JioDiagnosticsSnapshot>;
   resetQuarantine(): Promise<boolean>;

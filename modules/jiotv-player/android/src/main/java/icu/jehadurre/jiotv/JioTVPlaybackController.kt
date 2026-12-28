@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -33,8 +34,20 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.session.MediaSession
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Receives sanitized playback state, first-frame, track, and error events
+ * for the currently active view token.
+ */
+internal interface JioTVEventSink {
+  fun emitPlaybackState(state: String, isPlaying: Boolean)
+  fun emitError(code: JioErrorCode)
+  fun emitFirstFrame()
+  fun emitTrackInfo(audioTracks: List<Map<String, String>>, videoQualities: List<Map<String, Any>>)
+}
 
 /**
  * Singleton playback, system lifecycle, crash-loop quarantine, Media3 MediaSession
@@ -48,6 +61,7 @@ object JioTVPlaybackController {
   private val viewTokenSeq = AtomicLong(0L)
   private val activeViewToken = AtomicLong(0L)
   private val crashTimestamps = ArrayDeque<Long>()
+  private val playbackOwnerLock = Any()
 
   val diagnostics = JioDiagnosticsRing()
   val drmController = JioDrmSessionController(diagnostics)
@@ -63,15 +77,99 @@ object JioTVPlaybackController {
   @Volatile
   private var currentSurfaceView: SurfaceView? = null
   @Volatile
+  private var activeEventSink: WeakReference<JioTVEventSink>? = null
+  @Volatile
   private var currentDrmManager: DrmSessionManager? = null
   @Volatile
   private var currentMediaDrm: FrameworkMediaDrm? = null
   @Volatile
   private var currentChannelId: String? = null
   @Volatile
+  private var pendingMuted: Boolean? = null
+  @Volatile
+  private var currentPlaybackOwner: String? = null
+  @Volatile
+  private var currentPlaybackGen: Long = 0L
+  @Volatile
+  private var pendingChannelId: String? = null
+  @Volatile
   private var audioFocusRequest: AudioFocusRequest? = null
   @Volatile
   private var audioManager: AudioManager? = null
+
+  internal fun mapPlaybackStateName(playbackState: Int): String = when (playbackState) {
+    Player.STATE_IDLE -> "IDLE"
+    Player.STATE_BUFFERING -> "BUFFERING"
+    Player.STATE_READY -> "READY"
+    Player.STATE_ENDED -> "ENDED"
+    else -> "UNKNOWN"
+  }
+
+  internal val playerListener: Player.Listener = object : Player.Listener {
+    override fun onPlaybackStateChanged(playbackState: Int) {
+      val sink = activeEventSink?.get() ?: return
+      val isPlaying = exoPlayer?.isPlaying ?: false
+      sink.emitPlaybackState(mapPlaybackStateName(playbackState), isPlaying)
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+      val sink = activeEventSink?.get() ?: return
+      val stateName = mapPlaybackStateName(exoPlayer?.playbackState ?: Player.STATE_IDLE)
+      sink.emitPlaybackState(stateName, isPlaying)
+    }
+
+    override fun onRenderedFirstFrame() {
+      val sink = activeEventSink?.get() ?: return
+      sink.emitFirstFrame()
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+      val sink = activeEventSink?.get() ?: return
+      val audioTracks = mutableListOf<Map<String, String>>()
+      val seenAudio = LinkedHashSet<String>()
+      val videoHeights = sortedSetOf<Int>(compareByDescending { it })
+
+      for (group in tracks.groups) {
+        when (group.type) {
+          C.TRACK_TYPE_AUDIO -> {
+            for (i in 0 until group.length) {
+              val format = group.getTrackFormat(i)
+              val lang = format.language?.trim().orEmpty()
+              val label = format.label?.trim()?.takeIf { it.isNotEmpty() }
+                ?: lang.ifEmpty { "Track ${audioTracks.size + 1}" }
+              val key = if (lang.isNotEmpty()) lang else label
+              if (seenAudio.add(key)) {
+                audioTracks.add(mapOf("language" to lang, "label" to label))
+              }
+            }
+          }
+          C.TRACK_TYPE_VIDEO -> {
+            for (i in 0 until group.length) {
+              val height = group.getTrackFormat(i).height
+              if (height > 0) {
+                videoHeights.add(height)
+              }
+            }
+          }
+        }
+      }
+
+      val videoQualities = videoHeights.map { h ->
+        mapOf<String, Any>("height" to h, "label" to "${h}p")
+      }
+      sink.emitTrackInfo(audioTracks, videoQualities)
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+      val code = classifyPlaybackError(error)
+      diagnostics.record(
+        JioDiagEventCode.ZAP_ERROR,
+        channelId = currentChannelId,
+        errorEnum = code
+      )
+      activeEventSink?.get()?.emitError(code)
+    }
+  }
 
   private fun runOnMain(block: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -146,7 +244,11 @@ object JioTVPlaybackController {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
   }
 
-  fun attachSurface(token: Long, surfaceView: SurfaceView) {
+  internal fun attachSurface(
+    token: Long,
+    surfaceView: SurfaceView,
+    eventSink: JioTVEventSink? = null
+  ) {
     while (true) {
       val cur = activeViewToken.get()
       if (token < cur) return
@@ -155,8 +257,13 @@ object JioTVPlaybackController {
     runOnMain {
       if (activeViewToken.get() != token) return@runOnMain
       currentSurfaceView = surfaceView
+      activeEventSink = eventSink?.let { WeakReference(it) }
       exoPlayer?.setVideoSurfaceView(surfaceView)
     }
+  }
+
+  fun attachSurface(token: Long, surfaceView: SurfaceView) {
+    attachSurface(token, surfaceView, null)
   }
 
   fun detachSurface(token: Long, surfaceView: SurfaceView) {
@@ -166,6 +273,7 @@ object JioTVPlaybackController {
         if (currentSurfaceView === surfaceView) {
           currentSurfaceView = null
         }
+        activeEventSink = null
       }
     }
   }
@@ -178,11 +286,20 @@ object JioTVPlaybackController {
     check(Looper.myLooper() == Looper.getMainLooper()) {
       "JioTVPlaybackController.ensurePlayer must run on Android MainLooper"
     }
-    exoPlayer?.let { return it }
+    exoPlayer?.let { existing ->
+      if (listener != null) {
+        existing.addListener(listener)
+      }
+      return existing
+    }
     val appCtx = context.applicationContext
     val player = ExoPlayer.Builder(appCtx).build()
+    player.addListener(playerListener)
     if (listener != null) {
       player.addListener(listener)
+    }
+    pendingMuted?.let { muted ->
+      player.volume = if (muted) 0f else 1f
     }
     currentSurfaceView?.let { player.setVideoSurfaceView(it) }
     exoPlayer = player
@@ -342,6 +459,54 @@ object JioTVPlaybackController {
     currentMediaDrm = null
   }
 
+  internal fun claimPendingPlayback(owner: String, gen: Long, channelId: String): Boolean {
+    synchronized(playbackOwnerLock) {
+      if (gen < currentPlaybackGen) {
+        return false
+      }
+      currentPlaybackOwner = owner
+      currentPlaybackGen = gen
+      pendingChannelId = channelId
+      return true
+    }
+  }
+
+  internal fun stopPlaybackIfOwnedBy(
+    owner: String,
+    channelId: String?,
+    currentGen: Long,
+    advanceGenerationIfCurrent: ((Long) -> Long?)? = null,
+    onStopAccepted: (() -> Unit)? = null,
+    onStoppedOnMain: (() -> Unit)? = null
+  ): Boolean {
+    val stopGen = synchronized(playbackOwnerLock) {
+      if (currentPlaybackOwner != owner || currentPlaybackGen != currentGen) {
+        return@synchronized null
+      }
+      if (
+        channelId != null &&
+        ((currentChannelId != null && currentChannelId != channelId) ||
+          (currentChannelId == null && pendingChannelId != null && pendingChannelId != channelId))
+      ) {
+        return@synchronized null
+      }
+      val nextGen = if (advanceGenerationIfCurrent != null) {
+        advanceGenerationIfCurrent(currentGen) ?: return@synchronized null
+      } else {
+        currentGen
+      }
+      currentPlaybackOwner = null
+      pendingChannelId = null
+      currentPlaybackGen = nextGen
+      nextGen
+    } ?: return false
+    onStopAccepted?.invoke()
+    runOnMain {
+      stopPlaybackOnMain(expectedGen = stopGen, onStopped = onStoppedOnMain)
+    }
+    return true
+  }
+
   internal fun tuneIfCurrent(
     context: Context,
     channelId: String,
@@ -354,12 +519,17 @@ object JioTVPlaybackController {
     authHeadersProvider: () -> Map<String, String>,
     refreshAuthOnUnauthorized: () -> Boolean,
     loadErrorPolicy: JioLoadErrorHandlingPolicy,
+    muted: Boolean? = null,
+    owner: String? = null,
     onApplied: ((Boolean) -> Unit)? = null
   ) {
     runOnMain {
       if (isQuarantined || expectedGen != currentGen() || expectedEpoch != currentEpoch()) {
         onApplied?.invoke(false)
         return@runOnMain
+      }
+      if (muted != null) {
+        pendingMuted = muted
       }
       val source = buildMediaSource(
         stream = stream,
@@ -369,6 +539,25 @@ object JioTVPlaybackController {
         loadErrorPolicy = loadErrorPolicy
       )
       val player = ensurePlayer(context)
+      pendingMuted?.let { m ->
+        player.volume = if (m) 0f else 1f
+      }
+      val claimed = synchronized(playbackOwnerLock) {
+        if (expectedGen < currentPlaybackGen) {
+          false
+        } else {
+          if (owner != null) {
+            currentPlaybackOwner = owner
+            currentPlaybackGen = expectedGen
+            pendingChannelId = channelId
+          }
+          true
+        }
+      }
+      if (!claimed || isQuarantined || expectedGen != currentGen() || expectedEpoch != currentEpoch()) {
+        onApplied?.invoke(false)
+        return@runOnMain
+      }
       setCurrentChannelId(channelId)
       requestAudioFocus(context) {}
       player.setMediaSource(source)
@@ -388,9 +577,9 @@ object JioTVPlaybackController {
   }
 
   fun setMuted(muted: Boolean): Boolean {
-    if (exoPlayer == null) return false
+    pendingMuted = muted
+    val player = exoPlayer ?: return false
     runOnMain {
-      val player = exoPlayer ?: return@runOnMain
       player.volume = if (muted) 0f else 1f
     }
     return true
@@ -463,12 +652,20 @@ object JioTVPlaybackController {
     audioFocusRequest = null
   }
 
-  private fun stopPlaybackOnMain() {
+  private fun stopPlaybackOnMain(expectedGen: Long? = null, onStopped: (() -> Unit)? = null): Boolean {
+    if (expectedGen != null) {
+      val stillCurrent = synchronized(playbackOwnerLock) {
+        currentPlaybackGen == expectedGen && currentPlaybackOwner == null
+      }
+      if (!stillCurrent) return false
+    }
     exoPlayer?.stop()
     exoPlayer?.clearMediaItems()
     releaseCurrentDrmManager()
     currentChannelId = null
     abandonAudioFocus()
+    onStopped?.invoke()
+    return true
   }
 
   fun stopPlayback() {
@@ -479,13 +676,21 @@ object JioTVPlaybackController {
 
   fun releaseAll() {
     clearClaimDigits()
+    synchronized(playbackOwnerLock) {
+      currentPlaybackOwner = null
+      currentPlaybackGen = 0L
+      pendingChannelId = null
+    }
+    pendingMuted = null
     runOnMain {
       stopPlaybackOnMain()
       mediaSession?.release()
       mediaSession = null
+      exoPlayer?.removeListener(playerListener)
       exoPlayer?.release()
       exoPlayer = null
       currentSurfaceView = null
+      activeEventSink = null
     }
   }
 

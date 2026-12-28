@@ -6,7 +6,12 @@ import android.media.AudioManager
 import android.os.Looper
 import android.view.SurfaceView
 import android.view.WindowManager
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -413,5 +418,218 @@ class JioTVPlaybackControllerTest {
     assertEquals(listOf(false, false, false, true), results)
     assertNotNull(readControllerField("exoPlayer"))
     assertEquals("173", readControllerField("currentChannelId"))
+  }
+
+  @Test
+  fun playerListener_forwardsAllFourEventsToActiveViewTokenAndGuardsStaleDetach() {
+    val events1 = mutableListOf<String>()
+    val events2 = mutableListOf<String>()
+    val audioSeen = mutableListOf<List<Map<String, String>>>()
+    val videoSeen = mutableListOf<List<Map<String, Any>>>()
+    val errorsSeen = mutableListOf<JioErrorCode>()
+
+    val sink1 = object : JioTVEventSink {
+      override fun emitPlaybackState(state: String, isPlaying: Boolean) { events1.add("state:$state:$isPlaying") }
+      override fun emitError(code: JioErrorCode) { events1.add("error:${code.name}") }
+      override fun emitFirstFrame() { events1.add("firstFrame") }
+      override fun emitTrackInfo(audioTracks: List<Map<String, String>>, videoQualities: List<Map<String, Any>>) {
+        events1.add("tracks:${audioTracks.size}:${videoQualities.size}")
+      }
+    }
+    val sink2 = object : JioTVEventSink {
+      override fun emitPlaybackState(state: String, isPlaying: Boolean) { events2.add("state:$state:$isPlaying") }
+      override fun emitError(code: JioErrorCode) { errorsSeen.add(code); events2.add("error:${code.name}") }
+      override fun emitFirstFrame() { events2.add("firstFrame") }
+      override fun emitTrackInfo(audioTracks: List<Map<String, String>>, videoQualities: List<Map<String, Any>>) {
+        audioSeen.add(audioTracks)
+        videoSeen.add(videoQualities)
+        events2.add("tracks:${audioTracks.size}:${videoQualities.size}")
+      }
+    }
+
+    val t1 = JioTVPlaybackController.nextViewToken()
+    val t2 = JioTVPlaybackController.nextViewToken()
+    val sv1 = SurfaceView(context)
+    val sv2 = SurfaceView(context)
+
+    JioTVPlaybackController.attachSurface(t1, sv1, sink1)
+    JioTVPlaybackController.attachSurface(t2, sv2, sink2)
+    // Stale detach must NOT clear sink2.
+    JioTVPlaybackController.detachSurface(t1, sv1)
+    JioTVPlaybackController.setCurrentChannelId("173")
+
+    // ensurePlayer registers internal playerListener on ExoPlayer.
+    JioTVPlaybackController.ensurePlayer(context)
+    val listener = JioTVPlaybackController.playerListener
+
+    listener.onPlaybackStateChanged(Player.STATE_BUFFERING)
+    listener.onPlaybackStateChanged(Player.STATE_READY)
+    listener.onIsPlayingChanged(true)
+    listener.onRenderedFirstFrame()
+
+    val audioGroup = Tracks.Group(
+      TrackGroup(
+        Format.Builder().setSampleMimeType("audio/mp4a-latm").setLanguage("hin").setLabel("Hindi").build(),
+        Format.Builder().setSampleMimeType("audio/mp4a-latm").setLanguage("hin").setLabel("Hindi Dup").build(),
+        Format.Builder().setSampleMimeType("audio/mp4a-latm").setLanguage("eng").setLabel("English").build()
+      ),
+      false,
+      intArrayOf(C.FORMAT_HANDLED, C.FORMAT_HANDLED, C.FORMAT_HANDLED),
+      booleanArrayOf(true, false, false)
+    )
+    val videoGroup = Tracks.Group(
+      TrackGroup(
+        Format.Builder().setSampleMimeType("video/avc").setHeight(480).build(),
+        Format.Builder().setSampleMimeType("video/avc").setHeight(1080).build(),
+        Format.Builder().setSampleMimeType("video/avc").setHeight(480).build(),
+        Format.Builder().setSampleMimeType("video/avc").setHeight(Format.NO_VALUE).build()
+      ),
+      false,
+      intArrayOf(C.FORMAT_HANDLED, C.FORMAT_HANDLED, C.FORMAT_HANDLED, C.FORMAT_HANDLED),
+      booleanArrayOf(false, true, false, false)
+    )
+    listener.onTracksChanged(Tracks(listOf(audioGroup, videoGroup)))
+    listener.onPlayerError(PlaybackException("drm", null, PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED))
+
+    assertTrue("Stale sink1 must not receive events", events1.isEmpty())
+    assertEquals(
+      listOf(
+        "state:BUFFERING:false",
+        "state:READY:false",
+        "state:IDLE:true",
+        "firstFrame",
+        "tracks:2:2",
+        "error:JIO_DRM_LICENSE_DENIED"
+      ),
+      events2
+    )
+    assertEquals(listOf(JioErrorCode.JIO_DRM_LICENSE_DENIED), errorsSeen)
+    assertEquals(listOf(mapOf("language" to "hi", "label" to "Hindi"), mapOf("language" to "en", "label" to "English")), audioSeen.single())
+    assertEquals(listOf(mapOf<String, Any>("height" to 1080, "label" to "1080p"), mapOf<String, Any>("height" to 480, "label" to "480p")), videoSeen.single())
+
+    // Active detach clears sink so subsequent events are dropped.
+    JioTVPlaybackController.detachSurface(t2, sv2)
+    listener.onRenderedFirstFrame()
+    assertEquals(6, events2.size)
+    shadowOf(Looper.getMainLooper()).idle()
+  }
+
+  @Test
+  fun coldLaunchMute_and_previewOwnerGuard_preventUnmutedPreviewAndPlayerStopRace() {
+    // setMuted(true) before ensurePlayer returns false (no live player yet) but applies volume=0f on creation.
+    assertFalse(JioTVPlaybackController.setMuted(true))
+    val player = JioTVPlaybackController.ensurePlayer(context)
+    assertEquals(0f, player.volume)
+
+    // Preview claims gen=1 on channel 101 -> stopPreview for wrong channel 102 is rejected.
+    JioTVPlaybackController.claimPendingPlayback("preview", 1L, "101")
+    var stopAccepted = false
+    assertFalse(JioTVPlaybackController.stopPlaybackIfOwnedBy("preview", "102", 1L) { stopAccepted = true })
+    assertFalse(stopAccepted)
+
+    // Player supersedes with gen=2 on same channel 101 -> stale preview teardown MUST NOT stop player.
+    JioTVPlaybackController.claimPendingPlayback("player", 2L, "101")
+    assertFalse(JioTVPlaybackController.stopPlaybackIfOwnedBy("preview", "101", 2L) { stopAccepted = true })
+    assertFalse(JioTVPlaybackController.stopPlaybackIfOwnedBy("preview", "101", 1L) { stopAccepted = true })
+    assertFalse(stopAccepted)
+
+    // When preview truly owns current gen & channel, stopPreview is accepted.
+    assertTrue(JioTVPlaybackController.claimPendingPlayback("preview", 3L, "101"))
+    assertTrue(JioTVPlaybackController.stopPlaybackIfOwnedBy("preview", "101", 3L) { stopAccepted = true })
+    assertTrue(stopAccepted)
+  }
+
+  @Test
+  fun claimPendingPlayback_rejectsStaleGeneration_and_stopPlaybackIfOwnedBy_fencesConcurrentTune() {
+    // Player claims gen=2 -> delayed/preempted preview claim with gen=1 MUST be rejected.
+    assertTrue(JioTVPlaybackController.claimPendingPlayback("player", 2L, "173"))
+    assertFalse(JioTVPlaybackController.claimPendingPlayback("preview", 1L, "101"))
+    assertEquals("player", readControllerField("currentPlaybackOwner"))
+    assertEquals(2L, readControllerField("currentPlaybackGen"))
+    assertEquals("173", readControllerField("pendingChannelId"))
+
+    // Preview claims gen=3, then concurrent tuneChannel advances zapGeneration before stopPreview acquires lock.
+    val vault = AndroidKeyStoreVault(
+      context.noBackupFilesDir.resolve("race-vault")
+    )
+    val coord = SingleFlightTokenCoordinator(
+      vault = vault,
+      streamFetcher = { ch, _ -> inlineClearKeyStream(isMpd = false).copy(channelId = ch) },
+      tokenRefresher = { null }
+    )
+    val previewGen = coord.advanceZapGeneration() // gen=1
+    JioTVPlaybackController.releaseAll()
+    assertTrue(JioTVPlaybackController.claimPendingPlayback("preview", previewGen, "101"))
+    JioTVPlaybackController.setCurrentChannelId("101")
+
+    // Interleaving A: tuneChannel advances coordinator zapGeneration to 2 BEFORE stopPreview runs CAS.
+    val playerGenBeforeClaim = coord.advanceZapGeneration() // gen=2
+    var stoppedOnMain = false
+    assertFalse(
+      JioTVPlaybackController.stopPlaybackIfOwnedBy(
+        owner = "preview",
+        channelId = "101",
+        currentGen = previewGen,
+        advanceGenerationIfCurrent = { expected -> coord.advanceZapGenerationIfCurrent(expected) },
+        onStoppedOnMain = { stoppedOnMain = true }
+      )
+    )
+    assertFalse(stoppedOnMain)
+    assertEquals(playerGenBeforeClaim, coord.currentZapGeneration())
+    assertEquals("preview", readControllerField("currentPlaybackOwner"))
+    assertEquals("101", readControllerField("currentChannelId"))
+
+    // Interleaving B: stopPreview wins lock & CAS on a fresh preview gen, THEN player claims newer gen
+    // BEFORE main thread executes stopPlaybackOnMain(expectedGen).
+    val playerGenClaimed = playerGenBeforeClaim
+    assertTrue(JioTVPlaybackController.claimPendingPlayback("preview", playerGenClaimed, "101"))
+    val bgExec = Executors.newSingleThreadExecutor()
+    try {
+      // Hold main looper idle queue by running stopPlaybackIfOwnedBy on background thread so runOnMain posts.
+      val accepted = bgExec.submit<Boolean> {
+        JioTVPlaybackController.stopPlaybackIfOwnedBy(
+          owner = "preview",
+          channelId = "101",
+          currentGen = playerGenClaimed,
+          advanceGenerationIfCurrent = { expected -> coord.advanceZapGenerationIfCurrent(expected) },
+          onStoppedOnMain = { stoppedOnMain = true }
+        )
+      }.get(5, TimeUnit.SECONDS)
+      assertTrue(accepted)
+
+      // Before draining main looper, concurrent tuneChannel advances zapGeneration and claims ownership.
+      val newerPlayerGen = coord.advanceZapGeneration()
+      assertTrue(newerPlayerGen > playerGenClaimed + 1L)
+      assertTrue(JioTVPlaybackController.claimPendingPlayback("player", newerPlayerGen, "202"))
+      JioTVPlaybackController.setCurrentChannelId("202")
+
+      // Drain posted main-looper teardown: stale stopPlaybackOnMain MUST be a complete no-op.
+      shadowOf(Looper.getMainLooper()).idle()
+      assertFalse(stoppedOnMain)
+      assertEquals("player", readControllerField("currentPlaybackOwner"))
+      assertEquals(newerPlayerGen, readControllerField("currentPlaybackGen"))
+      assertEquals("202", readControllerField("currentChannelId"))
+
+      // Normal stop on current preview gen drains and calls onStoppedOnMain.
+      val normalPreviewGen = coord.advanceZapGeneration()
+      assertTrue(JioTVPlaybackController.claimPendingPlayback("preview", normalPreviewGen, "303"))
+      JioTVPlaybackController.setCurrentChannelId("303")
+      var normalStopped = false
+      assertTrue(
+        JioTVPlaybackController.stopPlaybackIfOwnedBy(
+          owner = "preview",
+          channelId = "303",
+          currentGen = normalPreviewGen,
+          advanceGenerationIfCurrent = { expected -> coord.advanceZapGenerationIfCurrent(expected) },
+          onStoppedOnMain = { normalStopped = true }
+        )
+      )
+      shadowOf(Looper.getMainLooper()).idle()
+      assertTrue(normalStopped)
+      assertNull(readControllerField("currentChannelId"))
+      assertNull(readControllerField("currentPlaybackOwner"))
+    } finally {
+      bgExec.shutdownNow()
+    }
   }
 }

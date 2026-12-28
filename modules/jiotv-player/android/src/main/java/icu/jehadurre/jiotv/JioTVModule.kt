@@ -257,42 +257,27 @@ class JioTVModule : Module() {
     }
 
     AsyncFunction("tuneChannel") { channelId: String ->
-      withJioCodedErrors {
-        if (JioTVPlaybackController.isQuarantined) {
-          throw JioCodedException(JioErrorCode.JIO_QUARANTINED)
+      tuneChannelInternal(channelId = channelId, owner = "player", muted = null)
+    }
+
+    AsyncFunction("tunePreview") { channelId: String ->
+      tuneChannelInternal(channelId = channelId, owner = "preview", muted = true)
+    }
+
+    AsyncFunction("stopPreview") { channelId: String ->
+      val coord = coordinator
+      val currentGen = coord?.currentZapGeneration() ?: 0L
+      JioTVPlaybackController.stopPlaybackIfOwnedBy(
+        owner = "preview",
+        channelId = channelId,
+        currentGen = currentGen,
+        advanceGenerationIfCurrent = coord?.let { c ->
+          { expected -> c.advanceZapGenerationIfCurrent(expected) }
+        },
+        onStoppedOnMain = {
+          JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
         }
-        val deps = ensureInitialized()
-        val gen = deps.coordinator.advanceZapGeneration()
-        val epoch = deps.vault.currentEpoch()
-        val stream = deps.coordinator.getActiveStreamBlocking(channelId)
-        if (gen != deps.coordinator.currentZapGeneration() ||
-          epoch != deps.vault.currentEpoch() ||
-          JioTVPlaybackController.isQuarantined
-        ) {
-          return@withJioCodedErrors false
-        }
-        val ctx = appContext.reactContext ?: throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR)
-        val loadPolicy = JioLoadErrorHandlingPolicy(
-          diagnostics = JioTVPlaybackController.diagnostics,
-          isNetworkAvailable = { JioTVPlaybackController.isNetworkOnline(ctx) }
-        )
-        JioTVPlaybackController.tuneIfCurrent(
-          context = ctx,
-          channelId = channelId,
-          stream = stream,
-          expectedGen = gen,
-          currentGen = { deps.coordinator.currentZapGeneration() },
-          expectedEpoch = epoch,
-          currentEpoch = { deps.vault.currentEpoch() },
-          tokenProvider = { ch, budget -> deps.coordinator.getActiveStreamBlocking(ch, budget) },
-          authHeadersProvider = {
-            deps.vault.getCachedTokens()?.let { deps.apiClient.authHeadersFor(it) } ?: emptyMap()
-          },
-          refreshAuthOnUnauthorized = { deps.coordinator.refreshSessionBlocking() },
-          loadErrorPolicy = loadPolicy
-        )
-        true
-      }
+      )
     }
 
     AsyncFunction("stopPlayback") {
@@ -334,7 +319,7 @@ class JioTVModule : Module() {
     AsyncFunction("logout") {
       withJioCodedErrors {
         val deps = ensureInitialized()
-        (appContext.currentActivity as? SecureScreenHost)?.setSecureScreen(false)
+        (appContext.currentActivity as? SecureScreenHost)?.clearSecureScreen()
         JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
         deps.coordinator.clearAllStreams()
         deps.vault.logout()
@@ -347,7 +332,7 @@ class JioTVModule : Module() {
     }
 
     OnDestroy {
-      (appContext.currentActivity as? SecureScreenHost)?.setSecureScreen(false)
+      (appContext.currentActivity as? SecureScreenHost)?.clearSecureScreen()
       JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
       JioTVPlaybackController.releaseAll()
       synchronized(initLock) {
@@ -376,6 +361,49 @@ class JioTVModule : Module() {
       }
     }
   }
+
+  private fun tuneChannelInternal(channelId: String, owner: String, muted: Boolean?): Boolean =
+    withJioCodedErrors {
+      if (JioTVPlaybackController.isQuarantined) {
+        throw JioCodedException(JioErrorCode.JIO_QUARANTINED)
+      }
+      val deps = ensureInitialized()
+      val gen = deps.coordinator.advanceZapGeneration()
+      if (!JioTVPlaybackController.claimPendingPlayback(owner, gen, channelId)) {
+        return@withJioCodedErrors false
+      }
+      val epoch = deps.vault.currentEpoch()
+      val stream = deps.coordinator.getActiveStreamBlocking(channelId)
+      if (gen != deps.coordinator.currentZapGeneration() ||
+        epoch != deps.vault.currentEpoch() ||
+        JioTVPlaybackController.isQuarantined
+      ) {
+        return@withJioCodedErrors false
+      }
+      val ctx = appContext.reactContext ?: throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR)
+      val loadPolicy = JioLoadErrorHandlingPolicy(
+        diagnostics = JioTVPlaybackController.diagnostics,
+        isNetworkAvailable = { JioTVPlaybackController.isNetworkOnline(ctx) }
+      )
+      JioTVPlaybackController.tuneIfCurrent(
+        context = ctx,
+        channelId = channelId,
+        stream = stream,
+        expectedGen = gen,
+        currentGen = { deps.coordinator.currentZapGeneration() },
+        expectedEpoch = epoch,
+        currentEpoch = { deps.vault.currentEpoch() },
+        tokenProvider = { ch, budget -> deps.coordinator.getActiveStreamBlocking(ch, budget) },
+        authHeadersProvider = {
+          deps.vault.getCachedTokens()?.let { deps.apiClient.authHeadersFor(it) } ?: emptyMap()
+        },
+        refreshAuthOnUnauthorized = { deps.coordinator.refreshSessionBlocking() },
+        loadErrorPolicy = loadPolicy,
+        muted = muted,
+        owner = owner
+      )
+      true
+    }
 
   private fun serializeEpg(res: JioEpgResult): Map<String, Any> = mapOf(
     "isStale" to res.isStale,

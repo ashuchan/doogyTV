@@ -42,6 +42,8 @@ describe("jiotv-player adapter", () => {
     expect(await adapter.getEpg("173")).toEqual({ isStale: true, programs: [] });
     expect(await adapter.refreshEpg("173")).toEqual({ isStale: true, programs: [] });
     expect(await adapter.tuneChannel("173")).toBe(false);
+    expect(await adapter.tunePreview("173")).toBe(false);
+    expect(await adapter.stopPreview("173")).toBe(false);
     expect(await adapter.stopPlayback()).toBe(false);
     expect(await adapter.getDiagnostics()).toEqual({ events: [], counters: {} });
     expect(await adapter.resetQuarantine()).toBe(false);
@@ -106,6 +108,8 @@ describe("jiotv-player adapter", () => {
       getEpg: jest.fn(async () => ({ isStale: false, programs: [] })),
       refreshEpg: jest.fn(async () => ({ isStale: false, programs: [] })),
       tuneChannel: jest.fn(async () => true),
+      tunePreview: jest.fn(async () => true),
+      stopPreview: jest.fn(async () => true),
       stopPlayback: jest.fn(async () => true),
       getDiagnostics: jest.fn(async () => ({ events: [], counters: { ZAP_START: 1 } })),
       resetQuarantine: jest.fn(async () => true),
@@ -135,6 +139,8 @@ describe("jiotv-player adapter", () => {
     expect((await adapter.getEpg("173")).isStale).toBe(false);
     expect((await adapter.refreshEpg("173")).isStale).toBe(false);
     expect(await adapter.tuneChannel("173")).toBe(true);
+    expect(await adapter.tunePreview("173")).toBe(true);
+    expect(await adapter.stopPreview("173")).toBe(true);
     expect(await adapter.stopPlayback()).toBe(true);
     expect((await adapter.getDiagnostics()).counters.ZAP_START).toBe(1);
     expect(await adapter.resetQuarantine()).toBe(true);

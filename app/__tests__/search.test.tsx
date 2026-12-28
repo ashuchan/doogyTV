@@ -335,4 +335,81 @@ describe("SearchScreen", () => {
     adapterSpy.mockRestore();
     useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT" });
   });
+
+  it("clears stale M3U matches on new query, waits for M3U before clearing spinner, and ignores late promise after unmount", async () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    let resolveLate: ((v: any) => void) | null = null;
+    const searchMock = jest.fn().mockImplementation((query: string, _l: number, _o: number, reqId: number) => {
+      if (query === "unmount-q") {
+        return new Promise((res) => {
+          resolveLate = (channels: any[]) => res({ requestId: reqId, channels });
+        });
+      }
+      return Promise.resolve({
+        requestId: reqId,
+        channels: [
+          { id: "jiotv:77", channelId: "77", name: "Kitten Jio HD", logo: "", category: "Pets" },
+        ],
+      });
+    });
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      searchChannels: searchMock,
+    } as any);
+    useJioTVStore.setState({ enabled: true, authState: "LOGGED_IN", channelById: {} });
+
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { getByPlaceholderText, queryByText, getByText, unmount } = render(<SearchScreen />);
+      const input = getByPlaceholderText("Search channels...");
+
+      // First query populates M3U match "Puppy News"
+      act(() => {
+        fireEvent.changeText(input, "Puppy");
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(getByText("Puppy News")).toBeTruthy();
+
+      // Second query: at 160ms JioTV finishes BEFORE M3U (250ms) -> spinner must stay active & stale Puppy News must NOT appear
+      act(() => {
+        fireEvent.changeText(input, "Kitten");
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(160);
+        await Promise.resolve();
+      });
+      expect(queryByText("Puppy News")).toBeNull();
+      expect(queryByText("Kitten Jio HD")).toBeNull();
+
+      // At 260ms M3U settles -> both Kitten Sports & Kitten Jio HD render together
+      await act(async () => {
+        jest.advanceTimersByTime(100);
+        await Promise.resolve();
+      });
+      expect(getByText("Kitten Sports")).toBeTruthy();
+      expect(getByText("Kitten Jio HD")).toBeTruthy();
+      expect(queryByText("Puppy News")).toBeNull();
+
+      // Dispatch query, unmount while promise is in flight, then resolve -> must not throw/warn
+      act(() => {
+        fireEvent.changeText(input, "unmount-q");
+      });
+      act(() => {
+        jest.advanceTimersByTime(160);
+      });
+      unmount();
+      await act(async () => {
+        resolveLate?.([{ id: "jiotv:55", channelId: "55", name: "AFTER UNMOUNT", logo: "", category: "News" }]);
+        await Promise.resolve();
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      adapterSpy.mockRestore();
+      useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT" });
+    }
+  });
 });

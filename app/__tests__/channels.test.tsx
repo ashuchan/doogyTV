@@ -9,9 +9,10 @@ import * as tvUtils from "@/utils/tv-utils";
 
 const mockPush = jest.fn();
 const mockReplace = jest.fn();
+let mockIsFocused = true;
 
 jest.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => mockIsFocused,
 }));
 
 jest.mock("expo-router", () => ({
@@ -66,6 +67,9 @@ describe("ChannelsScreen integration tests", () => {
   };
 
   beforeEach(() => {
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    mockIsFocused = true;
     usePlaylistStore.setState({
       playlists: [mockPlaylist],
       loading: false,
@@ -209,11 +213,17 @@ describe("ChannelsScreen integration tests", () => {
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
     useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
 
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    mockIsFocused = true;
     usePlaylistStore.setState({ playlists: [], loading: true, error: null });
     const { getByText, unmount } = render(<ChannelsScreen />);
     expect(getByText("Loading Playlist Channels...")).toBeTruthy();
     unmount();
 
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    mockIsFocused = true;
     usePlaylistStore.setState({ playlists: [mockPlaylist], loading: false, error: null });
     useCustomGroupStore.setState({
       groups: [
@@ -270,6 +280,9 @@ describe("ChannelsScreen integration tests", () => {
     // TV empty channels state
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    mockIsFocused = true;
     usePlaylistStore.setState({ playlists: [], loading: false, error: null });
     const empty = render(<ChannelsScreen />);
     expect(empty.getByText("No channel focused")).toBeTruthy();
@@ -468,6 +481,85 @@ describe("ChannelsScreen integration tests", () => {
     adapterSpy.mockRestore();
     useTVNavigationStore.setState({ activeSource: "iptv" });
     useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", catalog: [], selectedCategory: null, selectedLanguage: null });
+    jest.useRealTimers();
+  });
+
+  it("uses muted tunePreview on non-low-RAM TV, skips stopPreview on handoff to /player, and stops preview on blur", () => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+
+    const React = require("react");
+    const { View } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const setMutedMock = jest.fn().mockReturnValue(true);
+    const tunePreviewMock = jest.fn().mockResolvedValue(true);
+    const stopPreviewMock = jest.fn().mockResolvedValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      acquireClaimDigits: jest.fn().mockReturnValue(true),
+      releaseClaimDigits: jest.fn().mockReturnValue(true),
+      setMuted: setMutedMock,
+      tunePreview: tunePreviewMock,
+      stopPreview: stopPreviewMock,
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-preview-native-view" {...props} />
+    );
+
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "jiotv", sidebarIndex: 1, focusScopeStack: [] });
+    useJioTVStore.setState({
+      enabled: true,
+      authState: "LOGGED_IN",
+      isLowRamDevice: false,
+      previewEnabled: true,
+      categories: ["News"],
+      languages: ["Hindi"],
+      catalog: [
+        { id: "jiotv:101", name: "DD News", url: "jiotv://channel/101", category: "News", language: "Hindi", source: "jiotv", isLive: true, channelNumber: 1 },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const { rerender, unmount } = render(<ChannelsScreen />);
+    act(() => {
+      jest.advanceTimersByTime(1250);
+    });
+    expect(setMutedMock).toHaveBeenCalledWith(true);
+    expect(tunePreviewMock).toHaveBeenCalledWith("101");
+
+    // Navigating to /player?id=jiotv:101 skips stopPreview on blur so /player isn't canceled
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/player?id=jiotv:101");
+    mockIsFocused = false;
+    rerender(<ChannelsScreen />);
+    expect(stopPreviewMock).not.toHaveBeenCalled();
+
+    // Returning and blurring without navigating to /player calls stopPreview("101")
+    mockIsFocused = true;
+    rerender(<ChannelsScreen />);
+    act(() => {
+      jest.advanceTimersByTime(1250);
+    });
+    mockIsFocused = false;
+    rerender(<ChannelsScreen />);
+    expect(stopPreviewMock).toHaveBeenCalledWith("101");
+
+    unmount();
+    adapterSpy.mockRestore();
+    viewSpy.mockRestore();
+    mockIsFocused = true;
+    useTVNavigationStore.setState({ activeSource: "iptv" });
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", isLowRamDevice: true, previewEnabled: false, catalog: [] });
     jest.useRealTimers();
   });
 });

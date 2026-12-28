@@ -128,17 +128,16 @@ export default function PlayerScreen() {
   const inverted = colors.textInverted || "#12131C";
   const isJioTV = isJioTVChannelId(currentChannelId);
   const jioRawId = extractJioTVChannelId(currentChannelId);
-  const isJioTVRef = useRef(isJioTV);
-  isJioTVRef.current = isJioTV;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
 
-  // Stop native JioTV ExoPlayer playback on screen unmount so audio never leaks after Back
+  // Stop native JioTV ExoPlayer playback on unmount OR when switching away from jiotv:* (e.g. -> M3U)
   useEffect(() => {
+    if (!isJioTV || Platform.OS === "web") return undefined;
     return () => {
-      if (isJioTVRef.current && Platform.OS !== "web") {
-        getJioTVAdapter().stopPlayback().catch(() => {});
-      }
+      getJioTVAdapter().stopPlayback().catch(() => {});
     };
-  }, []);
+  }, [isJioTV]);
 
   const hudActions: HudActionId[] = useMemo(() => {
     if (isTV && isJioTV) {
@@ -580,6 +579,7 @@ export default function PlayerScreen() {
     if (!isJioTV || !jioRawId || Platform.OS === "web") return undefined;
     const adapter = getJioTVAdapter();
     if (!adapter.isAvailable) return undefined;
+    let cancelled = false;
 
     if (zapTimerRef.current) {
       clearTimeout(zapTimerRef.current);
@@ -587,12 +587,15 @@ export default function PlayerScreen() {
     }
 
     const doTune = () => {
+      adapter.setMuted(mutedRef.current);
       adapter
         .tuneChannel(jioRawId)
         .then(() => {
+          if (cancelled) return;
           jioLoadEpg(jioRawId);
         })
         .catch((err) => {
+          if (cancelled) return;
           const code =
             err && typeof err === "object" && "code" in err
               ? (String((err as { code: unknown }).code) as JioErrorCode)
@@ -611,6 +614,7 @@ export default function PlayerScreen() {
     }
 
     return () => {
+      cancelled = true;
       if (zapTimerRef.current) {
         clearTimeout(zapTimerRef.current);
         zapTimerRef.current = null;
@@ -618,18 +622,33 @@ export default function PlayerScreen() {
     };
   }, [isJioTV, jioRawId, jioLoadEpg]);
 
-  // FLAG_KEEP_SCREEN_ON only while actively playing JioTV in foreground without errors
+  // Pause native JioTV audio and release WakeLock whenever /player loses focus (e.g. /settings)
+  useEffect(() => {
+    if (!isJioTV || Platform.OS === "web" || isScreenFocused) return undefined;
+    const adapter = getJioTVAdapter();
+    adapter.setPlayWhenReady(false);
+    adapter.setKeepScreenOn(false);
+    setStatus((prev: any) => ({ ...prev, isPlaying: false }));
+    return undefined;
+  }, [isJioTV, isScreenFocused]);
+
+  // FLAG_KEEP_SCREEN_ON only while actively playing JioTV in foreground & focused without errors
   useEffect(() => {
     if (Platform.OS === "web") return undefined;
     const adapter = getJioTVAdapter();
     const keepOn = Boolean(
-      isJioTV && status.isPlaying && appState === "active" && !error && !jioErrorCode
+      isJioTV &&
+        isScreenFocused &&
+        status.isPlaying &&
+        appState === "active" &&
+        !error &&
+        !jioErrorCode
     );
     adapter.setKeepScreenOn(keepOn);
     return () => {
       adapter.setKeepScreenOn(false);
     };
-  }, [isJioTV, status.isPlaying, appState, error, jioErrorCode]);
+  }, [isJioTV, isScreenFocused, status.isPlaying, appState, error, jioErrorCode]);
 
   // Pause playback automatically on background/inactive, clear WakeLock, and stop/unload after 30s
   useEffect(() => {

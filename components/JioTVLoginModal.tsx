@@ -75,7 +75,28 @@ export function JioTVLoginModal({
   const shakeX = useRef(new Animated.Value(0)).current;
   const reduceMotionRef = useRef(false);
   const autoSubmittedRef = useRef(false);
+  const autoSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const sessionGenRef = useRef(0);
+  const mobileRef = useRef("");
+  const otpRef = useRef("");
   const inputRef = useRef<TextInput>(null);
+
+  const clearAutoSubmitTimer = useCallback(() => {
+    if (autoSubmitTimerRef.current) {
+      clearTimeout(autoSubmitTimerRef.current);
+      autoSubmitTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
+      clearAutoSubmitTimer();
+    };
+  }, [clearAutoSubmitTimer]);
 
   useEffect(() => {
     AccessibilityInfo?.isReduceMotionEnabled?.()
@@ -87,8 +108,12 @@ export function JioTVLoginModal({
 
   useEffect(() => {
     if (!visible) return undefined;
+    sessionGenRef.current += 1;
+    clearAutoSubmitTimer();
     pushFocusScope(JIOTV_LOGIN_SCOPE_ID);
     setStep(1);
+    mobileRef.current = "";
+    otpRef.current = "";
     setMobile("");
     setOtp("");
     setErrorText(null);
@@ -102,13 +127,15 @@ export function JioTVLoginModal({
       setCooldownSec(adapter.getOtpCooldownSec());
     }
     return () => {
+      sessionGenRef.current += 1;
+      clearAutoSubmitTimer();
       if (isSupported) {
         adapter.setSecureScreen(false);
       }
       Keyboard.dismiss();
       popFocusScope(JIOTV_LOGIN_SCOPE_ID);
     };
-  }, [visible, pushFocusScope, popFocusScope, isSupported, adapter]);
+  }, [visible, pushFocusScope, popFocusScope, isSupported, adapter, clearAutoSubmitTimer]);
 
   useEffect(() => {
     if (!visible || cooldownSec <= 0) return undefined;
@@ -137,15 +164,18 @@ export function JioTVLoginModal({
   }, [shakeX]);
 
   const handleSendOtp = useCallback(async () => {
+    const currentMobile = mobileRef.current;
     if (busy) return;
-    if (!INDIAN_MOBILE_RE.test(mobile)) {
+    if (!INDIAN_MOBILE_RE.test(currentMobile)) {
       setErrorText(SAFE_ERROR_COPY.JIO_AUTH_INVALID_PHONE ?? "Enter a valid mobile number.");
       triggerShake();
       return;
     }
+    const currentGen = sessionGenRef.current;
     setBusy(true);
     setErrorText(null);
-    const res = await sendOtpAction(mobile);
+    const res = await sendOtpAction(currentMobile);
+    if (!mountedRef.current || currentGen !== sessionGenRef.current) return;
     setBusy(false);
     if (!res) {
       const errCode = useJioTVStore.getState().lastError;
@@ -158,19 +188,24 @@ export function JioTVLoginModal({
     }
     setCooldownSec(res.cooldownSec);
     setStep(2);
+    otpRef.current = "";
     setOtp("");
     autoSubmittedRef.current = false;
+    clearAutoSubmitTimer();
     setFocusZone("dialpad");
     setResetFocusKey((k) => k + 1);
-  }, [busy, mobile, sendOtpAction, adapter, triggerShake]);
+  }, [busy, sendOtpAction, adapter, triggerShake, clearAutoSubmitTimer]);
 
   const handleVerifyOtp = useCallback(
     async (overrideOtp?: string) => {
-      const code = overrideOtp ?? otp;
+      const code = overrideOtp ?? otpRef.current;
+      const currentMobile = mobileRef.current;
       if (busy || code.length !== 6) return;
+      const currentGen = sessionGenRef.current;
       setBusy(true);
       setErrorText(null);
-      const ok = await verifyOtpAction(mobile, code);
+      const ok = await verifyOtpAction(currentMobile, code);
+      if (!mountedRef.current || currentGen !== sessionGenRef.current) return;
       setBusy(false);
       if (!ok) {
         const errCode = useJioTVStore.getState().lastError;
@@ -178,8 +213,10 @@ export function JioTVLoginModal({
           (errCode && SAFE_ERROR_COPY[errCode]) || "Incorrect OTP. Please try again."
         );
         // Clear ONLY the 6 OTP digits, preserve phone number, and refocus center "5".
+        otpRef.current = "";
         setOtp("");
         autoSubmittedRef.current = false;
+        clearAutoSubmitTimer();
         setFocusZone("dialpad");
         setResetFocusKey((k) => k + 1);
         triggerShake();
@@ -190,59 +227,83 @@ export function JioTVLoginModal({
       syncCatalog().catch(() => {});
       onSuccess(resumeId);
     },
-    [busy, otp, mobile, verifyOtpAction, returnToChannelId, setReturnToChannelId, syncCatalog, onSuccess, triggerShake]
+    [busy, verifyOtpAction, returnToChannelId, setReturnToChannelId, syncCatalog, onSuccess, triggerShake, clearAutoSubmitTimer]
   );
 
   const handleDigit = useCallback(
     (d: number) => {
       setErrorText(null);
       if (step === 1) {
-        setMobile((prev) => {
-          if (prev.length >= 10) return prev;
-          const next = `${prev}${d}`;
-          if (next.length === 10 && INDIAN_MOBILE_RE.test(next)) {
-            setFocusZone("primary");
-          }
-          return next;
-        });
+        const prev = mobileRef.current;
+        if (prev.length >= 10) return;
+        const next = `${prev}${d}`;
+        mobileRef.current = next;
+        setMobile(next);
+        if (next.length === 10 && INDIAN_MOBILE_RE.test(next)) {
+          setFocusZone("primary");
+        }
       } else {
-        setOtp((prev) => {
-          if (prev.length >= 6) return prev;
-          const next = `${prev}${d}`;
-          if (next.length === 6 && !autoSubmittedRef.current) {
-            autoSubmittedRef.current = true;
-            setTimeout(() => {
-              handleVerifyOtp(next);
-            }, 0);
-          }
-          return next;
-        });
+        const prev = otpRef.current;
+        if (prev.length >= 6) return;
+        const next = `${prev}${d}`;
+        otpRef.current = next;
+        setOtp(next);
+        if (next.length === 6 && !autoSubmittedRef.current) {
+          autoSubmittedRef.current = true;
+          clearAutoSubmitTimer();
+          const scheduledGen = sessionGenRef.current;
+          autoSubmitTimerRef.current = setTimeout(() => {
+            autoSubmitTimerRef.current = null;
+            if (!mountedRef.current || scheduledGen !== sessionGenRef.current) return;
+            handleVerifyOtp(next);
+          }, 0);
+        }
       }
     },
-    [step, handleVerifyOtp]
+    [step, handleVerifyOtp, clearAutoSubmitTimer]
   );
 
   const handleBackspace = useCallback(() => {
     setErrorText(null);
     if (step === 1) {
-      setMobile((prev) => prev.slice(0, -1));
+      const next = mobileRef.current.slice(0, -1);
+      mobileRef.current = next;
+      setMobile(next);
     } else {
       autoSubmittedRef.current = false;
-      setOtp((prev) => prev.slice(0, -1));
+      clearAutoSubmitTimer();
+      const next = otpRef.current.slice(0, -1);
+      otpRef.current = next;
+      setOtp(next);
     }
-  }, [step]);
+  }, [step, clearAutoSubmitTimer]);
 
   const handleClear = useCallback(() => {
     setErrorText(null);
     if (step === 1) {
+      mobileRef.current = "";
       setMobile("");
     } else {
       autoSubmittedRef.current = false;
+      clearAutoSubmitTimer();
+      otpRef.current = "";
       setOtp("");
     }
-  }, [step]);
+  }, [step, clearAutoSubmitTimer]);
 
   const isTop = visible && topScope === JIOTV_LOGIN_SCOPE_ID;
+
+  // Recover focus zone if Android IME hides without firing TextInput.onBlur
+  useEffect(() => {
+    if (!isTop || !isSupported || focusZone !== "keyboard-input") return undefined;
+    const sub = Keyboard.addListener("keyboardDidHide", () => {
+      inputRef.current?.blur();
+      setFocusZone((prev) => (prev === "keyboard-input" ? "primary" : prev));
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isTop, isSupported, focusZone]);
 
   // Unsupported Web fallback handler
   useTVRemoteControl({
@@ -251,19 +312,38 @@ export function JioTVLoginModal({
     onBack: onCancel,
   });
 
-  // Action button navigation when focus is off the dialpad
+  // Action button navigation when focus is off the dialpad (kept active for keyboard-input so UP/DOWN/Back never trap)
   useTVRemoteControl({
-    active: isTop && isSupported && focusZone !== "dialpad" && focusZone !== "keyboard-input",
+    active: isTop && isSupported && focusZone !== "dialpad",
     onUp: () => {
-      if (focusZone === "keyboard") setFocusZone(step === 2 ? "secondary" : "primary");
-      else if (focusZone === "secondary") setFocusZone("primary");
+      if (focusZone === "keyboard-input") {
+        inputRef.current?.blur();
+        Keyboard.dismiss();
+        setFocusZone("dialpad");
+      } else if (focusZone === "keyboard") {
+        setFocusZone(step === 2 ? "secondary" : "primary");
+      } else if (focusZone === "secondary") {
+        setFocusZone("primary");
+      }
     },
     onDown: () => {
-      if (focusZone === "primary") setFocusZone(step === 2 ? "secondary" : "keyboard");
-      else if (focusZone === "secondary") setFocusZone("keyboard");
+      if (focusZone === "keyboard-input") {
+        inputRef.current?.blur();
+        Keyboard.dismiss();
+        setFocusZone("primary");
+      } else if (focusZone === "primary") {
+        setFocusZone(step === 2 ? "secondary" : "keyboard");
+      } else if (focusZone === "secondary") {
+        setFocusZone("keyboard");
+      }
     },
-    onRight: () => setFocusZone("dialpad"),
+    onRight: () => {
+      if (focusZone !== "keyboard-input") {
+        setFocusZone("dialpad");
+      }
+    },
     onSelect: () => {
+      if (focusZone === "keyboard-input") return;
       if (focusZone === "primary") {
         if (step === 1) handleSendOtp();
         else handleVerifyOtp();
@@ -273,7 +353,13 @@ export function JioTVLoginModal({
         setUseKeyboard((prev) => !prev);
       }
     },
-    onBack: onCancel,
+    onBack: () => {
+      if (focusZone === "keyboard-input") {
+        inputRef.current?.blur();
+        Keyboard.dismiss();
+      }
+      onCancel();
+    },
   });
 
   if (!visible) return null;
@@ -281,6 +367,7 @@ export function JioTVLoginModal({
   return (
     <TVModalContainer visible={visible}>
       <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
         <Animated.View
           accessibilityViewIsModal={true}
           style={[styles.card, { transform: [{ translateX: shakeX }] }]}
@@ -343,8 +430,15 @@ export function JioTVLoginModal({
                     value={step === 1 ? mobile : otp}
                     onChangeText={(txt) => {
                       const clean = txt.replace(/\D/g, "").slice(0, step === 1 ? 10 : 6);
-                      if (step === 1) setMobile(clean);
-                      else setOtp(clean);
+                      if (step === 1) {
+                        mobileRef.current = clean;
+                        setMobile(clean);
+                      } else {
+                        autoSubmittedRef.current = false;
+                        clearAutoSubmitTimer();
+                        otpRef.current = clean;
+                        setOtp(clean);
+                      }
                     }}
                     keyboardType="number-pad"
                     disableFullscreenUI={true}
@@ -353,6 +447,9 @@ export function JioTVLoginModal({
                     placeholder={step === 1 ? "10-digit mobile" : "6-digit OTP"}
                     placeholderTextColor={TV_COLORS.textSecondary}
                     onFocus={() => setFocusZone("keyboard-input")}
+                    onBlur={() => {
+                      setFocusZone((prev) => (prev === "keyboard-input" ? "primary" : prev));
+                    }}
                     onSubmitEditing={() => {
                       Keyboard.dismiss();
                       setFocusZone("primary");
@@ -449,7 +546,6 @@ export function JioTVLoginModal({
             </View>
           )}
         </Animated.View>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
       </View>
     </TVModalContainer>
   );

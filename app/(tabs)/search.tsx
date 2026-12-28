@@ -74,10 +74,10 @@ export default function SearchScreen() {
     (query: string) => {
       const trimmed = query.trim();
       const reqId = ++jioSearchReqIdRef.current;
+      latestM3uMatchesRef.current = [];
+      latestJioMatchesRef.current = [];
+      latestM3uTotalRef.current = 0;
       if (trimmed.length === 0) {
-        latestM3uMatchesRef.current = [];
-        latestJioMatchesRef.current = [];
-        latestM3uTotalRef.current = 0;
         setSearchResults([]);
         setTotalMatches(0);
         setIsSearching(false);
@@ -86,9 +86,20 @@ export default function SearchScreen() {
 
       setIsSearching(true);
       const lowered = trimmed.toLowerCase();
+      const shouldQueryJio = jioEnabled && jioAuthState === "LOGGED_IN";
+      let pendingM3u = true;
+      let pendingJio = shouldQueryJio;
       let jioTimer: ReturnType<typeof setTimeout> | undefined;
 
+      const settleIfDone = () => {
+        if (reqId !== jioSearchReqIdRef.current) return;
+        if (!pendingM3u && !pendingJio) {
+          setIsSearching(false);
+        }
+      };
+
       const m3uTimer = setTimeout(() => {
+        if (reqId !== jioSearchReqIdRef.current) return;
         const results: Channel[] = [];
         let matches = 0;
         for (const channel of allChannels) {
@@ -102,9 +113,9 @@ export default function SearchScreen() {
             }
           }
         }
-        if (reqId !== jioSearchReqIdRef.current) return;
         latestM3uMatchesRef.current = results;
         latestM3uTotalRef.current = matches;
+        pendingM3u = false;
         const merged = mergeSearchResults(
           results,
           latestJioMatchesRef.current,
@@ -112,15 +123,21 @@ export default function SearchScreen() {
         );
         setSearchResults(merged);
         setTotalMatches(matches + latestJioMatchesRef.current.length);
-        setIsSearching(false);
+        settleIfDone();
       }, 250);
 
-      if (jioEnabled && jioAuthState === "LOGGED_IN") {
+      if (shouldQueryJio) {
         jioTimer = setTimeout(() => {
+          if (reqId !== jioSearchReqIdRef.current) return;
           getJioTVAdapter()
             .searchChannels(trimmed, 50, 0, reqId)
             .then((res) => {
-              if (!res || res.requestId !== jioSearchReqIdRef.current) return;
+              if (reqId !== jioSearchReqIdRef.current) return;
+              if (!res || res.requestId !== jioSearchReqIdRef.current) {
+                pendingJio = false;
+                settleIfDone();
+                return;
+              }
               const mapped: Channel[] = res.channels.map(
                 (item) =>
                   jioChannelById[item.id] ?? {
@@ -134,6 +151,7 @@ export default function SearchScreen() {
                   }
               );
               latestJioMatchesRef.current = mapped;
+              pendingJio = false;
               const merged = mergeSearchResults(
                 latestM3uMatchesRef.current,
                 mapped,
@@ -141,17 +159,20 @@ export default function SearchScreen() {
               );
               setSearchResults(merged);
               setTotalMatches(latestM3uTotalRef.current + mapped.length);
-              setIsSearching(false);
+              settleIfDone();
             })
             .catch(() => {
-              // Keep M3U results intact on JioTV search failure
+              if (reqId !== jioSearchReqIdRef.current) return;
+              pendingJio = false;
+              settleIfDone();
             });
         }, 150);
-      } else {
-        latestJioMatchesRef.current = [];
       }
 
       return () => {
+        if (jioSearchReqIdRef.current === reqId) {
+          jioSearchReqIdRef.current += 1;
+        }
         clearTimeout(m3uTimer);
         if (jioTimer) clearTimeout(jioTimer);
       };

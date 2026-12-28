@@ -29,6 +29,7 @@ import {
   extractJioTVChannelId,
   getJioTVAdapter,
   getJioTVNativePlayerView,
+  isJioTVChannelId,
 } from "@/services/jiotv-adapter";
 import { filterJioTVChannels } from "@/services/unified-channels";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
@@ -114,7 +115,8 @@ export default function ChannelsScreen() {
   const [jioPreviewReady, setJioPreviewReady] = useState(false);
   const jioEpgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const jioPreviewStartedRef = useRef(false);
+  const jioPreviewChannelRef = useRef<string | null>(null);
+  const jioNavigatingToPlayerRef = useRef(false);
   const jioJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioChannelsListRef = useRef<FlatList<Channel>>(null);
 
@@ -242,6 +244,9 @@ export default function ChannelsScreen() {
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
+      if (isJioTVChannelId(channelId)) {
+        jioNavigatingToPlayerRef.current = true;
+      }
       router.push(`/player?id=${channelId}`);
     },
     [router]
@@ -568,9 +573,17 @@ export default function ChannelsScreen() {
     };
   }, [isJioTVMode, jioPreviewEnabled, jioIsLowRam, isScreenFocused, isAnyModalOpen, focusedJioRawId]);
 
-  // Tune/stop native JioTV preview stream strictly after dwell on non-low-RAM Android devices
+  useEffect(() => {
+    if (isScreenFocused) {
+      jioNavigatingToPlayerRef.current = false;
+    }
+  }, [isScreenFocused]);
+
+  // Tune/stop native JioTV preview stream strictly after dwell on non-low-RAM Android devices.
+  // Hand-off to /player?id=jiotv:... skips teardown so preview cannot cancel /player's tuneChannel().
   useEffect(() => {
     const adapter = getJioTVAdapter();
+    let startedChannel: string | null = null;
     if (
       jioPreviewReady &&
       focusedJioRawId &&
@@ -580,13 +593,16 @@ export default function ChannelsScreen() {
       !isAnyModalOpen
     ) {
       adapter.setMuted(true);
-      adapter.tuneChannel(focusedJioRawId).catch(() => {});
-      jioPreviewStartedRef.current = true;
+      adapter.tunePreview(focusedJioRawId).catch(() => {});
+      startedChannel = focusedJioRawId;
+      jioPreviewChannelRef.current = focusedJioRawId;
     }
     return () => {
-      if (jioPreviewStartedRef.current) {
-        jioPreviewStartedRef.current = false;
-        adapter.stopPlayback().catch(() => {});
+      if (startedChannel && jioPreviewChannelRef.current === startedChannel) {
+        jioPreviewChannelRef.current = null;
+        if (!jioNavigatingToPlayerRef.current) {
+          adapter.stopPreview(startedChannel).catch(() => {});
+        }
       }
     };
   }, [jioPreviewReady, focusedJioRawId, isJioTVMode, isScreenFocused, isAnyModalOpen]);
