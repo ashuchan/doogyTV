@@ -39,14 +39,11 @@ import java.util.concurrent.atomic.AtomicLong
  */
 @UnstableApi
 object JioTVPlaybackController {
-  private const val DEDUPE_WINDOW_MS = 80L
   private const val QUARANTINE_WINDOW_MS = 60_000L
   private const val QUARANTINE_THRESHOLD = 2
 
   private val viewTokenSeq = AtomicLong(0L)
   private val activeViewToken = AtomicLong(0L)
-  private val lastMediaToggleElapsedMs = AtomicLong(0L)
-  private val digitClaimOwners = ConcurrentHashMap.newKeySet<String>()
   private val crashTimestamps = ArrayDeque<Long>()
 
   val diagnostics = JioDiagnosticsRing()
@@ -67,37 +64,21 @@ object JioTVPlaybackController {
 
   fun nextViewToken(): Long = viewTokenSeq.incrementAndGet()
 
-  fun acquireClaimDigits(ownerId: String) {
-    if (ownerId.isNotBlank()) digitClaimOwners.add(ownerId)
-  }
+  fun acquireClaimDigits(ownerId: String) = JioTVKeyBridge.acquireClaimDigits(ownerId)
 
-  fun releaseClaimDigits(ownerId: String) {
-    digitClaimOwners.remove(ownerId)
-  }
+  fun releaseClaimDigits(ownerId: String) = JioTVKeyBridge.releaseClaimDigits(ownerId)
 
-  fun clearClaimDigits() {
-    digitClaimOwners.clear()
-  }
+  fun clearClaimDigits() = JioTVKeyBridge.clearClaimDigits()
 
   @JvmStatic
-  fun shouldClaimDigits(): Boolean = digitClaimOwners.isNotEmpty()
+  fun shouldClaimDigits(): Boolean = JioTVKeyBridge.shouldClaimDigits()
 
   /**
-   * Shared 80ms monotonic dedupe guard used by both MainActivity.dispatchKeyEvent and
-   * MediaSession ForwardingPlayer so one remote button press never double-toggles playback.
+   * Shared 80ms monotonic dedupe guard delegated to JioTVKeyBridge.
    */
   @JvmStatic
-  fun shouldDispatchMediaToggle(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
-    while (true) {
-      val prev = lastMediaToggleElapsedMs.get()
-      if (nowElapsedMs - prev in 0L until DEDUPE_WINDOW_MS) {
-        return false
-      }
-      if (lastMediaToggleElapsedMs.compareAndSet(prev, nowElapsedMs)) {
-        return true
-      }
-    }
-  }
+  fun shouldDispatchMediaToggle(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+    JioTVKeyBridge.shouldDispatchMediaToggle(nowElapsedMs)
 
   fun recordCrashAndCheckQuarantine(nowMs: Long = System.currentTimeMillis()): Boolean {
     synchronized(crashTimestamps) {
@@ -147,7 +128,11 @@ object JioTVPlaybackController {
   }
 
   fun attachSurface(token: Long, surfaceView: SurfaceView) {
-    activeViewToken.set(token)
+    while (true) {
+      val cur = activeViewToken.get()
+      if (token < cur) return
+      if (activeViewToken.compareAndSet(cur, token)) break
+    }
     currentSurfaceView = surfaceView
     exoPlayer?.setVideoSurfaceView(surfaceView)
   }
@@ -321,12 +306,51 @@ object JioTVPlaybackController {
   }
 
   private fun releaseCurrentDrmManager() {
-    val manager = currentDrmManager
+    // Media3 HlsMediaSource/DashMediaSource owns prepare()/release() lifecycle for managers
+    // supplied via setDrmSessionManagerProvider; only drop our local reference here to avoid
+    // double-release / -1 refcount errors on stopPlayback().
     currentDrmManager = null
-    if (manager != null && manager !== DrmSessionManager.DRM_UNSUPPORTED) {
-      manager.release()
-    }
     currentMediaDrm = null
+  }
+
+  fun setPlayWhenReady(play: Boolean): Boolean {
+    val player = exoPlayer ?: return false
+    player.playWhenReady = play
+    return true
+  }
+
+  fun setMuted(muted: Boolean): Boolean {
+    val player = exoPlayer ?: return false
+    player.volume = if (muted) 0f else 1f
+    return true
+  }
+
+  fun selectAudioLanguage(language: String?): Boolean {
+    val player = exoPlayer ?: return false
+    val builder = player.trackSelectionParameters.buildUpon()
+    if (language.isNullOrBlank()) {
+      builder.setPreferredAudioLanguage(null)
+    } else {
+      builder.setPreferredAudioLanguage(language)
+    }
+    player.trackSelectionParameters = builder.build()
+    return true
+  }
+
+  fun selectVideoQuality(maxHeightPx: Int): Boolean {
+    val player = exoPlayer ?: return false
+    val builder = player.trackSelectionParameters.buildUpon()
+    if (maxHeightPx <= 0) {
+      builder.clearVideoSizeConstraints()
+    } else {
+      builder.setMaxVideoSize(Int.MAX_VALUE, maxHeightPx)
+    }
+    player.trackSelectionParameters = builder.build()
+    return true
+  }
+
+  fun setCurrentChannelId(channelId: String?) {
+    currentChannelId = channelId
   }
 
   fun requestAudioFocus(context: Context, onFocusChange: (Int) -> Unit): Boolean {

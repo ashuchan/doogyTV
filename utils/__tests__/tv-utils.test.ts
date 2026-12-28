@@ -12,6 +12,10 @@ import {
   getGridColumns,
   getContentMaxWidth,
   getLayoutDirection,
+  TV_OVERSCAN_X,
+  TV_OVERSCAN_Y,
+  TV_COLORS,
+  TV_TYPOGRAPHY,
   TV_SIDEBAR_COLLAPSED_WIDTH,
   TV_SIDEBAR_EXPANDED_WIDTH
 } from "../tv-utils";
@@ -124,9 +128,16 @@ describe("tv-utils", () => {
   });
 
   describe("TV sidebar dimensions", () => {
-    it("uses compact Material-TV-aligned rail widths", () => {
-      expect(TV_SIDEBAR_COLLAPSED_WIDTH).toBe(64);
-      expect(TV_SIDEBAR_EXPANDED_WIDTH).toBe(208);
+    it("uses 5% overscan-aligned rail widths and explicit TV tokens", () => {
+      expect(TV_OVERSCAN_X).toBe(48);
+      expect(TV_OVERSCAN_Y).toBe(27);
+      expect(TV_SIDEBAR_COLLAPSED_WIDTH).toBe(96);
+      expect(TV_SIDEBAR_EXPANDED_WIDTH).toBe(240);
+      expect(TV_TYPOGRAPHY.minFloor).toBe(14);
+      expect(TV_TYPOGRAPHY.header).toBe(28);
+      expect(TV_TYPOGRAPHY.dialpadDigit).toBe(24);
+      expect(TV_COLORS.focusRing).toBe("#E0A138");
+      expect(TV_COLORS.jioBadge).toBe("#6AA6E8");
     });
   });
 

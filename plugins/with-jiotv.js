@@ -49,8 +49,8 @@ function upsertProguardBlock(existingContent) {
 function assertNoJioTvIntentScheme(manifest) {
   const apps = manifest?.manifest?.application ?? [];
   for (const app of apps) {
-    const activities = app.activity ?? [];
-    for (const act of activities) {
+    const entries = [...(app.activity ?? []), ...(app["activity-alias"] ?? [])];
+    for (const act of entries) {
       const filters = act["intent-filter"] ?? [];
       for (const filter of filters) {
         const datas = filter.data ?? [];
