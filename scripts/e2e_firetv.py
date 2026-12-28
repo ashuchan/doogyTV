@@ -578,13 +578,44 @@ LOGCAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def analyze_logcat(text: str) -> list[str]:
-    """Returns matched fatal/crash/ANR/uncaught-JS log lines."""
+    """Returns matched fatal/crash/ANR/uncaught-JS log lines.
+
+    Skips `FATAL EXCEPTION` blocks that originate strictly from ADB's
+    `com.android.commands.uiautomator` dump tool (e.g., transient
+    `UiAutomationService already registered!` collisions on API 28 Fire TV).
+    """
     issues: list[str] = []
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        matched_label: str | None = None
         for label, pattern in LOGCAT_PATTERNS:
             if pattern.search(line):
-                issues.append(f"[{label}] {line.strip()[:240]}")
+                matched_label = label
                 break
+        if not matched_label:
+            i += 1
+            continue
+
+        if matched_label in ("fatal-exception", "android-runtime-fatal"):
+            pid_match = re.search(r"AndroidRuntime\(\s*(\d+)\)", line)
+            if pid_match:
+                pid_tag = pid_match.group(0)
+                j = i + 1
+                while j < len(lines) and j < i + 40 and pid_tag in lines[j]:
+                    j += 1
+                block_text = "\n".join(lines[i:j])
+                if (
+                    "com.android.commands.uiautomator" in block_text
+                    and "UiAutomationService" in block_text
+                    and APP_PACKAGE not in block_text
+                ):
+                    i = j
+                    continue
+
+        issues.append(f"[{matched_label}] {line.strip()[:240]}")
+        i += 1
     return issues
 
 
@@ -784,14 +815,17 @@ class AdbClient:
             time.sleep(wait_s)
 
     def dismiss_ime(self, wait_s: float = 0.45) -> bool:
-        """Closes Fire TV / Android soft keyboard only if currently shown."""
+        """Closes Fire TV / Android soft keyboard only if currently shown (max 2 attempts)."""
         if self.dry_run:
             return False
-        ime_out = self.shell("dumpsys", "input_method", timeout=15)
-        if "mInputShown=true" in ime_out:
+        dismissed = False
+        for _ in range(2):
+            ime_out = self.shell("dumpsys", "input_method", timeout=15)
+            if "mInputShown=true" not in ime_out:
+                break
             self.key(KEY_BACK, wait_s=wait_s)
-            return True
-        return False
+            dismissed = True
+        return dismissed
 
     def capture_screen(
         self, name: str, decode: bool = True
@@ -826,18 +860,25 @@ class AdbClient:
                     return extract_texts_from_layout_json(res.stdout)
                 except (ValueError, json.JSONDecodeError):
                     pass
+            # Disable failing/incompatible android CLI so subsequent calls avoid UiAutomation collisions
+            self.android_cli = None
         try:
-            self.adb("shell", "rm", "-f", REMOTE_UI_DUMP, timeout=10)
-            dump_res = self.adb("shell", "uiautomator", "dump", REMOTE_UI_DUMP, timeout=20)
-            dump_out = f"{dump_res.stdout or ''}{dump_res.stderr or ''}".lower()
-            if dump_res.returncode != 0 or "error" in dump_out or "killed" in dump_out:
-                return []
-            res = self.adb("exec-out", "cat", REMOTE_UI_DUMP, timeout=20)
-            if res.returncode == 0 and res.stdout:
-                try:
-                    return extract_texts_from_uiautomator_xml(res.stdout)
-                except ET.ParseError:
+            for attempt in range(2):
+                self.adb("shell", "rm", "-f", REMOTE_UI_DUMP, timeout=10)
+                dump_res = self.adb("shell", "uiautomator", "dump", REMOTE_UI_DUMP, timeout=20)
+                dump_out = f"{dump_res.stdout or ''}{dump_res.stderr or ''}".lower()
+                if dump_res.returncode != 0 or "error" in dump_out or "killed" in dump_out:
+                    if attempt == 0 and ("already registered" in dump_out or "killed" in dump_out):
+                        time.sleep(0.6)
+                        continue
                     return []
+                res = self.adb("exec-out", "cat", REMOTE_UI_DUMP, timeout=20)
+                if res.returncode == 0 and res.stdout:
+                    try:
+                        return extract_texts_from_uiautomator_xml(res.stdout)
+                    except ET.ParseError:
+                        return []
+                return []
             return []
         finally:
             self.adb("shell", "rm", "-f", REMOTE_UI_DUMP, timeout=10)
@@ -1249,7 +1290,7 @@ def run_phase_5(client: AdbClient, results: list[CheckResult]) -> None:
     client.input_text("  news  ")
     client.dismiss_ime()
     if not client.dry_run:
-        time.sleep(0.6)
+        time.sleep(0.85)
     client.key(KEY_DOWN, wait_s=0.45)  # Focus first search result
     s_res, _ = client.capture_screen("p5_search_results", decode=False)
     res_texts = client.dump_texts()
@@ -1271,7 +1312,7 @@ def run_phase_5(client: AdbClient, results: list[CheckResult]) -> None:
     client.input_text("zzzznomatch999")
     client.dismiss_ime()
     if not client.dry_run:
-        time.sleep(0.6)
+        time.sleep(0.85)
     client.key(KEY_DOWN, wait_s=0.35)
     client.key(KEY_CENTER, wait_s=0.5)
     empty_path, _ = client.capture_screen("p5_search_cleared", decode=False)
@@ -1474,7 +1515,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--out-dir", help="Directory for screenshots, logs, and reports.")
     parser.add_argument("--adb", help="Explicit path to adb binary.")
-    parser.add_argument("--android-cli", help="Explicit path to android CLI binary.")
+    parser.add_argument(
+        "--android-cli",
+        help="Opt-in path to android CLI binary for layout dumps (default uses adb uiautomator dump to avoid API 28 UiAutomationService collisions).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Plan checks without touching a device.")
     return parser
 
@@ -1514,7 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
             print("ERROR: adb not found. Pass --adb <path> or install Android platform-tools.", file=sys.stderr)
             return 2
 
-    android_cli = find_android_cli(args.android_cli)
+    android_cli = find_android_cli(args.android_cli) if args.android_cli else None
     ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = Path(args.out_dir) if args.out_dir else (repo_root / "e2e-artifacts" / ts)
 

@@ -88,6 +88,16 @@ export default function SearchScreen() {
     };
   }, [searchQuery, performSearch]);
 
+  useEffect(() => {
+    if (!isTV) return undefined;
+    const sub = Keyboard.addListener("keyboardDidHide", () => {
+      inputRef.current?.blur();
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isTV]);
+
   const hasQuery = searchQuery.trim().length > 0;
 
   useEffect(() => {
@@ -150,6 +160,10 @@ export default function SearchScreen() {
     },
     onDown: () => {
       if (focusSlot === "input" || focusSlot === "clear") {
+        if (focusSlot === "input") {
+          inputRef.current?.blur();
+          Keyboard.dismiss();
+        }
         if (searchResults.length > 0) {
           setFocusSlot(0);
           scrollToResult(0);
@@ -280,10 +294,12 @@ export default function SearchScreen() {
             value={searchQuery}
             onChangeText={setSearchQuery}
             autoCapitalize="none"
-            keyboardType="web-search"
+            keyboardType="default"
             returnKeyType="search"
+            enterKeyHint="search"
             disableFullscreenUI={true}
             blurOnSubmit={true}
+            submitBehavior="blurAndSubmit"
             onSubmitEditing={() => {
               inputRef.current?.blur();
               Keyboard.dismiss();

@@ -177,6 +177,46 @@ describe("SearchScreen", () => {
     expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
   });
 
+  it("uses search IME props and blurs input on keyboardDidHide and Down on TV", () => {
+    const { Keyboard } = require("react-native");
+    let hideHandler: (() => void) | null = null;
+    const removeMock = jest.fn();
+    const addListenerSpy = jest.spyOn(Keyboard, "addListener").mockImplementation((...args: any[]) => {
+      if (args[0] === "keyboardDidHide") {
+        hideHandler = args[1];
+        return { remove: removeMock };
+      }
+      return { remove: jest.fn() };
+    });
+    const dismissSpy = jest.spyOn(Keyboard, "dismiss");
+
+    try {
+      const { getByPlaceholderText, unmount } = render(<SearchScreen />);
+      const input = getByPlaceholderText("Search channels...");
+
+      expect(input.props.keyboardType).toBe("default");
+      expect(input.props.returnKeyType).toBe("search");
+      expect(input.props.enterKeyHint).toBe("search");
+      expect(input.props.blurOnSubmit).toBe(true);
+      expect(input.props.submitBehavior).toBe("blurAndSubmit");
+      expect(hideHandler).not.toBeNull();
+
+      act(() => {
+        hideHandler?.();
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      expect(dismissSpy).toHaveBeenCalled();
+
+      unmount();
+      expect(removeMock).toHaveBeenCalledTimes(1);
+    } finally {
+      addListenerSpy.mockRestore();
+      dismissSpy.mockRestore();
+    }
+  });
+
   it("dismisses keyboard on search submitEditing and opens context menu on TV Menu key", () => {
     const { Keyboard } = require("react-native");
     const dismissSpy = jest.spyOn(Keyboard, "dismiss");
