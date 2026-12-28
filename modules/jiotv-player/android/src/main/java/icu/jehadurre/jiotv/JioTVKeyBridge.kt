@@ -10,6 +10,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 interface SecureScreenHost {
   fun setSecureScreen(enabled: Boolean)
+  fun clearSecureScreen() {
+    setSecureScreen(false)
+  }
 }
 
 /**

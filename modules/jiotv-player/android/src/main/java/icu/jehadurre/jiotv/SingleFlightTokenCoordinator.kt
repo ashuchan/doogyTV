@@ -109,13 +109,26 @@ class SingleFlightTokenCoordinator(
 
   fun advanceZapGeneration(): Long {
     val next = zapGeneration.incrementAndGet()
+    cancelFlightsBefore(next)
+    return next
+  }
+
+  fun advanceZapGenerationIfCurrent(expectedGen: Long): Long? {
+    val next = expectedGen + 1L
+    if (!zapGeneration.compareAndSet(expectedGen, next)) {
+      return null
+    }
+    cancelFlightsBefore(next)
+    return next
+  }
+
+  private fun cancelFlightsBefore(next: Long) {
     inFlight.entries.toList().forEach { (key, flight) ->
       if (key.zapGeneration < next) {
         inFlight.remove(key, flight)
         flight.deferred.cancel()
       }
     }
-    return next
   }
 
   fun clearAllStreams() {

@@ -303,4 +303,27 @@ describe("HomeScreen integration tests", () => {
     const emptyView = render(<HomeScreen />);
     expect(emptyView.getByText("Featured Channels")).toBeTruthy();
   });
+
+  it("resolves orphaned jiotv entries in Continue Watching without dropping them", () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    useJioTVStore.setState({ channelById: {} });
+    useRecentlyWatchedStore.setState({ recentlyWatched: ["jiotv:555"] });
+    usePlaylistStore.setState({
+      loading: false,
+      error: null,
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "http://example.com/p.m3u",
+          channels: [{ id: "c1", name: "Channel Alpha", url: "http://example.com/1.m3u8", category: "News" }],
+          lastUpdated: 1,
+        },
+      ],
+    });
+
+    const { getByText } = render(<HomeScreen />);
+    expect(getByText("Continue Watching")).toBeTruthy();
+    expect(getByText("JioTV Channel #555")).toBeTruthy();
+  });
 });

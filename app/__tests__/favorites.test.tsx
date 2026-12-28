@@ -159,4 +159,19 @@ describe("FavoritesScreen", () => {
     });
     expect(getByText(/Press Menu on any channel card/)).toBeTruthy();
   });
+
+  it("renders orphaned jiotv favorites non-destructively and routes OK to Settings", () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    useJioTVStore.setState({ channelById: {} });
+    useFavoritesStore.setState({ favorites: ["jiotv:143"] });
+
+    const { getByText } = render(<FavoritesScreen />);
+    expect(getByText("JioTV Channel #143")).toBeTruthy();
+    expect(getByText(/JioTV unavailable/)).toBeTruthy();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/settings");
+  });
 });

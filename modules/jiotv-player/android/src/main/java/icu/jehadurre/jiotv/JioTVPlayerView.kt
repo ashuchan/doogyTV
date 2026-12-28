@@ -18,7 +18,7 @@ import expo.modules.kotlin.views.ExpoView
 class JioTVPlayerView(
   context: Context,
   appContext: AppContext
-) : ExpoView(context, appContext), SurfaceHolder.Callback {
+) : ExpoView(context, appContext), SurfaceHolder.Callback, JioTVEventSink {
 
   override val shouldUseAndroidLayout: Boolean = true
 
@@ -41,12 +41,19 @@ class JioTVPlayerView(
 
   var channelId: String? = null
   var isMuted: Boolean = false
+    set(value) {
+      field = value
+      if (isActive) {
+        JioTVPlaybackController.setMuted(value)
+      }
+    }
   var resizeMode: String = "contain"
   var isActive: Boolean = false
     set(value) {
       field = value
       if (value) {
-        JioTVPlaybackController.attachSurface(viewToken, surfaceView)
+        JioTVPlaybackController.setMuted(isMuted)
+        JioTVPlaybackController.attachSurface(viewToken, surfaceView, this)
       } else {
         JioTVPlaybackController.detachSurface(viewToken, surfaceView)
       }
@@ -63,7 +70,8 @@ class JioTVPlayerView(
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     if (isActive) {
-      JioTVPlaybackController.attachSurface(viewToken, surfaceView)
+      JioTVPlaybackController.setMuted(isMuted)
+      JioTVPlaybackController.attachSurface(viewToken, surfaceView, this)
     }
   }
 
@@ -79,7 +87,8 @@ class JioTVPlayerView(
 
   override fun surfaceCreated(holder: SurfaceHolder) {
     if (isActive) {
-      JioTVPlaybackController.attachSurface(viewToken, surfaceView)
+      JioTVPlaybackController.setMuted(isMuted)
+      JioTVPlaybackController.attachSurface(viewToken, surfaceView, this)
     }
   }
 
@@ -91,19 +100,19 @@ class JioTVPlayerView(
     JioTVPlaybackController.detachSurface(viewToken, surfaceView)
   }
 
-  internal fun emitPlaybackState(state: String, isPlaying: Boolean) {
+  override fun emitPlaybackState(state: String, isPlaying: Boolean) {
     onPlaybackState(mapOf("state" to state, "isPlaying" to isPlaying))
   }
 
-  internal fun emitError(code: JioErrorCode) {
+  override fun emitError(code: JioErrorCode) {
     onError(mapOf("code" to code.name, "message" to code.safeMessage))
   }
 
-  internal fun emitFirstFrame() {
+  override fun emitFirstFrame() {
     onFirstFrame(mapOf("ready" to true))
   }
 
-  internal fun emitTrackInfo(audioTracks: List<Map<String, String>>, videoQualities: List<Map<String, Any>>) {
+  override fun emitTrackInfo(audioTracks: List<Map<String, String>>, videoQualities: List<Map<String, Any>>) {
     onTrackInfo(mapOf("audioTracks" to audioTracks, "videoQualities" to videoQualities))
   }
 }

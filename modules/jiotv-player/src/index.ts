@@ -56,6 +56,8 @@ export interface JioTVAdapter {
   getEpg(channelId: string): Promise<JioEpgResponse>;
   refreshEpg(channelId: string): Promise<JioEpgResponse>;
   tuneChannel(channelId: string): Promise<boolean>;
+  tunePreview(channelId: string): Promise<boolean>;
+  stopPreview(channelId: string): Promise<boolean>;
   stopPlayback(): Promise<boolean>;
   getDiagnostics(): Promise<JioDiagnosticsSnapshot>;
   resetQuarantine(): Promise<boolean>;
@@ -67,10 +69,16 @@ export interface JioTVAdapter {
   ): { remove(): void };
 }
 
+function getOptionalNativeBinding(): JioTVNativeBinding | null {
+  try {
+    return requireOptionalNativeModule<JioTVNativeBinding>("JioTVPlayer") ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createJioTVAdapter(
-  nativeBinding: JioTVNativeBinding | null = requireOptionalNativeModule<JioTVNativeBinding>(
-    "JioTVPlayer"
-  )
+  nativeBinding: JioTVNativeBinding | null = getOptionalNativeBinding()
 ): JioTVAdapter {
   if (!nativeBinding) {
     return {
@@ -99,6 +107,8 @@ export function createJioTVAdapter(
       getEpg: async () => ({ isStale: true, programs: [] }),
       refreshEpg: async () => ({ isStale: true, programs: [] }),
       tuneChannel: async () => false,
+      tunePreview: async () => false,
+      stopPreview: async () => false,
       stopPlayback: async () => false,
       getDiagnostics: async () => ({ events: [], counters: {} }),
       resetQuarantine: async () => false,
@@ -131,6 +141,8 @@ export function createJioTVAdapter(
     getEpg: (channelId) => nativeBinding.getEpg(channelId),
     refreshEpg: (channelId) => nativeBinding.refreshEpg(channelId),
     tuneChannel: (channelId) => nativeBinding.tuneChannel(channelId),
+    tunePreview: (channelId) => nativeBinding.tunePreview(channelId),
+    stopPreview: (channelId) => nativeBinding.stopPreview(channelId),
     stopPlayback: () => nativeBinding.stopPlayback(),
     getDiagnostics: () => nativeBinding.getDiagnostics(),
     resetQuarantine: () => nativeBinding.resetQuarantine(),
