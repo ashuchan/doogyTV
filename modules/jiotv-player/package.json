@@ -1,0 +1,11 @@
+{
+  "name": "jiotv-player",
+  "version": "1.0.0",
+  "description": "Isolated AndroidX Media3 1.5.1 + Keystore-backed JioTV player module for doggyTV",
+  "main": "src/index.ts",
+  "peerDependencies": {
+    "expo": "*",
+    "expo-modules-core": "*",
+    "react": "*"
+  }
+}

@@ -12,3 +12,16 @@
 -keep class com.facebook.react.turbomodule.** { *; }
 
 # Add any project specific keep options here:
+
+# BEGIN JIOTV_KEEP
+# Keep Expo Modules API entry points & DSL-reflected module/view classes
+-keep class icu.jehadurre.jiotv.JioTVModule { *; }
+-keep class icu.jehadurre.jiotv.JioTVPlayerView { *; }
+-keep class icu.jehadurre.jiotv.JioTVPlaybackController { public *; }
+-keepclassmembers class icu.jehadurre.jiotv.JioErrorCode { *; }
+-keepclassmembers class icu.jehadurre.jiotv.JioDiagEventCode { *; }
+# Keep Media3 DRM callback & load-error policy subclasses
+-keep class icu.jehadurre.jiotv.JioMediaDrmCallback { *; }
+-keep class icu.jehadurre.jiotv.JioLoadErrorHandlingPolicy { *; }
+-keep class icu.jehadurre.jiotv.JioHttpDataSource { *; }
+# END JIOTV_KEEP
