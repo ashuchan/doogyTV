@@ -264,6 +264,48 @@ class JioTVCacheDb(
     return out
   }
 
+  fun listChannels(
+    category: String? = null,
+    language: String? = null,
+    limit: Int = MAX_CATALOG_PAGE,
+    offset: Int = 0
+  ): List<JioCatalogChannel> {
+    val safeLimit = limit.coerceIn(1, MAX_CATALOG_PAGE)
+    val safeOffset = offset.coerceAtLeast(0)
+    val clauses = ArrayList<String>(2)
+    val args = ArrayList<String>(4)
+    if (!category.isNullOrBlank()) {
+      clauses.add("category_norm = ?")
+      args.add(category.trim().lowercase())
+    }
+    if (!language.isNullOrBlank()) {
+      clauses.add("LOWER(language) = ?")
+      args.add(language.trim().lowercase())
+    }
+    val where = if (clauses.isEmpty()) "" else " WHERE ${clauses.joinToString(" AND ")}"
+    args.add(safeLimit.toString())
+    args.add(safeOffset.toString())
+    val sql = "SELECT channel_id, name, category, language, logo_url, is_hd, drm_type, updated_epoch_ms FROM channels$where ORDER BY name_norm LIMIT ? OFFSET ?"
+    val out = ArrayList<JioCatalogChannel>()
+    readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
+      while (c.moveToNext()) {
+        out.add(
+          JioCatalogChannel(
+            channelId = c.getString(0),
+            name = c.getString(1),
+            category = c.getString(2),
+            language = c.getString(3),
+            logoUrl = c.getString(4),
+            isHd = c.getInt(5) != 0,
+            drmType = runCatching { JioDrmType.valueOf(c.getString(6)) }.getOrDefault(JioDrmType.NONE),
+            updatedEpochMs = c.getLong(7)
+          )
+        )
+      }
+    }
+    return out
+  }
+
   fun channelCount(): Int =
     readableDatabase.rawQuery("SELECT COUNT(*) FROM channels", null).use { c ->
       if (c.moveToFirst()) c.getInt(0) else 0
@@ -360,6 +402,7 @@ class JioTVCacheDb(
     const val MIN_CATALOG_CHANNELS = 50
     const val DEFAULT_SEARCH_LIMIT = 50
     const val MAX_SEARCH_LIMIT = 50
+    const val MAX_CATALOG_PAGE = 1500
     const val PAST_RETENTION_MS = 2L * 3_600_000L
     const val STANDARD_LOOKAHEAD_MS = 48L * 3_600_000L
     const val LOW_RAM_LOOKAHEAD_MS = 24L * 3_600_000L

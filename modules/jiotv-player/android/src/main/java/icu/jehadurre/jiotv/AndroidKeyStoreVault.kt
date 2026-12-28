@@ -183,8 +183,11 @@ class AndroidKeyStoreVault(
     }
     return try {
       val plain = serializeTokens(tokens)
-      val encrypted = crypto.encrypt(plain, aad())
-      plain.fill(0)
+      val encrypted = try {
+        crypto.encrypt(plain, aad())
+      } finally {
+        plain.fill(0)
+      }
       val envelope = JSONObject().apply {
         put("schemaVersion", SCHEMA_VERSION)
         put("iv", Base64.encodeToString(encrypted.iv, Base64.NO_WRAP))

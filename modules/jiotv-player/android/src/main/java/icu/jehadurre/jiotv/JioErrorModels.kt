@@ -12,6 +12,7 @@ enum class JioErrorCode(val safeMessage: String) {
   JIO_AUTH_INVALID_PHONE("Enter a valid 10-digit Indian mobile number."),
   JIO_REAUTH_REQUIRED("Your JioTV session expired. Please sign in again."),
   JIO_PLAN_3012("This channel is not included in your JioTV plan."),
+  JIO_GEO_BLOCKED("JioTV is only available on Indian networks."),
   JIO_RATE_LIMITED_429("JioTV is busy right now. Please wait a moment and try again."),
   JIO_INSECURE_TRANSPORT("Blocked an insecure or disallowed network redirect."),
   JIO_DRM_UNSUPPORTED("This device does not support DRM playback for this channel."),

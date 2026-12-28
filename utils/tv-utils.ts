@@ -92,10 +92,37 @@ export function getTVFocusProperties(isDefault: boolean = false) {
   return {};
 }
 
+export const TV_OVERSCAN_X = 48;
+export const TV_OVERSCAN_Y = 27;
+/** @deprecated Use TV_OVERSCAN_X */
 export const TV_SAFE_MARGIN_X = 40;
+/** @deprecated Use TV_OVERSCAN_Y */
 export const TV_SAFE_MARGIN_Y = 24;
-export const TV_SIDEBAR_COLLAPSED_WIDTH = 64;
-export const TV_SIDEBAR_EXPANDED_WIDTH = 208;
+export const TV_SIDEBAR_COLLAPSED_WIDTH = 96;
+export const TV_SIDEBAR_EXPANDED_WIDTH = 240;
+
+export const TV_COLORS = {
+  canvas: "#12131C",
+  panel: "#1B1C2A",
+  chip: "#222436",
+  text: "#E6E2DC",
+  textSecondary: "#9D9791",
+  focusRing: "#E0A138",
+  jioBadge: "#6AA6E8",
+  error: "#E86E6E",
+  success: "#459A49",
+  accent: "#D96B78",
+} as const;
+
+export const TV_TYPOGRAPHY = {
+  header: 28,
+  sectionTitle: 22,
+  body: 18,
+  row: 17,
+  epg: 15,
+  minFloor: 14,
+  dialpadDigit: 24,
+} as const;
 
 // Zero-blur single-pass focus stroke definition
 export const tvFocusStroke = {

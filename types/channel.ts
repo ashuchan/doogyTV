@@ -9,4 +9,12 @@ export interface Channel {
   tvgName?: string;
   tvgLogo?: string;
   isLive?: boolean;
+  source?: "iptv" | "jiotv";
+  channelNumber?: number;
+  language?: string;
+  languages?: string[];
+  isHD?: boolean;
+  entitlement?: "free" | "plan_blocked";
+  drmType?: string;
+  isOrphanedJioTV?: boolean;
 }

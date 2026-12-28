@@ -48,7 +48,11 @@ class JioMediaDrmCallback(
     } catch (e: Exception) {
       throw wrapException(Uri.EMPTY, JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT, cause = e))
     }
-    val host = JioUrlSecurity.normalizeAndValidateHost(parsedUri.host)
+    val host = try {
+      JioUrlSecurity.normalizeAndValidateHost(parsedUri.host)
+    } catch (e: JioCodedException) {
+      throw wrapException(Uri.parse(defaultUrl), e)
+    }
     if (!JioUrlSecurity.isHostAllowlisted(host, provisioningAllowedHosts)) {
       throw wrapException(
         Uri.parse(defaultUrl),
@@ -80,7 +84,11 @@ class JioMediaDrmCallback(
     } catch (e: Exception) {
       throw wrapException(Uri.EMPTY, JioCodedException(JioErrorCode.JIO_INSECURE_TRANSPORT, cause = e))
     }
-    val host = JioUrlSecurity.normalizeAndValidateHost(parsedUri.host)
+    val host = try {
+      JioUrlSecurity.normalizeAndValidateHost(parsedUri.host)
+    } catch (e: JioCodedException) {
+      throw wrapException(Uri.parse(licenseUrl), e)
+    }
     if (!JioUrlSecurity.isHostAllowlisted(host, licenseAllowedHosts)) {
       throw wrapException(
         Uri.parse(licenseUrl),

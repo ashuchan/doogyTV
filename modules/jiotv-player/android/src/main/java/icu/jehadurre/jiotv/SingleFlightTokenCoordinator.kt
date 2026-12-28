@@ -1,5 +1,6 @@
 package icu.jehadurre.jiotv
 
+import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,39 @@ class InMemoryOtpThrottleStore : OtpThrottleStore {
 }
 
 /**
+ * SharedPreferences-backed OTP throttle and 3012 channel-block store so cooldowns
+ * and attempt caps survive app restarts and process death.
+ */
+class SharedPrefsOtpThrottleStore(context: Context) : OtpThrottleStore {
+  private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+  override fun readLong(key: String, default: Long): Long = prefs.getLong(key, default)
+  override fun writeLong(key: String, value: Long) { prefs.edit().putLong(key, value).apply() }
+  override fun readInt(key: String, default: Int): Int = prefs.getInt(key, default)
+  override fun writeInt(key: String, value: Int) { prefs.edit().putInt(key, value).apply() }
+
+  override fun addBlockedChannel(channelId: String) {
+    synchronized(this) {
+      val next = HashSet(prefs.getStringSet(KEY_BLOCKED_CHANNELS, emptySet()).orEmpty())
+      next.add(channelId)
+      prefs.edit().putStringSet(KEY_BLOCKED_CHANNELS, next).apply()
+    }
+  }
+
+  override fun isChannelBlocked(channelId: String): Boolean =
+    prefs.getStringSet(KEY_BLOCKED_CHANNELS, emptySet()).orEmpty().contains(channelId)
+
+  override fun clearBlockedChannels() {
+    prefs.edit().remove(KEY_BLOCKED_CHANNELS).apply()
+  }
+
+  companion object {
+    const val PREFS_NAME = "doggytv_jiotv_throttle"
+    private const val KEY_BLOCKED_CHANNELS = "blocked_3012_channels"
+  }
+}
+
+/**
  * Coordinates single-flight stream token renewal, monotonic server-Date TTL anchoring,
  * sessionEpoch-fenced vault writes, interruptible sync-to-async bridging for Media3 threads,
  * persisted OTP send cooldowns/attempt caps, and 3012 fail-fast markers.
@@ -65,9 +99,11 @@ class SingleFlightTokenCoordinator(
 
   private val streamCache = ConcurrentHashMap<String, JioStreamDescriptor>()
   private val inFlight = ConcurrentHashMap<FlightKey, InFlight>()
+  private val authRefreshWindowByChannel = ConcurrentHashMap<String, ArrayDeque<Long>>()
   private val rateLimitedUntilElapsedMs = AtomicLong(0L)
   private val zapGeneration = AtomicLong(0L)
   private val refreshLock = Any()
+  private val otpLock = Any()
 
   fun currentZapGeneration(): Long = zapGeneration.get()
 
@@ -85,6 +121,7 @@ class SingleFlightTokenCoordinator(
   fun clearAllStreams() {
     advanceZapGeneration()
     streamCache.clear()
+    authRefreshWindowByChannel.clear()
   }
 
   fun invalidateChannel(channelId: String) {
@@ -208,19 +245,40 @@ class SingleFlightTokenCoordinator(
     }
   }
 
+  private fun allowAuthRefreshForChannel(channelId: String): Boolean {
+    val now = elapsedRealtimeMs()
+    val deque = authRefreshWindowByChannel.getOrPut(channelId) { ArrayDeque() }
+    synchronized(deque) {
+      while (deque.isNotEmpty() && now - deque.first() > AUTH_REFRESH_WINDOW_MS) {
+        deque.removeFirst()
+      }
+      if (deque.size >= MAX_AUTH_REFRESHES_PER_CHANNEL) {
+        return false
+      }
+      deque.addLast(now)
+      return true
+    }
+  }
+
+  private fun cacheAndReturnIfCurrentEpoch(
+    channelId: String,
+    fresh: JioStreamDescriptor,
+    startEpoch: Long
+  ): JioStreamDescriptor {
+    if (vault.currentEpoch() == startEpoch) {
+      val anchored = fresh.copy(sessionEpoch = startEpoch)
+      streamCache[channelId] = anchored
+      return anchored
+    }
+    throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+  }
+
   private fun fetchStreamInternal(channelId: String, startEpoch: Long): JioStreamDescriptor {
     val tokens = vault.getCachedTokens() ?: vault.load()
       ?: throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
 
     return try {
-      val fresh = streamFetcher(channelId, tokens)
-      if (vault.currentEpoch() == startEpoch) {
-        val anchored = fresh.copy(sessionEpoch = startEpoch)
-        streamCache[channelId] = anchored
-        anchored
-      } else {
-        throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
-      }
+      cacheAndReturnIfCurrentEpoch(channelId, streamFetcher(channelId, tokens), startEpoch)
     } catch (pb: JioPlanBlockedException) {
       throttleStore.addBlockedChannel(channelId)
       diagnostics.record(JioDiagEventCode.PLAN_3012, channelId = channelId, errorEnum = JioErrorCode.JIO_PLAN_3012)
@@ -228,6 +286,36 @@ class SingleFlightTokenCoordinator(
     } catch (rl: JioRateLimitedException) {
       recordRateLimit(rl.retryAfterMs)
       throw rl
+    } catch (e: JioCodedException) {
+      if (e.code != JioErrorCode.JIO_REAUTH_REQUIRED) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = e.code)
+        throw e
+      }
+      if (vault.currentEpoch() != startEpoch || !allowAuthRefreshForChannel(channelId)) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_REAUTH_REQUIRED)
+        throw e
+      }
+      val refreshedOk = refreshSessionBlocking()
+      if (!refreshedOk || vault.currentEpoch() != startEpoch) {
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_REAUTH_REQUIRED)
+        throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+      }
+      val refreshedTokens = vault.getCachedTokens() ?: vault.load()
+        ?: throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
+      try {
+        cacheAndReturnIfCurrentEpoch(channelId, streamFetcher(channelId, refreshedTokens), startEpoch)
+      } catch (pb: JioPlanBlockedException) {
+        throttleStore.addBlockedChannel(channelId)
+        diagnostics.record(JioDiagEventCode.PLAN_3012, channelId = channelId, errorEnum = JioErrorCode.JIO_PLAN_3012)
+        throw pb
+      } catch (rl: JioRateLimitedException) {
+        recordRateLimit(rl.retryAfterMs)
+        throw rl
+      } catch (retryErr: Exception) {
+        val errCode = (retryErr as? JioCodedException)?.code ?: JioErrorCode.JIO_NETWORK_ERROR
+        diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = errCode)
+        throw retryErr
+      }
     } catch (e: Exception) {
       diagnostics.record(JioDiagEventCode.TOKEN_REFRESH_FAIL, channelId = channelId, errorEnum = JioErrorCode.JIO_NETWORK_ERROR)
       throw e
@@ -255,7 +343,7 @@ class SingleFlightTokenCoordinator(
 
   // ---- OTP Send Cooldown & Verify Attempt Cap (Persisted, Clock-Rollback Resistant) ----
 
-  fun remainingOtpCooldownSec(): Int {
+  fun remainingOtpCooldownSec(): Int = synchronized(otpLock) {
     val nowWall = wallClockMs()
     val nowElapsed = elapsedRealtimeMs()
     val lastWall = throttleStore.readLong(KEY_LAST_CHECK_WALL, 0L)
@@ -272,10 +360,10 @@ class SingleFlightTokenCoordinator(
     throttleStore.writeLong(KEY_LAST_CHECK_ELAPSED, nowElapsed)
 
     val remMs = nextAllowedWall - effectiveNow
-    return if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
+    if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
   }
 
-  fun recordOtpSend(): Int {
+  fun recordOtpSend(): Int = synchronized(otpLock) {
     val rem = remainingOtpCooldownSec()
     if (rem > 0) {
       throw JioCodedException(JioErrorCode.JIO_AUTH_OTP_COOLDOWN)
@@ -292,10 +380,10 @@ class SingleFlightTokenCoordinator(
     val cooldownMs = if (sendsInWindow >= OTP_ESCALATION_COUNT) OTP_ESCALATED_COOLDOWN_MS else OTP_BASE_COOLDOWN_MS
     throttleStore.writeLong(KEY_OTP_NEXT_ALLOWED_WALL, nowWall + cooldownMs)
     throttleStore.writeInt(KEY_OTP_VERIFY_ATTEMPTS, 0)
-    return (cooldownMs / 1000L).toInt()
+    (cooldownMs / 1000L).toInt()
   }
 
-  fun verifyOtpWithCap(otpChars: CharArray, verifier: (CharArray) -> JioAuthTokens?): JioAuthTokens {
+  fun verifyOtpWithCap(otpChars: CharArray, verifier: (CharArray) -> JioAuthTokens?): JioAuthTokens = synchronized(otpLock) {
     val startEpoch = vault.currentEpoch()
     try {
       val attempts = throttleStore.readInt(KEY_OTP_VERIFY_ATTEMPTS, 0)
@@ -316,7 +404,7 @@ class SingleFlightTokenCoordinator(
       }
       throttleStore.writeInt(KEY_OTP_VERIFY_ATTEMPTS, 0)
       throttleStore.clearBlockedChannels()
-      return tokens
+      tokens
     } finally {
       otpChars.fill('\u0000')
     }
@@ -345,6 +433,8 @@ class SingleFlightTokenCoordinator(
     const val MAX_TTL_MS = 120_000L
     const val MIN_RETRY_AFTER_MS = 2_000L
     const val MAX_RETRY_AFTER_MS = 30_000L
+    const val AUTH_REFRESH_WINDOW_MS = 60_000L
+    const val MAX_AUTH_REFRESHES_PER_CHANNEL = 2
 
     const val OTP_BASE_COOLDOWN_MS = 60_000L
     const val OTP_ESCALATED_COOLDOWN_MS = 5L * 60_000L

@@ -66,6 +66,27 @@ describe("plugins/with-jiotv", () => {
     expect(() => applyJioTvManifest(manifest)).toThrow(/jiotv/i);
   });
 
+  it("throws if a forbidden jiotv intent-filter scheme is present on an activity-alias", () => {
+    const manifest = {
+      manifest: {
+        "uses-permission": [],
+        application: [
+          {
+            $: {},
+            "activity-alias": [
+              {
+                "intent-filter": [
+                  { data: [{ $: { "android:scheme": "JIOTV" } }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(() => assertNoJioTvIntentScheme(manifest)).toThrow(/jiotv/i);
+  });
+
   it("upserts ProGuard block idempotently without duplicating rules", () => {
     const base = "# base rules\n-keep class com.example.Foo { *; }\n";
     const once = upsertProguardBlock(base);
