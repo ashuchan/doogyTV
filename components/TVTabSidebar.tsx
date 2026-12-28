@@ -238,7 +238,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 }}
               >
                 <View style={[styles.navItemContent, !isExpanded && styles.navItemContentCollapsed]}>
-                  <Icon size={24} color={itemHighlightColor} />
+                  <Icon size={20} color={itemHighlightColor} />
                   {isExpanded && (
                     <Animated.Text
                       style={[
@@ -285,35 +285,35 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 100,
     paddingVertical: TV_SAFE_MARGIN_Y,
-    paddingLeft: 14,
+    paddingLeft: 16,
     alignItems: "stretch",
     overflow: "visible",
   },
   logoContainer: {
-    height: 52,
+    height: 40,
     width: "100%",
     justifyContent: "center",
     alignItems: "flex-start",
-    paddingHorizontal: 10,
-    marginBottom: 24,
+    paddingHorizontal: 8,
+    marginBottom: 14,
   },
   logoText: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "bold",
     letterSpacing: 0.5,
   },
   navItemsContainer: {
     flex: 1,
     width: "100%",
-    paddingHorizontal: 6,
-    gap: 12,
+    paddingHorizontal: 4,
+    gap: 8,
     overflow: "visible",
   },
   navItem: {
     width: "100%",
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
     justifyContent: "center",
   },
   navItemCollapsed: {
@@ -328,9 +328,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   navLabel: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "600",
-    marginLeft: 14,
+    marginLeft: 12,
     flexShrink: 1,
   },
 });

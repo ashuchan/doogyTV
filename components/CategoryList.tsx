@@ -83,7 +83,7 @@ function CategoryListInner({
     <View
       style={[
         styles.container,
-        isTV && isLandscape && { marginBottom: getSpacing(14) },
+        isTV && isLandscape && { marginBottom: 10 },
       ]}
     >
       <Text
@@ -91,8 +91,8 @@ function CategoryListInner({
           styles.title,
           {
             color: colors.text,
-            fontSize: isTV || isLarge ? getFontSize(20) : 18,
-            marginBottom: isTV || isLarge ? 6 : 8,
+            fontSize: isTV || isLarge ? getFontSize(18) : 18,
+            marginBottom: isTV || isLarge ? 4 : 8,
           },
         ]}
       >
@@ -130,16 +130,16 @@ export const CategoryList = React.memo(CategoryListInner);
 
 const styles = StyleSheet.create({
   container: {
-    marginBottom: 20,
+    marginBottom: 16,
   },
   title: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: "bold",
-    marginBottom: 8,
-    paddingHorizontal: 10,
+    marginBottom: 6,
+    paddingHorizontal: 8,
   },
   listContent: {
-    paddingVertical: 12,
-    paddingHorizontal: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
   },
 });

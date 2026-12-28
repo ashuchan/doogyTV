@@ -11,7 +11,9 @@ import {
   getSpacing,
   getGridColumns,
   getContentMaxWidth,
-  getLayoutDirection
+  getLayoutDirection,
+  TV_SIDEBAR_COLLAPSED_WIDTH,
+  TV_SIDEBAR_EXPANDED_WIDTH
 } from "../tv-utils";
 
 jest.mock("react-native", () => {
@@ -89,15 +91,18 @@ describe("tv-utils", () => {
   });
 
   describe("getFontSize", () => {
-    it("should cap large font headers to 32px on TV device", () => {
+    it("should use monotonic 1.0x TV scale capped at 26dp for headers and 22dp for sections", () => {
       Platform.isTV = true;
-      expect(getFontSize(24)).toBe(29);
-      expect(getFontSize(32)).toBe(32);
+      expect(getFontSize(24)).toBe(24);
+      expect(getFontSize(32)).toBe(26);
+      expect(getFontSize(20)).toBe(20);
+      expect(getFontSize(22)).toBe(22);
     });
 
-    it("should scale small body texts up to a minimum of 14px on TV", () => {
+    it("should enforce a minimum of 14dp on TV", () => {
       Platform.isTV = true;
       expect(getFontSize(10)).toBe(14);
+      expect(getFontSize(15)).toBe(15);
     });
 
     it("should behave normally on mobile", () => {
@@ -107,14 +112,21 @@ describe("tv-utils", () => {
   });
 
   describe("getSpacing", () => {
-    it("should scale spacing up on TV", () => {
+    it("should keep 1.0x spacing on TV without double-scaling", () => {
       Platform.isTV = true;
-      expect(getSpacing(8)).toBe(12);
+      expect(getSpacing(8)).toBe(8);
     });
 
     it("should return standard spacing on mobile", () => {
       Platform.isTV = false;
       expect(getSpacing(8)).toBe(8);
+    });
+  });
+
+  describe("TV sidebar dimensions", () => {
+    it("uses compact Material-TV-aligned rail widths", () => {
+      expect(TV_SIDEBAR_COLLAPSED_WIDTH).toBe(64);
+      expect(TV_SIDEBAR_EXPANDED_WIDTH).toBe(208);
     });
   });
 
