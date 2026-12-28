@@ -2,7 +2,7 @@ import React, { useEffect, useCallback, useState, useRef, useMemo } from "react"
 import { StyleSheet, View, Text, ScrollView, FlatList, Pressable, RefreshControl, Dimensions } from "react-native";
 import { useRouter } from "expo-router";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
+import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useCustomGroupStore } from "@/store/custom-group-store";
 import { CategoryList } from "@/components/CategoryList";
@@ -51,8 +51,13 @@ export default function HomeScreen() {
   const setScreenFocus = useTVNavigationStore((s) => s.setScreenFocus);
 
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
+  const [hasHydrated, setHasHydrated] = useState(
+    () => usePlaylistStore.persist?.hasHydrated?.() ?? true
+  );
   const isScreenFocused = useIsFocused();
   const mainScrollViewRef = useRef<ScrollView | null>(null);
+  const autoFetchedKeyRef = useRef<string | null>(null);
+  const didAutoResetRef = useRef(false);
   const rowOffsetsRef = useRef<Record<number, number>>({});
   const continueListRef = useRef<FlatList<Channel>>(null);
   const groupsListRef = useRef<FlatList<any>>(null);
@@ -334,21 +339,51 @@ export default function HomeScreen() {
     return () => subscription.remove();
   }, []);
 
-  // Auto-fetch default playlist on mount if empty and not already loading/error
+  // Wait for AsyncStorage rehydration before auto-fetching so cold boot cannot overwrite custom playlists
   useEffect(() => {
-    if (!loading && !error) {
-      if (safePlaylists.length === 0 || (safePlaylists.length > 0 && allChannels.length === 0)) {
+    const persistApi = usePlaylistStore.persist;
+    if (!persistApi?.onFinishHydration) {
+      setHasHydrated(true);
+      return undefined;
+    }
+    if (persistApi.hasHydrated?.()) {
+      setHasHydrated(true);
+    }
+    const unsub = persistApi.onFinishHydration(() => {
+      setHasHydrated(true);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  // Auto-fetch playlists once per URL set on cold boot when channels are missing
+  const playlistUrlsKey = JSON.stringify(safePlaylists.map((p) => p.url));
+  useEffect(() => {
+    if (!hasHydrated || loading || error) return;
+    if (safePlaylists.length === 0) {
+      if (!didAutoResetRef.current) {
+        didAutoResetRef.current = true;
+        autoFetchedKeyRef.current = JSON.stringify([DEFAULT_DEMO_PLAYLIST.url]);
         usePlaylistStore.getState().resetToDefaultPlaylist();
         fetchPlaylists();
-      } else if (
-        safePlaylists.length === 1 &&
-        safePlaylists[0].url === "https://iptv-org.github.io/iptv/index.m3u" &&
-        safePlaylists[0].channels.length <= 9
-      ) {
+      }
+    } else if (allChannels.length === 0) {
+      if (autoFetchedKeyRef.current !== playlistUrlsKey) {
+        autoFetchedKeyRef.current = playlistUrlsKey;
+        fetchPlaylists();
+      }
+    } else if (
+      safePlaylists.length === 1 &&
+      safePlaylists[0].url === DEFAULT_DEMO_PLAYLIST.url &&
+      safePlaylists[0].channels.length <= 9
+    ) {
+      if (autoFetchedKeyRef.current !== playlistUrlsKey) {
+        autoFetchedKeyRef.current = playlistUrlsKey;
         fetchPlaylists();
       }
     }
-  }, [safePlaylists.length, allChannels.length, loading, error, fetchPlaylists]);
+  }, [hasHydrated, safePlaylists.length, playlistUrlsKey, allChannels.length, loading, error, fetchPlaylists]);
 
   const recordRowOffset = (rowIdx: number) => (e: any) => {
     rowOffsetsRef.current[rowIdx] = e.nativeEvent.layout.y;

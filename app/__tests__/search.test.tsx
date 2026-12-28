@@ -217,6 +217,37 @@ describe("SearchScreen", () => {
     }
   });
 
+  it("caps rendered search results at 200 and displays truncation hint", () => {
+    const many = Array.from({ length: 220 }, (_, i) => ({
+      id: `ch-${i}`,
+      name: `News Channel ${i + 1}`,
+      url: `https://a.com/${i}.m3u8`,
+      category: "News",
+    }));
+    usePlaylistStore.setState({
+      playlists: [{ id: "p-big", name: "Big", url: "https://a.com/big.m3u", channels: many, lastUpdated: 1 }],
+      loading: false,
+      error: null,
+    });
+
+    const { getByPlaceholderText, getByText, queryByText } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+    act(() => {
+      fireEvent.changeText(input, "News");
+    });
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+
+    expect(getByText("Showing first 200 of 220 matches — refine your search")).toBeTruthy();
+
+    // Hides stale truncation hint while debounce spinner is active for a new query
+    act(() => {
+      fireEvent.changeText(input, "News Channel 1");
+    });
+    expect(queryByText("Showing first 200 of 220 matches — refine your search")).toBeNull();
+  });
+
   it("dismisses keyboard on search submitEditing and opens context menu on TV Menu key", () => {
     const { Keyboard } = require("react-native");
     const dismissSpy = jest.spyOn(Keyboard, "dismiss");

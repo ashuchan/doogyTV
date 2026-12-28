@@ -59,6 +59,61 @@ describe("HomeScreen integration tests", () => {
     expect(getByText("Loading channels...")).toBeTruthy();
   });
 
+  it("auto-fetches a custom metadata-only remote playlist without overwriting it with default", () => {
+    const fetchMock = jest.fn();
+    usePlaylistStore.setState({
+      loading: false,
+      error: null,
+      fetchPlaylists: fetchMock,
+      playlists: [
+        {
+          id: "custom-1",
+          name: "My 10k List",
+          url: "https://example.com/10k.m3u",
+          channels: [],
+          lastUpdated: 1,
+        },
+      ],
+    });
+
+    render(<HomeScreen />);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(usePlaylistStore.getState().playlists[0].id).toBe("custom-1");
+  });
+
+  it("waits for persist hydration before auto-fetching playlists", () => {
+    const fetchMock = jest.fn();
+    let finishCb: (() => void) | null = null;
+    const origPersist = usePlaylistStore.persist;
+    const hasHydratedSpy = jest.spyOn(origPersist, "hasHydrated").mockReturnValue(false);
+    const onFinishSpy = jest.spyOn(origPersist, "onFinishHydration").mockImplementation((cb: any) => {
+      finishCb = cb;
+      return () => {};
+    });
+
+    try {
+      usePlaylistStore.setState({
+        loading: false,
+        error: null,
+        fetchPlaylists: fetchMock,
+        playlists: [
+          { id: "custom-1", name: "My 10k List", url: "https://example.com/10k.m3u", channels: [], lastUpdated: 1 },
+        ],
+      });
+      render(<HomeScreen />);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      act(() => {
+        hasHydratedSpy.mockReturnValue(true);
+        finishCb?.();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      hasHydratedSpy.mockRestore();
+      onFinishSpy.mockRestore();
+    }
+  });
+
   it("should render error message and retry button on fetch failure", () => {
     usePlaylistStore.setState({
       loading: false,
