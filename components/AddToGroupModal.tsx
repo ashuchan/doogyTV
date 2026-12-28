@@ -593,6 +593,7 @@ export function AddToGroupModal({
       >
         <Pressable style={styles.backdrop} onPress={handleClose}>
           <Pressable
+            accessibilityViewIsModal={true}
             style={[
               styles.dialog,
               {

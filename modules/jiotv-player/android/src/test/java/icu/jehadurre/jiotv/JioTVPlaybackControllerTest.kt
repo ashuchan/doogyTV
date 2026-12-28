@@ -714,4 +714,32 @@ class JioTVPlaybackControllerTest {
     assertTrue(fieldFocus.getBoolean(JioTVPlaybackController))
     assertTrue(player.playWhenReady)
   }
+
+  @Test
+  fun tuneIfCurrent_rejectsWhenAppNotInForegroundWithoutAcquiringFocus() {
+    val fieldFocus = JioTVPlaybackController::class.java.getDeclaredField("hasAudioFocus").apply { isAccessible = true }
+    val applied = mutableListOf<Boolean>()
+    JioTVPlaybackController.setAppInForeground(false)
+    try {
+      JioTVPlaybackController.tuneIfCurrent(
+        context = context,
+        channelId = "173",
+        stream = inlineClearKeyStream(isMpd = false),
+        expectedGen = 1L,
+        currentGen = { 1L },
+        expectedEpoch = 1L,
+        currentEpoch = { 1L },
+        tokenProvider = { _, _ -> inlineClearKeyStream(isMpd = false) },
+        authHeadersProvider = { emptyMap() },
+        refreshAuthOnUnauthorized = { false },
+        loadErrorPolicy = JioLoadErrorHandlingPolicy(),
+        onApplied = { applied.add(it) }
+      )
+      shadowOf(Looper.getMainLooper()).idle()
+      assertEquals(listOf(false), applied)
+      assertFalse(fieldFocus.getBoolean(JioTVPlaybackController))
+    } finally {
+      JioTVPlaybackController.setAppInForeground(true)
+    }
+  }
 }

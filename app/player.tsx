@@ -514,7 +514,7 @@ export default function PlayerScreen() {
       }
     },
     onLeft: () => {
-      if (guideVisible) return;
+      if (guideVisible || error) return;
       if (!controlsVisible) {
         openGuide();
       } else {
@@ -523,6 +523,7 @@ export default function PlayerScreen() {
       }
     },
     onRight: () => {
+      if (error) return;
       if (guideVisible) {
         setGuideVisible(false);
         showControls();
@@ -589,9 +590,16 @@ export default function PlayerScreen() {
     onChannelDown: playPreviousChannel,
   });
 
-  // JioTV native tune with 350ms zap debounce (0ms Zap OSD updates immediately via state)
+  // JioTV native tune with 350ms zap debounce (0ms Zap OSD updates immediately via state).
+  // Strictly gated & canceled when blurred or backgrounded so audio/focus never starts off-screen.
   useEffect(() => {
-    if (!isJioTV || !jioRawId || Platform.OS === "web") return undefined;
+    if (!isJioTV || !jioRawId || Platform.OS === "web" || !isScreenFocused || !isForeground) {
+      if (zapTimerRef.current) {
+        clearTimeout(zapTimerRef.current);
+        zapTimerRef.current = null;
+      }
+      return undefined;
+    }
     const adapter = getJioTVAdapter();
     if (!adapter.isAvailable) return undefined;
     let cancelled = false;
@@ -602,6 +610,7 @@ export default function PlayerScreen() {
     }
 
     const doTune = () => {
+      if (cancelled) return;
       adapter.setMuted(mutedRef.current);
       adapter
         .tuneChannel(jioRawId)
@@ -635,7 +644,7 @@ export default function PlayerScreen() {
         zapTimerRef.current = null;
       }
     };
-  }, [isJioTV, jioRawId, jioLoadEpg]);
+  }, [isJioTV, jioRawId, isScreenFocused, isForeground, jioLoadEpg]);
 
   // Pause playback and release WakeLock whenever /player loses focus (e.g. /settings)
   useEffect(() => {
@@ -966,7 +975,7 @@ export default function PlayerScreen() {
           accessibilityRole="button"
           accessibilityLabel={accessibilityLabel}
           accessibilityState={selected !== undefined ? { selected } : undefined}
-          isSpatialFocused={controlsVisible && !guideVisible && hudFocusIdx === hudIdx}
+          isSpatialFocused={controlsVisible && !guideVisible && !error && hudFocusIdx === hudIdx}
           style={styles.controlButton}
           focusedStyle={{ borderColor: colors.primary }}
           onPress={onPress}
@@ -1234,7 +1243,7 @@ export default function PlayerScreen() {
           </View>
         )}
 
-        {controlsVisible && !guideVisible && (
+        {controlsVisible && !guideVisible && !error && (
           <View style={styles.controlsContainer}>
             <LinearGradient
               colors={["rgba(18, 19, 28, 0.8)", "transparent"]}

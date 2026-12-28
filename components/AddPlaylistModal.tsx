@@ -136,6 +136,7 @@ export function AddPlaylistModal({
       >
         <Pressable style={styles.backdrop} onPress={handleCancel}>
           <Pressable
+            accessibilityViewIsModal={true}
             style={[
               styles.dialog,
               {

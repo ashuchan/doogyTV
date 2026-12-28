@@ -829,4 +829,22 @@ describe("PlayerScreen", () => {
       useJioTVStore.setState({ channelById: {}, catalog: [] });
     }
   });
+
+  it("hides HUD controlsContainer and ignores Left/Right while M3U errorOverlay is visible", () => {
+    const { getByTestId, getByText, queryByTestId } = render(<PlayerScreen />);
+    expect(queryByTestId("live-badge")).toBeTruthy();
+
+    act(() => {
+      fireEvent(getByTestId("player-video"), "onError");
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+    expect(queryByTestId("live-badge")).toBeNull();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    expect(queryByTestId("live-badge")).toBeNull();
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+  });
 });

@@ -331,7 +331,13 @@ class JioTVModule : Module() {
       }
     }
 
+    OnActivityEntersForeground {
+      JioTVPlaybackController.setAppInForeground(true)
+    }
+
     OnActivityEntersBackground {
+      JioTVPlaybackController.setAppInForeground(false)
+      coordinator?.advanceZapGeneration()
       JioTVPlaybackController.setPlayWhenReady(false)
       JioTVPlaybackController.abandonAudioFocus()
       JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)

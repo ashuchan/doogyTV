@@ -82,7 +82,7 @@ export function JioTVLanguagePickerModal({
                   isSpatialFocused={isFocused}
                   style={[
                     styles.pill,
-                    isSelected && { backgroundColor: "rgba(106, 166, 232, 0.22)" },
+                    isSelected && { backgroundColor: "rgba(106, 166, 232, 0.15)" },
                   ]}
                   focusedStyle={{ borderColor: TV_COLORS.focusRing }}
                   onPress={() => {

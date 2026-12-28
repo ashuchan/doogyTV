@@ -71,6 +71,14 @@ object JioTVPlaybackController {
     private set
 
   @Volatile
+  var isAppInForeground: Boolean = true
+    private set
+
+  fun setAppInForeground(inForeground: Boolean) {
+    isAppInForeground = inForeground
+  }
+
+  @Volatile
   private var exoPlayer: ExoPlayer? = null
   @Volatile
   private var mediaSession: MediaSession? = null
@@ -565,7 +573,13 @@ object JioTVPlaybackController {
           true
         }
       }
-      if (!claimed || isQuarantined || expectedGen != currentGen() || expectedEpoch != currentEpoch()) {
+      if (
+        !claimed ||
+        isQuarantined ||
+        !isAppInForeground ||
+        expectedGen != currentGen() ||
+        expectedEpoch != currentEpoch()
+      ) {
         onApplied?.invoke(false)
         return@runOnMain
       }

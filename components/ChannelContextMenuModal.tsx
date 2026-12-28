@@ -177,6 +177,7 @@ export function ChannelContextMenuModal({
     <TVModalContainer visible={visible}>
       <Pressable style={styles.overlay} onPress={onClose}>
         <Pressable
+          accessibilityViewIsModal={true}
           style={[
             styles.dialog,
             { backgroundColor: colors.background || "#12131C", borderColor: colors.border },
