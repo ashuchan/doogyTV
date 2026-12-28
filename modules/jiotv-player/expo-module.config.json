@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["icu.jehadurre.jiotv.JioTVModule"]
+  }
+}
