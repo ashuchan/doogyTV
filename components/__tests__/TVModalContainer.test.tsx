@@ -25,7 +25,7 @@ describe("TVModalContainer", () => {
       </ModalPortalProvider>
     );
 
-    expect(getByText("Base Screen")).toBeTruthy();
+    expect(getByText("Base Screen", { includeHiddenElements: true })).toBeTruthy();
     expect(getByText("In-Window Modal")).toBeTruthy();
 
     rerender(
@@ -61,7 +61,7 @@ describe("TVModalContainer", () => {
       </ModalPortalProvider>
     );
 
-    const initial = getAllByText(/Modal-/);
+    const initial = getAllByText(/Modal-/, { includeHiddenElements: true });
     expect(initial.map((n) => n.props.children)).toEqual(["Modal-A v1", "Modal-B"]);
 
     // Updating Modal-A must keep it behind Modal-B (no remove+append reorder)
@@ -76,7 +76,98 @@ describe("TVModalContainer", () => {
       </ModalPortalProvider>
     );
 
-    const updated = getAllByText(/Modal-/);
+    const updated = getAllByText(/Modal-/, { includeHiddenElements: true });
     expect(updated.map((n) => n.props.children)).toEqual(["Modal-A v2", "Modal-B"]);
+  });
+
+  it("hides background and non-top stacked modals from Android TalkBack and iOS VoiceOver", () => {
+    const { getByTestId, rerender } = render(
+      <ModalPortalProvider>
+        <Text>Base</Text>
+        <TVModalContainer visible={false}>
+          <Text>First</Text>
+        </TVModalContainer>
+        <TVModalContainer visible={false}>
+          <Text>Second</Text>
+        </TVModalContainer>
+      </ModalPortalProvider>
+    );
+
+    // No modal open -> background visible to screen readers
+    expect(getByTestId("modal-portal-background").props.importantForAccessibility).toBe("auto");
+    expect(getByTestId("modal-portal-background").props.accessibilityElementsHidden).toBe(false);
+
+    // Single modal open -> background hidden, top modal visible
+    rerender(
+      <ModalPortalProvider>
+        <Text>Base</Text>
+        <TVModalContainer visible={true}>
+          <Text>First</Text>
+        </TVModalContainer>
+        <TVModalContainer visible={false}>
+          <Text>Second</Text>
+        </TVModalContainer>
+      </ModalPortalProvider>
+    );
+    expect(
+      getByTestId("modal-portal-background", { includeHiddenElements: true }).props.importantForAccessibility
+    ).toBe("no-hide-descendants");
+    expect(
+      getByTestId("modal-portal-background", { includeHiddenElements: true }).props.accessibilityElementsHidden
+    ).toBe(true);
+    expect(getByTestId("modal-portal-entry-0").props.importantForAccessibility).toBe("auto");
+    expect(getByTestId("modal-portal-entry-0").props.accessibilityElementsHidden).toBe(false);
+
+    // Stacked modals -> background and First hidden, Second visible
+    rerender(
+      <ModalPortalProvider>
+        <Text>Base</Text>
+        <TVModalContainer visible={true}>
+          <Text>First</Text>
+        </TVModalContainer>
+        <TVModalContainer visible={true}>
+          <Text>Second</Text>
+        </TVModalContainer>
+      </ModalPortalProvider>
+    );
+    expect(
+      getByTestId("modal-portal-entry-0", { includeHiddenElements: true }).props.importantForAccessibility
+    ).toBe("no-hide-descendants");
+    expect(
+      getByTestId("modal-portal-entry-0", { includeHiddenElements: true }).props.accessibilityElementsHidden
+    ).toBe(true);
+    expect(getByTestId("modal-portal-entry-1").props.importantForAccessibility).toBe("auto");
+    expect(getByTestId("modal-portal-entry-1").props.accessibilityElementsHidden).toBe(false);
+
+    // Closing Second restores First as top; closing First restores background
+    rerender(
+      <ModalPortalProvider>
+        <Text>Base</Text>
+        <TVModalContainer visible={true}>
+          <Text>First</Text>
+        </TVModalContainer>
+        <TVModalContainer visible={false}>
+          <Text>Second</Text>
+        </TVModalContainer>
+      </ModalPortalProvider>
+    );
+    expect(getByTestId("modal-portal-entry-0").props.importantForAccessibility).toBe("auto");
+    expect(
+      getByTestId("modal-portal-background", { includeHiddenElements: true }).props.accessibilityElementsHidden
+    ).toBe(true);
+
+    rerender(
+      <ModalPortalProvider>
+        <Text>Base</Text>
+        <TVModalContainer visible={false}>
+          <Text>First</Text>
+        </TVModalContainer>
+        <TVModalContainer visible={false}>
+          <Text>Second</Text>
+        </TVModalContainer>
+      </ModalPortalProvider>
+    );
+    expect(getByTestId("modal-portal-background").props.importantForAccessibility).toBe("auto");
+    expect(getByTestId("modal-portal-background").props.accessibilityElementsHidden).toBe(false);
   });
 });
