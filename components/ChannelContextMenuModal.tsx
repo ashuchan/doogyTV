@@ -175,14 +175,18 @@ export function ChannelContextMenuModal({
 
   return (
     <TVModalContainer visible={visible}>
-      <Pressable style={styles.overlay} onPress={onClose}>
+      <View style={styles.overlay}>
         <Pressable
+          accessible={false}
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
+        <View
           accessibilityViewIsModal={true}
           style={[
             styles.dialog,
             { backgroundColor: colors.background || "#12131C", borderColor: colors.border },
           ]}
-          onPress={(e) => e.stopPropagation()}
         >
           <View style={styles.header}>
             <View style={[styles.badge, { backgroundColor: "rgba(255, 179, 56, 0.15)" }]}>
@@ -263,8 +267,8 @@ export function ChannelContextMenuModal({
               );
             })}
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </TVModalContainer>
   );
 }

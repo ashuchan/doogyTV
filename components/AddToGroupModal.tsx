@@ -591,8 +591,13 @@ export function AddToGroupModal({
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <Pressable style={styles.backdrop} onPress={handleClose}>
+        <View style={styles.backdrop}>
           <Pressable
+            accessible={false}
+            style={StyleSheet.absoluteFill}
+            onPress={handleClose}
+          />
+          <View
             accessibilityViewIsModal={true}
             style={[
               styles.dialog,
@@ -601,7 +606,6 @@ export function AddToGroupModal({
                 borderColor: colors.border,
               },
             ]}
-            onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.header}>
               <View style={[styles.badge, { backgroundColor: "rgba(255, 179, 56, 0.15)" }]}>
@@ -737,8 +741,8 @@ export function AddToGroupModal({
                 </Pressable>
               )}
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </KeyboardAvoidingView>
       </TVModalContainer>
 

@@ -1125,7 +1125,7 @@ export default function PlayerScreen() {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <StatusBar hidden />
 
-      <Pressable id="video-container" style={videoContainerStyle} onPress={showControls}>
+      <Pressable id="video-container" accessible={false} style={videoContainerStyle} onPress={showControls}>
         {isJioTV ? (
           JioNativePlayerView ? (
             <JioNativePlayerView

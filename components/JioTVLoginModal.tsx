@@ -386,7 +386,7 @@ export function JioTVLoginModal({
   return (
     <TVModalContainer visible={visible}>
       <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
+        <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={onCancel} />
         <Animated.View
           accessibilityViewIsModal={true}
           style={[styles.card, { transform: [{ translateX: shakeX }] }]}
