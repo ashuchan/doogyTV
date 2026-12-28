@@ -183,6 +183,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
   const focusRing = colors.primary || TV_COLORS?.focusRing || "#E0A138";
   const jioBadge = colors.info || colors.primary || TV_COLORS?.jioBadge || "#6AA6E8";
   const inactiveSourceColor = colors.textSecondary || TV_COLORS?.textSecondary || "#9D9791";
+  const sourcePillBg = colors.card || colors.surface || "#222436";
 
   return (
     <>
@@ -240,12 +241,13 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
             }}
             style={[
               styles.sourcePill,
+              { backgroundColor: sourcePillBg, borderColor: colors.border || "transparent" },
               !isExpanded && styles.sourcePillCollapsed,
-              activeSource === "jiotv" && { backgroundColor: "rgba(106, 166, 232, 0.2)" },
+              activeSource === "jiotv" && { borderColor: jioBadge },
             ]}
             focusedStyle={{
               borderColor: focusRing,
-              backgroundColor: "rgba(224, 161, 56, 0.16)",
+              backgroundColor: colors.card || sourcePillBg,
             }}
           >
             {isExpanded ? (
@@ -258,7 +260,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 >
                   IPTV
                 </Text>
-                <Text style={styles.sourceDivider}>|</Text>
+                <Text style={[styles.sourceDivider, { color: inactiveSourceColor }]}>|</Text>
                 <Text
                   style={[
                     styles.sourceLabel,
@@ -418,7 +420,6 @@ const styles = StyleSheet.create({
   sourcePill: {
     height: 40,
     borderRadius: 10,
-    backgroundColor: "rgba(34, 36, 54, 0.9)",
     justifyContent: "center",
     alignItems: "center",
     marginBottom: 10,
@@ -439,7 +440,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   sourceDivider: {
-    color: "#9D9791",
     fontSize: TV_TYPOGRAPHY?.minFloor ?? 14,
   },
   sourceBadgeText: {

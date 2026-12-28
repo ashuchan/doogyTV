@@ -101,6 +101,7 @@ export default function PlayerScreen() {
   const bgUnloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastChannelIdRef = useRef<string | undefined>(undefined);
   const isZapActionRef = useRef(false);
+  const needsReloadRef = useRef(false);
 
   const [appState, setAppState] = useState<string>(AppState.currentState || "active");
   const isForeground = appState !== "background" && appState !== "inactive";
@@ -210,6 +211,7 @@ export default function PlayerScreen() {
       if (!nextId || nextId === currentChannelId) return;
       lastChannelIdRef.current = currentChannelId;
       isZapActionRef.current = true;
+      needsReloadRef.current = false;
       setError(null);
       setJioErrorCode(null);
       setLoading(true);
@@ -262,6 +264,7 @@ export default function PlayerScreen() {
 
   const retryStream = () => {
     if (!channel) return;
+    needsReloadRef.current = false;
     setError(null);
     setJioErrorCode(null);
     setLoading(true);
@@ -300,6 +303,11 @@ export default function PlayerScreen() {
   };
 
   const togglePlayPause = async () => {
+    if (!status.isPlaying && needsReloadRef.current) {
+      retryStream();
+      showControls();
+      return;
+    }
     if (isJioTV && Platform.OS !== "web") {
       const nextPlay = !status.isPlaying;
       getJioTVAdapter().setPlayWhenReady(nextPlay);
@@ -329,6 +337,11 @@ export default function PlayerScreen() {
   };
 
   const ensurePlaying = async () => {
+    if (needsReloadRef.current) {
+      retryStream();
+      showControls();
+      return;
+    }
     if (isJioTV && Platform.OS !== "web") {
       getJioTVAdapter().setPlayWhenReady(true);
       setStatus({ isPlaying: true });
@@ -623,12 +636,19 @@ export default function PlayerScreen() {
     };
   }, [isJioTV, jioRawId, jioLoadEpg]);
 
-  // Pause native JioTV audio and release WakeLock whenever /player loses focus (e.g. /settings)
+  // Pause playback and release WakeLock whenever /player loses focus (e.g. /settings)
   useEffect(() => {
-    if (!isJioTV || Platform.OS === "web" || isScreenFocused) return undefined;
-    const adapter = getJioTVAdapter();
-    adapter.setPlayWhenReady(false);
-    adapter.setKeepScreenOn(false);
+    if (isScreenFocused) return undefined;
+    if (isJioTV && Platform.OS !== "web") {
+      const adapter = getJioTVAdapter();
+      adapter.setPlayWhenReady(false);
+      adapter.setKeepScreenOn(false);
+    } else if (Platform.OS === "web") {
+      webVideoRef.current?.pause();
+    } else {
+      videoRef.current?.pauseAsync().catch(() => {});
+      getJioTVAdapter().setKeepScreenOn(false);
+    }
     setStatus((prev: any) => ({ ...prev, isPlaying: false }));
     return undefined;
   }, [isJioTV, isScreenFocused]);
@@ -668,6 +688,7 @@ export default function PlayerScreen() {
         if (bgUnloadTimerRef.current) clearTimeout(bgUnloadTimerRef.current);
         bgUnloadTimerRef.current = setTimeout(() => {
           bgUnloadTimerRef.current = null;
+          needsReloadRef.current = true;
           if (isJioTV && Platform.OS !== "web") {
             getJioTVAdapter().stopPlayback().catch(() => {});
           } else if (Platform.OS !== "web") {
@@ -1164,7 +1185,7 @@ export default function PlayerScreen() {
             style={styles.video}
             source={{ uri: channel.url }}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay
+            shouldPlay={isScreenFocused && isForeground}
             isLooping={channel.isLive === false}
             onPlaybackStatusUpdate={handlePlaybackStatusUpdate}
             onError={handleError}

@@ -10,6 +10,7 @@ import {
   Platform,
 } from "react-native";
 import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
+import { useTheme } from "@/context/theme-context";
 
 interface TVFocusableProps {
   children: React.ReactNode | ((state: { focused: boolean }) => React.ReactNode);
@@ -48,6 +49,8 @@ function FocusAnimatedContainer({
   testID,
   children,
 }: FocusAnimatedContainerProps) {
+  const { colors } = useTheme();
+  const focusBorderColor = colors.focus || colors.primary || "#E0A138";
   const scaleAnim = useRef(new Animated.Value(isFocused ? 1.05 : 1.0)).current;
 
   useEffect(() => {
@@ -71,6 +74,7 @@ function FocusAnimatedContainer({
         style,
         animatedContainerStyle,
         isFocused && styles.activeFocusedContainer,
+        isFocused && { borderColor: focusBorderColor },
         isFocused && focusedStyle,
         disabled && { opacity: 0.5 },
       ]}
@@ -141,6 +145,8 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
     }: TVFocusableProps,
     ref
   ) => {
+    const { colors } = useTheme();
+    const focusBorderColor = colors.focus || colors.primary || "#E0A138";
     const [isFocused, setIsFocused] = useState(false);
     const localRef = useRef<any>(null);
 
@@ -253,6 +259,7 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
             styles.container,
             style,
             activeFocus && styles.activeFocusedContainer,
+            activeFocus && { borderColor: focusBorderColor },
             activeFocus && focusedStyle,
             disabled && { opacity: 0.5 },
           ];
@@ -291,7 +298,6 @@ const styles = StyleSheet.create({
     ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : {}),
   },
   activeFocusedContainer: {
-    borderColor: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA, zero HDR glare)
     borderWidth: 2.5,
     borderRadius: 14,
     zIndex: 20,

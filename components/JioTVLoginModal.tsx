@@ -80,6 +80,7 @@ export function JioTVLoginModal({
   const sessionGenRef = useRef(0);
   const mobileRef = useRef("");
   const otpRef = useRef("");
+  const escapeSuppressUntilRef = useRef(0);
   const inputRef = useRef<TextInput>(null);
 
   const clearAutoSubmitTimer = useCallback(() => {
@@ -297,6 +298,7 @@ export function JioTVLoginModal({
   useEffect(() => {
     if (!isTop || !isSupported || focusZone !== "keyboard-input") return undefined;
     const sub = Keyboard.addListener("keyboardDidHide", () => {
+      if (Date.now() < escapeSuppressUntilRef.current) return;
       inputRef.current?.blur();
       setFocusZone((prev) => (prev === "keyboard-input" ? "primary" : prev));
     });
@@ -327,6 +329,7 @@ export function JioTVLoginModal({
     active: isTop && isSupported && focusZone !== "dialpad",
     onUp: () => {
       if (focusZone === "keyboard-input") {
+        escapeSuppressUntilRef.current = Date.now() + 250;
         inputRef.current?.blur();
         Keyboard.dismiss();
         setFocusZone("dialpad");
@@ -341,6 +344,7 @@ export function JioTVLoginModal({
     },
     onDown: () => {
       if (focusZone === "keyboard-input") {
+        escapeSuppressUntilRef.current = Date.now() + 250;
         inputRef.current?.blur();
         Keyboard.dismiss();
         setFocusZone("primary");
@@ -463,6 +467,7 @@ export function JioTVLoginModal({
                     placeholderTextColor={TV_COLORS.textSecondary}
                     onFocus={() => setFocusZone("keyboard-input")}
                     onBlur={() => {
+                      if (Date.now() < escapeSuppressUntilRef.current) return;
                       setFocusZone((prev) => (prev === "keyboard-input" ? "primary" : prev));
                     }}
                     onSubmitEditing={() => {

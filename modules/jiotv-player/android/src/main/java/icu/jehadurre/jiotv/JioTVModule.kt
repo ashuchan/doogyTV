@@ -333,6 +333,7 @@ class JioTVModule : Module() {
 
     OnActivityEntersBackground {
       JioTVPlaybackController.setPlayWhenReady(false)
+      JioTVPlaybackController.abandonAudioFocus()
       JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
     }
 

@@ -844,7 +844,7 @@ export default function ChannelsScreen() {
               <Text style={[styles.channelName, { color: colors.text }]} numberOfLines={1}>
                 {item.name}
               </Text>
-              <Text style={styles.epgShortText} numberOfLines={1}>
+              <Text style={[styles.epgShortText, { color: colors.textSecondary }]} numberOfLines={1}>
                 {[item.category, item.language].filter(Boolean).join(" • ") || "Live TV"}
               </Text>
             </View>
@@ -920,7 +920,11 @@ export default function ChannelsScreen() {
     },
     onRight: () => {
       if (jioActiveCol === 0) {
-        if (jioFilteredChannels.length > 0 || isJioEmptyFiltered) {
+        if (
+          jioFilteredChannels.length > 0 ||
+          isJioEmptyFiltered ||
+          (jioCatalog.length === 0 && jioAuthState === "LOGGED_IN")
+        ) {
           setJioActiveCol(1);
           setJioEmptyActionIdx(0);
         }
@@ -933,7 +937,7 @@ export default function ChannelsScreen() {
         commitJumpDigits(jioJumpDigits);
         return;
       }
-      if (jioCatalog.length === 0 && jioAuthState === "LOGGED_IN") {
+      if (jioCatalog.length === 0 && jioAuthState === "LOGGED_IN" && jioActiveCol === 1) {
         if (!jioSyncing) jioSyncCatalog();
         return;
       }
@@ -1084,7 +1088,7 @@ export default function ChannelsScreen() {
             <Text style={[styles.channelName, { color: colors.text }]} numberOfLines={1}>
               {item.name}
             </Text>
-            <Text style={styles.epgShortText} numberOfLines={1}>
+            <Text style={[styles.epgShortText, { color: colors.textSecondary }]} numberOfLines={1}>
               {item.category || "Live Broadcast"}
             </Text>
           </View>
@@ -1395,13 +1399,13 @@ export default function ChannelsScreen() {
                             ]}
                           />
                         </View>
-                        <Text style={styles.epgDescription} numberOfLines={1}>
+                        <Text style={[styles.epgDescription, { color: colors.textSecondary }]} numberOfLines={1}>
                           {formatProgramTime(nowProgram.startEpochMs)} – {formatProgramTime(nowProgram.endEpochMs)}
                           {nextProgram ? `  •  NEXT: ${nextProgram.title}` : ""}
                         </Text>
                       </>
                     ) : (
-                      <Text style={styles.epgDescription} numberOfLines={2}>
+                      <Text style={[styles.epgDescription, { color: colors.textSecondary }]} numberOfLines={2}>
                         Press OK to watch • Menu to jump by # • Press 0–9 anytime
                       </Text>
                     )}
@@ -1425,11 +1429,11 @@ export default function ChannelsScreen() {
               {jioCatalog.length === 0 && jioAuthState === "LOGGED_IN" ? (
                 <View style={styles.jioEmptyState}>
                   <TVFocusable
-                    isSpatialFocused={jioNavActive}
+                    isSpatialFocused={jioNavActive && jioActiveCol === 1}
                     style={[styles.jioActionBtn, { backgroundColor: colors.primary }]}
                     onPress={() => !jioSyncing && jioSyncCatalog()}
                   >
-                    <Text style={[styles.jioActionBtnText, { color: TV_COLORS?.canvas ?? "#12131C" }]}>
+                    <Text style={[styles.jioActionBtnText, { color: colors.textInverted || "#12131C" }]}>
                       {jioSyncing ? "Syncing JioTV Channels..." : "Sync JioTV Channels"}
                     </Text>
                   </TVFocusable>
@@ -1446,7 +1450,7 @@ export default function ChannelsScreen() {
                       style={[styles.jioActionBtn, { backgroundColor: colors.primary }]}
                       onPress={() => jioSetSelectedLanguage(null)}
                     >
-                      <Text style={[styles.jioActionBtnText, { color: TV_COLORS?.canvas ?? "#12131C" }]}>
+                      <Text style={[styles.jioActionBtnText, { color: colors.textInverted || "#12131C" }]}>
                         Clear Language
                       </Text>
                     </TVFocusable>
@@ -1625,7 +1629,7 @@ export default function ChannelsScreen() {
                     <Text style={[styles.epgTitle, { color: colors.text }]} numberOfLines={1}>
                       Live Program Broadcast
                     </Text>
-                    <Text style={styles.epgDescription} numberOfLines={3}>
+                    <Text style={[styles.epgDescription, { color: colors.textSecondary }]} numberOfLines={3}>
                       Press OK to play fullscreen, Left/Right to switch columns, Menu for options.
                     </Text>
                   </View>
@@ -1843,7 +1847,6 @@ const styles = StyleSheet.create({
   },
   epgDescription: {
     fontSize: 14,
-    color: "#9D9791",
     lineHeight: 18,
   },
   noFocusedChannel: {
@@ -1892,7 +1895,6 @@ const styles = StyleSheet.create({
   },
   epgShortText: {
     fontSize: 14,
-    color: "#9D9791",
     marginTop: 1,
   },
   playIcon: {
