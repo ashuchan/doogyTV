@@ -154,4 +154,27 @@ describe("ChannelCard component", () => {
     expect(mob.queryByText("🐾")).toBeNull();
     expect(mob.UNSAFE_getByType(ExpoImage)).toBeTruthy();
   });
+
+  it("should format semicolon-delimited categories and render high-contrast options pill on TV", () => {
+    const { StyleSheet } = require("react-native");
+    const { MoreVertical } = require("lucide-react-native");
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+
+    const { getByText, UNSAFE_getByType } = render(
+      <ChannelCard
+        channel={{ ...mockChannel, category: "News;Public" }}
+        onPress={jest.fn()}
+        onOptionsPress={jest.fn()}
+      />
+    );
+
+    expect(getByText("News • Public")).toBeTruthy();
+    const icon = UNSAFE_getByType(MoreVertical);
+    expect(icon.props.color).toBe("#F2EFE9");
+    expect(icon.props.strokeWidth).toBe(2.2);
+    const pillStyle = StyleSheet.flatten(icon.parent.props.style);
+    expect(pillStyle.backgroundColor).toBe("rgba(18, 19, 28, 0.9)");
+    expect(pillStyle.borderColor).toBe("rgba(230, 226, 220, 0.4)");
+    expect(pillStyle.borderWidth).toBe(1);
+  });
 });

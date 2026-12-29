@@ -5,6 +5,7 @@ import { useTheme } from "@/context/theme-context";
 import { Channel } from "@/types/channel";
 import { Heart, Play } from "lucide-react-native";
 import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize } from "@/utils/tv-utils";
+import { formatChannelCategories } from "@/utils/category-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 
 type ChannelListItemProps = {
@@ -85,7 +86,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             ]}
             numberOfLines={1}
           >
-            {channel.category}
+            {formatChannelCategories(channel.category)}
           </Text>
         </View>
         
@@ -161,7 +162,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             fontSize: isLarge ? 16 : 14
           }
         ]}>
-          {channel.category}
+          {formatChannelCategories(channel.category)}
         </Text>
       </View>
       

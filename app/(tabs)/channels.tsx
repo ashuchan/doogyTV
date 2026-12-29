@@ -23,6 +23,7 @@ import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useCustomGroupStore } from "@/store/custom-group-store";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
+import { parseChannelCategories, formatChannelCategories } from "@/utils/category-utils";
 
 const CATEGORY_ITEM_HEIGHT = 38;
 const CHANNEL_ITEM_HEIGHT = 50;
@@ -69,10 +70,24 @@ export default function ChannelsScreen() {
     [safePlaylists]
   );
 
-  const categories = useMemo(
-    () => Array.from(new Set(allChannels.map((channel) => channel?.category).filter(Boolean))).sort(),
-    [allChannels]
-  );
+  const { categories, channelsByCategory } = useMemo(() => {
+    const map = new Map<string, Channel[]>();
+    for (const channel of allChannels) {
+      const parsed = parseChannelCategories(channel?.category);
+      for (const cat of parsed) {
+        const list = map.get(cat);
+        if (list) {
+          list.push(channel);
+        } else {
+          map.set(cat, [channel]);
+        }
+      }
+    }
+    return {
+      categories: Array.from(map.keys()).sort(),
+      channelsByCategory: map,
+    };
+  }, [allChannels]);
 
   const activeCustomGroup = selectedGroupId
     ? groups.find((g) => g.id === selectedGroupId)
@@ -83,10 +98,10 @@ export default function ChannelsScreen() {
       return allChannels.filter((channel) => activeCustomGroup.channelIds.includes(channel.id));
     }
     if (selectedCategory) {
-      return allChannels.filter((channel) => channel?.category === selectedCategory);
+      return channelsByCategory.get(selectedCategory) ?? [];
     }
     return allChannels;
-  }, [allChannels, activeCustomGroup, selectedCategory]);
+  }, [allChannels, activeCustomGroup, selectedCategory, channelsByCategory]);
 
   interface FilterItem {
     id: string | null;
@@ -121,19 +136,47 @@ export default function ChannelsScreen() {
   const categoriesFlatListRef = useRef<FlatList<FilterItem>>(null);
   const channelsFlatListRef = useRef<FlatList<Channel>>(null);
 
-  // Sync focusedCategoryIdx when navigating in from Home's Custom Groups carousel
+  // Reconcile selected group/category and keep focusedCategoryIdx synced after playlist/group changes
   useEffect(() => {
     if (selectedGroupId) {
       const idx = allCategoriesList.findIndex(
         (item) => item.type === "group" && item.id === selectedGroupId
       );
       if (idx >= 0) {
-        setSelectedCategory(null);
-        setFocusedCategoryIdx(idx);
+        if (selectedCategory !== null) {
+          setSelectedCategory(null);
+        }
+        if (focusedCategoryIdx !== idx) {
+          setFocusedCategoryIdx(idx);
+          setFocusedChannelIdx(0);
+        }
+      } else {
+        setSelectedGroupId(null);
+        setFocusedCategoryIdx(0);
         setFocusedChannelIdx(0);
       }
+    } else if (selectedCategory) {
+      const idx = allCategoriesList.findIndex(
+        (item) => item.type === "category" && item.id === selectedCategory
+      );
+      if (idx === -1) {
+        setSelectedCategory(null);
+        setFocusedCategoryIdx(0);
+        setFocusedChannelIdx(0);
+      } else if (focusedCategoryIdx !== idx) {
+        setFocusedCategoryIdx(idx);
+      }
+    } else if (focusedCategoryIdx !== 0) {
+      setFocusedCategoryIdx(0);
     }
-  }, [selectedGroupId, allCategoriesList]);
+  }, [allCategoriesList, selectedCategory, selectedGroupId, focusedCategoryIdx, setSelectedGroupId]);
+
+  // Never strand Column 1 focus inside an empty channel list
+  useEffect(() => {
+    if (activeColumn === 1 && filteredChannels.length === 0) {
+      setActiveColumn(0);
+    }
+  }, [activeColumn, filteredChannels.length]);
 
   // Listen for dimension changes
   useEffect(() => {
@@ -271,7 +314,7 @@ export default function ChannelsScreen() {
       } else if (item.type === "category") {
         setSelectedGroupId(null);
         setSelectedCategory(item.id);
-        const newChannels = item.id ? allChannels.filter((c) => c.category === item.id) : allChannels;
+        const newChannels = item.id ? channelsByCategory.get(item.id) ?? [] : allChannels;
         updatePreview(newChannels[0] || null);
         setFocusedChannelIdx(0);
       } else {
@@ -281,7 +324,7 @@ export default function ChannelsScreen() {
         setFocusedChannelIdx(0);
       }
     },
-    [allChannels, groups, debouncedSetFocusedChannel, setSelectedGroupId]
+    [allChannels, channelsByCategory, groups, debouncedSetFocusedChannel, setSelectedGroupId]
   );
 
   const handleUp = () => {
@@ -466,7 +509,7 @@ export default function ChannelsScreen() {
               {item.name}
             </Text>
             <Text style={styles.epgShortText} numberOfLines={1}>
-              {item.category || "Live Broadcast"}
+              {formatChannelCategories(item.category, "Live Broadcast")}
             </Text>
           </View>
           {Platform.OS === "web" && (
@@ -618,7 +661,7 @@ export default function ChannelsScreen() {
         <View style={styles.mobileTextCol}>
           <Text style={{ color: colors.text, fontWeight: "bold" }}>{item.name}</Text>
           <Text style={{ color: colors.textSecondary, fontSize: 14 }}>
-            {item.category || "General"}
+            {formatChannelCategories(item.category, "General")}
           </Text>
         </View>
         <Pressable
@@ -662,6 +705,7 @@ export default function ChannelsScreen() {
             <FlatList
               ref={categoriesFlatListRef}
               data={allCategoriesList}
+              extraData={{ focusedCategoryIdx, selectedCategory, selectedGroupId, activeColumn, activeZone }}
               keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
@@ -735,7 +779,7 @@ export default function ChannelsScreen() {
                           {focusedChannel.name}
                         </Text>
                         <Text style={[styles.detailsCategory, { color: colors.info }]}>
-                          {focusedChannel.category || "General"}
+                          {formatChannelCategories(focusedChannel.category, "General")}
                         </Text>
                       </View>
                     </View>
@@ -759,8 +803,18 @@ export default function ChannelsScreen() {
               <FlatList
                 ref={channelsFlatListRef}
                 data={filteredChannels}
+                extraData={{ focusedChannelIdx, focusedChannelId: focusedChannel?.id, activeColumn, activeZone }}
                 keyExtractor={(item) => item.id}
                 renderItem={renderTivimateChannelItem}
+                ListEmptyComponent={
+                  <View style={styles.emptyListContainer}>
+                    <Text style={[styles.emptyListText, { color: colors.textSecondary }]}>
+                      {activeCustomGroup
+                        ? "No channels from your active playlists match this group."
+                        : "No channels available in this category."}
+                    </Text>
+                  </View>
+                }
                 showsVerticalScrollIndicator={true}
                 removeClippedSubviews={false}
                 initialNumToRender={10}
@@ -821,6 +875,15 @@ export default function ChannelsScreen() {
         data={filteredChannels}
         keyExtractor={(item) => item.id}
         renderItem={renderMobileChannelItem}
+        ListEmptyComponent={
+          <View style={styles.emptyListContainer}>
+            <Text style={[styles.emptyListText, { color: colors.textSecondary }]}>
+              {activeCustomGroup
+                ? "No channels from your active playlists match this group."
+                : "No channels available in this category."}
+            </Text>
+          </View>
+        }
       />
 
       <ChannelContextMenuModal
@@ -967,6 +1030,16 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
+  },
+  emptyListContainer: {
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyListText: {
+    fontSize: 14,
+    textAlign: "center",
   },
   listBottomHalf: {
     flex: 0.64,
