@@ -522,4 +522,47 @@ describe("Store Tests", () => {
       warnSpy.mockRestore();
     });
   });
+
+  describe("WeakMap store index helpers", () => {
+    it("getGroupCountMap memoizes, deduplicates per group, and uses null-prototype map", () => {
+      const { getGroupCountMap } = require("../custom-group-store");
+      const groups = [
+        {
+          id: "g1",
+          name: "G1",
+          channelIds: ["c1", "c1", "constructor", "toString", "__proto__"],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "g2",
+          name: "G2",
+          channelIds: ["c1", "c2", "__proto__"],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+      const counts1 = getGroupCountMap(groups);
+      const counts2 = getGroupCountMap(groups);
+      expect(counts1).toBe(counts2);
+      expect(Object.getPrototypeOf(counts1)).toBeNull();
+      expect(counts1.c1).toBe(2);
+      expect(counts1.c2).toBe(1);
+      expect(counts1.constructor).toBe(1);
+      expect(counts1.toString).toBe(1);
+      expect(counts1["__proto__"]).toBe(2);
+    });
+
+    it("getFavoriteSet memoizes and provides O(1) membership checks", () => {
+      const { getFavoriteSet } = require("../favorites-store");
+      const favs = ["c1", "c3", "c1"];
+      const set1 = getFavoriteSet(favs);
+      const set2 = getFavoriteSet(favs);
+      expect(set1).toBe(set2);
+      expect(set1.size).toBe(2);
+      expect(set1.has("c1")).toBe(true);
+      expect(set1.has("c2")).toBe(false);
+      expect(set1.has("c3")).toBe(true);
+    });
+  });
 });

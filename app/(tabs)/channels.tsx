@@ -1253,6 +1253,10 @@ export default function ChannelsScreen() {
       if (video && typeof video.pause === "function") {
         video.pause();
       }
+      if (video && typeof video.removeAttribute === "function") {
+        video.removeAttribute("src");
+        video.load?.();
+      }
       if (previewHlsRef.current) {
         previewHlsRef.current.destroy();
         previewHlsRef.current = null;

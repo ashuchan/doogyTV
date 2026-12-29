@@ -57,7 +57,7 @@ describe("useJioTVStore", () => {
       channelById: {},
       categories: [],
       languages: [],
-      epgByChannel: {},
+      epgByChannel: Object.create(null),
       syncing: false,
       lastError: null,
       returnToChannelId: null,
@@ -281,5 +281,26 @@ describe("useJioTVStore", () => {
     expect(cache["6"]).toBeDefined();
     expect(cache["7"]).toBeUndefined();
     expect(Object.keys(cache)).toHaveLength(50);
+    expect(Object.getPrototypeOf(cache)).toBeNull();
+  });
+
+  it("initializes and resets epgByChannel with a null-prototype map on logout", async () => {
+    const freshStore = useJioTVStore.getState();
+    expect(Object.getPrototypeOf(freshStore.epgByChannel)).toBeNull();
+    jest.isolateModules(() => {
+      const { useJioTVStore: isolatedStore } = require("../jio-tv-store");
+      expect(Object.getPrototypeOf(isolatedStore.getState().epgByChannel)).toBeNull();
+    });
+
+    // Populate epgByChannel via logout reset verification
+    useJioTVStore.setState({
+      epgByChannel: {
+        "173": { isStale: false, programs: [] },
+      },
+    });
+    mockAdapter.logout.mockResolvedValueOnce(true);
+    await useJioTVStore.getState().logout();
+    expect(Object.keys(useJioTVStore.getState().epgByChannel)).toHaveLength(0);
+    expect(Object.getPrototypeOf(useJioTVStore.getState().epgByChannel)).toBeNull();
   });
 });

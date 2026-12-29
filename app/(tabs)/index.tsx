@@ -191,7 +191,7 @@ export default function HomeScreen() {
   }, [playlistIndex.categories, selectedGenre, isTV, isLarge]);
 
   const categoryChannelsMap = useMemo(() => {
-    const map: Record<string, Channel[]> = {};
+    const map: Record<string, Channel[]> = Object.create(null);
     for (const category of categories) {
       const list = playlistIndex.channelsByCategory[category] ?? [];
       map[category] = list.slice(0, maxRowItems);
