@@ -3,6 +3,27 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CustomGroup } from "@/types/group";
 
+const EMPTY_GROUP_COUNTS: Record<string, number> = Object.create(null);
+const groupCountCache = new WeakMap<CustomGroup[], Record<string, number>>();
+
+export function getGroupCountMap(groups: CustomGroup[]): Record<string, number> {
+  if (!Array.isArray(groups)) return EMPTY_GROUP_COUNTS;
+  const cached = groupCountCache.get(groups);
+  if (cached) return cached;
+  const counts: Record<string, number> = Object.create(null);
+  for (const grp of groups) {
+    if (!grp || !Array.isArray(grp.channelIds)) continue;
+    const seen = new Set<string>();
+    for (const id of grp.channelIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+  }
+  groupCountCache.set(groups, counts);
+  return counts;
+}
+
 interface CustomGroupState {
   groups: CustomGroup[];
   selectedGroupId: string | null;

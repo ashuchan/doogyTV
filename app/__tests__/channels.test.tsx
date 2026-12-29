@@ -147,62 +147,82 @@ describe("ChannelsScreen integration tests", () => {
     jest.useRealTimers();
   });
 
-  it("should NOT switch preview Video before 600ms debounce during Column 0 Up/Down navigation", () => {
+  it("should update metadata at 0ms and wait 1000ms dwell before mounting preview Video", () => {
     jest.useFakeTimers();
     jest.replaceProperty(Platform, "OS", "android");
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
     jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    useJioTVStore.setState({ isLowRamDevice: false });
     useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
     useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
 
-    const { getByTestId } = render(<ChannelsScreen />);
-    // Initial preview is Alpha News (All Channels[0])
+    const { getByTestId, queryByTestId, getAllByText } = render(<ChannelsScreen />);
+
+    // At 0ms, 500ms, and 950ms: no preview Video mounted yet; placeholder shown
+    expect(queryByTestId("preview-video")).toBeNull();
+    expect(getByTestId("preview-waiting-placeholder")).toBeTruthy();
+    act(() => {
+      jest.advanceTimersByTime(950);
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+
+    // At >=1000ms dwell: preview Video mounts for Alpha News
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
     expect(getByTestId("preview-video").props.source).toEqual({
       uri: "http://example.com/1.m3u8",
     });
 
-    // Move Down twice in Column 0: All Channels -> News -> Sports (Beta Sports)
+    // Move Down twice in Column 0 -> Sports (Beta Sports): metadata updates at 0ms, Video unmounts immediately
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
     });
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
     });
+    expect(getAllByText("Beta Sports").length).toBeGreaterThanOrEqual(1);
+    expect(queryByTestId("preview-video")).toBeNull();
 
-    // At 300ms (before 600ms debounce), preview <Video source> must NOT have changed yet
+    // Wait 950ms: still waiting
     act(() => {
-      jest.advanceTimersByTime(300);
+      jest.advanceTimersByTime(950);
     });
-    expect(getByTestId("preview-video").props.source).toEqual({
-      uri: "http://example.com/1.m3u8",
-    });
+    expect(queryByTestId("preview-video")).toBeNull();
 
-    // After full 600ms debounce elapses, preview updates to Beta Sports
+    // Wait final 100ms -> Beta Sports preview buffers
     act(() => {
-      jest.advanceTimersByTime(350);
-    });
-    expect(getByTestId("preview-video").props.source).toEqual({
-      uri: "http://example.com/2.m3u8",
-    });
-
-    // Up goes back to News — verify preview does NOT switch at 300ms, only after 600ms
-    act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
-    });
-    act(() => {
-      jest.advanceTimersByTime(300);
+      jest.advanceTimersByTime(100);
     });
     expect(getByTestId("preview-video").props.source).toEqual({
       uri: "http://example.com/2.m3u8",
     });
-    act(() => {
-      jest.advanceTimersByTime(350);
-    });
-    expect(getByTestId("preview-video").props.source).toEqual({
-      uri: "http://example.com/1.m3u8",
-    });
 
+    jest.useRealTimers();
+  });
+
+  it("should disable IPTV preview Video buffering on low-RAM devices", () => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    useJioTVStore.setState({ isLowRamDevice: true });
+    useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+
+    const { getByText, queryByTestId } = render(<ChannelsScreen />);
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+    expect(getByText("Press OK to watch")).toBeTruthy();
+    act(() => {
+      useJioTVStore.setState({ isLowRamDevice: false });
+    });
     jest.useRealTimers();
   });
 
@@ -288,7 +308,8 @@ describe("ChannelsScreen integration tests", () => {
     expect(empty.getByText("No channel focused")).toBeTruthy();
   });
 
-  it("should handle web preview video mount and pause when unfocused", () => {
+  it("should handle web preview video mount after 1s dwell and pause when unfocused", () => {
+    jest.useFakeTimers();
     const React = require("react");
     const jsxRuntime = require("react/jsx-runtime");
     const origWin = (global as any).window;
@@ -325,16 +346,25 @@ describe("ChannelsScreen integration tests", () => {
       return origCreateElement.apply(React, args as any);
     });
 
-    const { unmount } = render(<ChannelsScreen />);
-    expect(playMock).toHaveBeenCalled();
-    unmount();
-    expect(pauseMock).toHaveBeenCalled();
-    jsxSpy.mockRestore();
-    createElSpy.mockRestore();
-    (global as any).window = origWin;
+    try {
+      const { unmount } = render(<ChannelsScreen />);
+      expect(playMock).not.toHaveBeenCalled();
+      act(() => {
+        jest.advanceTimersByTime(1050);
+      });
+      expect(playMock).toHaveBeenCalled();
+      unmount();
+      expect(pauseMock).toHaveBeenCalled();
+    } finally {
+      jsxSpy.mockRestore();
+      createElSpy.mockRestore();
+      (global as any).window = origWin;
+      jest.useRealTimers();
+    }
   });
 
-  it("should handle Column 1 Up/Down navigation and web HLS.js preview", () => {
+  it("should handle Column 1 Up/Down navigation and web HLS.js preview after 1s dwell", () => {
+    jest.useFakeTimers();
     const React = require("react");
     const mockHls = {
       loadSource: jest.fn(),
@@ -385,21 +415,29 @@ describe("ChannelsScreen integration tests", () => {
       return origCreateElement.apply(React, args as any);
     });
 
-    const { unmount } = render(<ChannelsScreen />);
-    expect(mockHls.loadSource).toHaveBeenCalled();
+    try {
+      const { unmount } = render(<ChannelsScreen />);
+      expect(mockHls.loadSource).not.toHaveBeenCalled();
+      act(() => {
+        jest.advanceTimersByTime(1050);
+      });
+      expect(mockHls.loadSource).toHaveBeenCalled();
 
-    // Right to Column 1 -> Down -> Up -> Left back to Column 0
-    act(() => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
-    act(() => { keyHandlers.keydown?.({ key: "ArrowDown", preventDefault: jest.fn() }); });
-    act(() => { keyHandlers.keydown?.({ key: "ArrowUp", preventDefault: jest.fn() }); });
-    act(() => { keyHandlers.keydown?.({ key: "ArrowLeft", preventDefault: jest.fn() }); });
+      // Right to Column 1 -> Down -> Up -> Left back to Column 0
+      act(() => { keyHandlers.keydown?.({ key: "ArrowRight", preventDefault: jest.fn() }); });
+      act(() => { keyHandlers.keydown?.({ key: "ArrowDown", preventDefault: jest.fn() }); });
+      act(() => { keyHandlers.keydown?.({ key: "ArrowUp", preventDefault: jest.fn() }); });
+      act(() => { keyHandlers.keydown?.({ key: "ArrowLeft", preventDefault: jest.fn() }); });
 
-    unmount();
-    expect(mockHls.destroy).toHaveBeenCalled();
-    jsxSpy.mockRestore();
-    createElSpy.mockRestore();
-    (global as any).window = origWin;
-    jest.dontMock("hls.js");
+      unmount();
+      expect(mockHls.destroy).toHaveBeenCalled();
+    } finally {
+      jsxSpy.mockRestore();
+      createElSpy.mockRestore();
+      (global as any).window = origWin;
+      jest.dontMock("hls.js");
+      jest.useRealTimers();
+    }
   });
 
   it("renders low-RAM JioTV browser with EPG dwell, hardware digit jump OSD, and empty filter recovery", () => {

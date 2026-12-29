@@ -42,7 +42,7 @@ describe("ThemeProvider", () => {
     await waitFor(() => {
       expect(AsyncStorage.getItem).toHaveBeenCalledWith("tv-theme");
       expect(getByTestId("theme-value").props.children).toBe("dark");
-      expect(getByTestId("theme-bg").props.children).toBe("#12131C");
+      expect(getByTestId("theme-bg").props.children).toBe("#101116");
     });
 
     fireEvent.press(getByTestId("theme-toggle"));

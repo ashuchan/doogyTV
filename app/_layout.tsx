@@ -1,12 +1,14 @@
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState, useRef, useCallback } from "react";
-import { Platform, View, Text, StyleSheet, Pressable } from "react-native";
+import { Platform, View, Text, StyleSheet, Pressable, AppState } from "react-native";
+import { Image } from "expo-image";
 import { Video, ResizeMode } from "expo-av";
 import { ErrorBoundary } from "./error-boundary";
 import { ThemeProvider } from "@/context/theme-context";
 import { setupBackgroundFetch, stopBackgroundFetch } from "@/utils/background-fetch";
 import { usePlaylistStore } from "@/store/playlist-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
@@ -83,6 +85,11 @@ export default function RootLayout() {
     setupBackgroundFetch();
     if (Platform.OS !== "web") {
       SplashScreen.hideAsync().catch(() => {});
+      try {
+        useJioTVStore.getState().refreshStatus();
+      } catch {
+        // Native module may be absent in tests or legacy builds
+      }
     } else if (typeof document !== "undefined") {
       const styleId = "doggytv-remove-browser-outline";
       if (!document.getElementById(styleId)) {
@@ -106,7 +113,22 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    if (playlists.length > 0 && !loading) {
+    if (Platform.OS === "web") return undefined;
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background") {
+        Image.clearMemoryCache?.()?.catch?.(() => {});
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const hasChannels = playlists.some(
+      (p) => Array.isArray(p?.channels) && p.channels.length > 0
+    );
+    if (hasChannels || (playlists.length > 0 && !loading)) {
       setDataLoaded(true);
     }
   }, [playlists, loading]);
@@ -237,11 +259,11 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   rootContainer: {
     flex: 1,
-    backgroundColor: "#12131C",
+    backgroundColor: "#101116",
   },
   introContainer: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "#12131C",
+    backgroundColor: "#101116",
     justifyContent: "center",
     alignItems: "center",
     zIndex: 9999,
@@ -250,15 +272,15 @@ const styles = StyleSheet.create({
     position: "absolute",
     bottom: 40,
     right: 40,
-    backgroundColor: "rgba(18, 19, 28, 0.72)",
+    backgroundColor: "rgba(16, 17, 22, 0.78)",
     paddingVertical: 10,
     paddingHorizontal: 20,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: "rgba(230, 226, 220, 0.2)",
+    borderColor: "rgba(243, 239, 234, 0.2)",
   },
   skipText: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 14,
     fontWeight: "600",
   },
@@ -269,9 +291,9 @@ function RootLayoutNav() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: "#12131C" },
-        headerTintColor: "#E6E2DC",
-        contentStyle: { backgroundColor: "#12131C" },
+        headerStyle: { backgroundColor: "#101116" },
+        headerTintColor: "#F3EFEA",
+        contentStyle: { backgroundColor: "#101116" },
         headerBackVisible: !isTV,
       }}
     >

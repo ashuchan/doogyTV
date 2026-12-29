@@ -121,7 +121,7 @@ class PngImage:
         return self.average_luminance() <= threshold
 
     def gold_pixel_stats(self) -> tuple[int, tuple[float, float] | None]:
-        """Counts `#E0A138` Soft Warm Amber-Gold focus-ring pixels and returns centroid."""
+        """Counts `#F2B94B` Burnished Champagne Gold focus-ring pixels and returns centroid."""
         step = self._sample_step(max_samples=80000)
         c = self.channels
         px = self.pixels
@@ -134,7 +134,7 @@ class PngImage:
             for x in range(0, self.width, step):
                 i = row_off + x * c
                 r, g, b = px[i], px[i + 1], px[i + 2]
-                if abs(r - 224) <= 40 and abs(g - 161) <= 38 and abs(b - 56) <= 45:
+                if abs(r - 242) <= 40 and abs(g - 185) <= 38 and abs(b - 75) <= 45:
                     count += 1
                     sum_x += x
                     sum_y += y

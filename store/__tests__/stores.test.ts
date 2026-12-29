@@ -225,6 +225,7 @@ describe("Store Tests", () => {
           { id: "local", name: "Local", url: "local://custom", channels: [sampleChannel], lastUpdated: 456 },
         ],
         loading: true,
+        isBackgroundSyncing: false,
         error: "temp",
         addPlaylist: jest.fn(),
         removePlaylist: jest.fn(),
@@ -317,6 +318,158 @@ describe("Store Tests", () => {
       ) as ReturnType<typeof usePlaylistStore.getState>;
       expect(legacyMerged.playlists[0].id).toBe(DEFAULT_DEMO_PLAYLIST.id);
     });
+
+    it("caches getPlaylistIndex via WeakMap and indexes channels by id and category", () => {
+      const { getPlaylistIndex } = require("../playlist-store");
+      const playlists = [
+        {
+          id: "p1",
+          name: "Main",
+          url: "https://example.com/p1.m3u",
+          lastUpdated: 1,
+          channels: [
+            { id: "c1", name: "A", url: "https://example.com/a.m3u8", category: "News" },
+            { id: "c2", name: "B", url: "https://example.com/b.m3u8", category: "Sports" },
+          ],
+        },
+      ];
+      const idx1 = getPlaylistIndex(playlists);
+      const idx2 = getPlaylistIndex(playlists);
+      expect(idx1).toBe(idx2);
+      expect(idx1.allChannels).toHaveLength(2);
+      expect(idx1.channelById.get("c2")?.name).toBe("B");
+      expect(idx1.categories).toEqual(["News", "Sports"]);
+      expect(idx1.channelsByCategory.News).toHaveLength(1);
+    });
+
+    it("handles semicolon-delimited and prototype-key categories safely in getPlaylistIndex", () => {
+      const { getPlaylistIndex } = require("../playlist-store");
+      const playlists = [
+        {
+          id: "p-proto",
+          name: "Untrusted",
+          url: "https://example.com/proto.m3u",
+          lastUpdated: 1,
+          channels: [
+            {
+              id: "c1",
+              name: "Proto Safe",
+              url: "https://example.com/1.m3u8",
+              category: "constructor;toString;__proto__;News",
+            },
+          ],
+        },
+      ];
+      const idx = getPlaylistIndex(playlists);
+      expect(idx.channelsByCategory.constructor).toHaveLength(1);
+      expect(idx.channelsByCategory.toString).toHaveLength(1);
+      expect(idx.channelsByCategory["__proto__"]).toHaveLength(1);
+      expect(idx.channelsByCategory.News).toHaveLength(1);
+      expect(Object.getPrototypeOf(idx.channelsByCategory)).toBeNull();
+    });
+
+    it("coalesces concurrent bulk fetchPlaylists() calls and commits progressive batches", async () => {
+      const m3uParser = require("@/utils/m3u-parser");
+      let resolveFetch!: (val: any) => void;
+      const pending = new Promise((r) => { resolveFetch = r; });
+      const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockImplementation(
+        (_url: unknown, _name: unknown, id: unknown, opts: any) => {
+          opts?.onBatch?.(
+            {
+              id: String(id),
+              name: "Batch",
+              url: "https://example.com/big.m3u",
+              channels: [{ id: "ch-1", name: "Early", url: "https://example.com/1.m3u8", category: "News" }],
+              lastUpdated: 1,
+            },
+            false
+          );
+          return pending;
+        }
+      );
+
+      usePlaylistStore.setState({
+        playlists: [{ id: "big", name: "Big", url: "https://example.com/big.m3u", channels: [], lastUpdated: 0 }],
+      });
+
+      const pA = usePlaylistStore.getState().fetchPlaylists();
+      const pB = usePlaylistStore.getState().fetchPlaylists();
+      expect(spy).toHaveBeenCalledTimes(1);
+      // After initial partial batch, loading unlocks while background sync continues
+      expect(usePlaylistStore.getState().loading).toBe(false);
+      expect(usePlaylistStore.getState().isBackgroundSyncing).toBe(true);
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(1);
+
+      resolveFetch({
+        id: "big",
+        name: "Big",
+        url: "https://example.com/big.m3u",
+        channels: [
+          { id: "ch-1", name: "Early", url: "https://example.com/1.m3u8", category: "News" },
+          { id: "ch-2", name: "Late", url: "https://example.com/2.m3u8", category: "Sports" },
+        ],
+        lastUpdated: 2,
+      });
+      await Promise.all([pA, pB]);
+
+      expect(usePlaylistStore.getState().isBackgroundSyncing).toBe(false);
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(2);
+      spy.mockRestore();
+    });
+
+    it("commits progressive batch over small starter demo playlist and skips truncating larger playlists", async () => {
+      const m3uParser = require("@/utils/m3u-parser");
+      const makeChannels = (count: number) =>
+        Array.from({ length: count }, (_, i) => ({
+          id: `ch-${i}`,
+          name: `Ch ${i}`,
+          url: `https://example.com/${i}.m3u8`,
+          category: "News",
+        }));
+
+      // 1. Fresh launch: 9 demo channels -> 200-channel partial batch MUST commit progressively
+      let resolveDemo!: (val: any) => void;
+      const demoPending = new Promise((r) => { resolveDemo = r; });
+      const spy = jest.spyOn(m3uParser, "fetchM3uPlaylist").mockImplementation(
+        (_url: unknown, _name: unknown, id: unknown, opts: any) => {
+          opts?.onBatch?.(
+            { id: String(id), name: "Demo", url: "https://iptv-org.github.io/iptv/index.m3u", channels: makeChannels(200), lastUpdated: 1 },
+            false
+          );
+          return demoPending;
+        }
+      );
+
+      usePlaylistStore.setState({ playlists: [DEFAULT_DEMO_PLAYLIST] });
+      const demoFetch = usePlaylistStore.getState().fetchPlaylists();
+      expect(usePlaylistStore.getState().loading).toBe(false);
+      expect(usePlaylistStore.getState().isBackgroundSyncing).toBe(true);
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(200);
+      resolveDemo({ ...DEFAULT_DEMO_PLAYLIST, channels: makeChannels(350), lastUpdated: 2 });
+      await demoFetch;
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(350);
+      expect(usePlaylistStore.getState().isBackgroundSyncing).toBe(false);
+
+      // 2. Refresh: 500 existing channels -> 200-channel partial batch must NOT truncate
+      let resolveRefresh!: (val: any) => void;
+      const refreshPending = new Promise((r) => { resolveRefresh = r; });
+      spy.mockImplementation((_url: unknown, _name: unknown, id: unknown, opts: any) => {
+        opts?.onBatch?.(
+          { id: String(id), name: "Big", url: "https://example.com/big.m3u", channels: makeChannels(200), lastUpdated: 1 },
+          false
+        );
+        return refreshPending;
+      });
+      usePlaylistStore.setState({
+        playlists: [{ id: "big", name: "Big", url: "https://example.com/big.m3u", channels: makeChannels(500), lastUpdated: 1 }],
+      });
+      const refreshFetch = usePlaylistStore.getState().fetchPlaylists();
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(500);
+      resolveRefresh({ id: "big", name: "Big", url: "https://example.com/big.m3u", channels: makeChannels(600), lastUpdated: 2 });
+      await refreshFetch;
+      expect(usePlaylistStore.getState().playlists[0].channels).toHaveLength(600);
+      spy.mockRestore();
+    });
   });
 
   describe("useTVNavigationStore", () => {
@@ -367,6 +520,49 @@ describe("Store Tests", () => {
       store.popFocusScope("s4");
       expect(useTVNavigationStore.getState().focusScopeStack).toEqual(["s1", "s2", "s3"]);
       warnSpy.mockRestore();
+    });
+  });
+
+  describe("WeakMap store index helpers", () => {
+    it("getGroupCountMap memoizes, deduplicates per group, and uses null-prototype map", () => {
+      const { getGroupCountMap } = require("../custom-group-store");
+      const groups = [
+        {
+          id: "g1",
+          name: "G1",
+          channelIds: ["c1", "c1", "constructor", "toString", "__proto__"],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "g2",
+          name: "G2",
+          channelIds: ["c1", "c2", "__proto__"],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+      const counts1 = getGroupCountMap(groups);
+      const counts2 = getGroupCountMap(groups);
+      expect(counts1).toBe(counts2);
+      expect(Object.getPrototypeOf(counts1)).toBeNull();
+      expect(counts1.c1).toBe(2);
+      expect(counts1.c2).toBe(1);
+      expect(counts1.constructor).toBe(1);
+      expect(counts1.toString).toBe(1);
+      expect(counts1["__proto__"]).toBe(2);
+    });
+
+    it("getFavoriteSet memoizes and provides O(1) membership checks", () => {
+      const { getFavoriteSet } = require("../favorites-store");
+      const favs = ["c1", "c3", "c1"];
+      const set1 = getFavoriteSet(favs);
+      const set2 = getFavoriteSet(favs);
+      expect(set1).toBe(set2);
+      expect(set1.size).toBe(2);
+      expect(set1.has("c1")).toBe(true);
+      expect(set1.has("c2")).toBe(false);
+      expect(set1.has("c3")).toBe(true);
     });
   });
 });

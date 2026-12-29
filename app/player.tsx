@@ -6,8 +6,9 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
-import { useFavoritesStore } from "@/store/favorites-store";
+import { usePlaylistStore, getPlaylistIndex } from "@/store/playlist-store";
+import { useFavoritesStore, getFavoriteSet } from "@/store/favorites-store";
+import { useCustomGroupStore, getGroupCountMap } from "@/store/custom-group-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
@@ -22,6 +23,7 @@ import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
 import { parseChannelCategories } from "@/utils/category-utils";
 import {
   ArrowLeft,
+  FolderPlus,
   Heart,
   Languages,
   Maximize2,
@@ -52,6 +54,7 @@ import {
   type RecoveryActionKey,
 } from "@/components/JioTVErrorRecoveryModal";
 import { JioTVLoginModal } from "@/components/JioTVLoginModal";
+import { AddToGroupModal } from "@/components/AddToGroupModal";
 import type { JioErrorCode } from "../modules/jiotv-player/src/types";
 
 type HudActionId =
@@ -62,6 +65,7 @@ type HudActionId =
   | "audio"
   | "quality"
   | "favorite"
+  | "groups"
   | "fullscreen";
 
 const PLAYER_GUIDE_SCOPE_ID = "player-guide";
@@ -114,6 +118,7 @@ export default function PlayerScreen() {
   const [error, setError] = useState<string | null>(null);
   const [jioErrorCode, setJioErrorCode] = useState<JioErrorCode | null>(null);
   const [jioLoginVisible, setJioLoginVisible] = useState(false);
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
   const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
@@ -129,7 +134,7 @@ export default function PlayerScreen() {
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const isLandscape = dimensions.width > dimensions.height;
-  const inverted = colors.textInverted || "#12131C";
+  const inverted = colors.textInverted || "#101116";
   const isJioTV = isJioTVChannelId(currentChannelId);
   const jioRawId = extractJioTVChannelId(currentChannelId);
   const mutedRef = useRef(muted);
@@ -145,15 +150,15 @@ export default function PlayerScreen() {
 
   const hudActions: HudActionId[] = useMemo(() => {
     if (isTV && isJioTV) {
-      return ["play", "mute", "guide", "audio", "quality", "favorite"];
+      return ["play", "mute", "guide", "audio", "quality", "favorite", "groups"];
     }
     if (isTV) {
-      return ["play", "mute", "guide", "favorite"];
+      return ["play", "mute", "guide", "favorite", "groups"];
     }
     if (isJioTV) {
-      return ["back", "play", "mute", "guide", "audio", "quality", "favorite"];
+      return ["back", "play", "mute", "guide", "audio", "quality", "favorite", "groups"];
     }
-    return ["back", "play", "mute", "guide", "favorite", "fullscreen"];
+    return ["back", "play", "mute", "guide", "favorite", "groups", "fullscreen"];
   }, [isTV, isJioTV]);
 
   const playHudIdx = Math.max(0, hudActions.indexOf("play"));
@@ -164,20 +169,15 @@ export default function PlayerScreen() {
   }, [hudActions.length, playHudIdx]);
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
-  const allChannels = useMemo(
-    () =>
-      safePlaylists.flatMap((playlist) =>
-        Array.isArray(playlist?.channels) ? playlist.channels : []
-      ),
-    [safePlaylists]
-  );
+  const playlistIndex = useMemo(() => getPlaylistIndex(safePlaylists), [safePlaylists]);
 
   const channel = useMemo(() => {
-    if (isJioTV && currentChannelId) {
+    if (!currentChannelId) return undefined;
+    if (isJioTV) {
       return jioChannelById[currentChannelId];
     }
-    return allChannels.find((c) => c.id === currentChannelId);
-  }, [isJioTV, jioChannelById, allChannels, currentChannelId]);
+    return playlistIndex.channelById.get(currentChannelId);
+  }, [isJioTV, jioChannelById, playlistIndex, currentChannelId]);
 
   const categoryChannels = useMemo(() => {
     if (!channel) return [];
@@ -187,15 +187,19 @@ export default function PlayerScreen() {
     }
     const primaryCategory = parseChannelCategories(channel.category)[0];
     if (!primaryCategory) {
-      return allChannels.filter((c) => c.category === channel.category);
+      return playlistIndex.allChannels.filter((c) => c.category === channel.category);
     }
-    return allChannels.filter((c) =>
-      parseChannelCategories(c.category).includes(primaryCategory)
-    );
-  }, [isJioTV, jioCatalog, allChannels, channel]);
+    return playlistIndex.channelsByCategory[primaryCategory] ?? [];
+  }, [isJioTV, jioCatalog, playlistIndex, channel]);
 
   const currentIdx = categoryChannels.findIndex((c) => c.id === currentChannelId);
-  const isFavorite = favorites.includes(currentChannelId || "");
+  const isFavorite = useMemo(
+    () => (currentChannelId ? getFavoriteSet(favorites).has(currentChannelId) : false),
+    [favorites, currentChannelId]
+  );
+  const assignedGroupCount = useCustomGroupStore((s) =>
+    currentChannelId ? getGroupCountMap(s.groups)[currentChannelId] ?? 0 : 0
+  );
   const currentEpg = jioRawId ? jioEpgByChannel[jioRawId] : undefined;
   const nowProgram = currentEpg?.programs?.[0] ?? null;
 
@@ -412,6 +416,22 @@ export default function PlayerScreen() {
     }
   };
 
+  const openGroupModal = useCallback(() => {
+    if (!channel) return;
+    if (controlsTimeout.current) {
+      clearTimeout(controlsTimeout.current);
+      controlsTimeout.current = null;
+    }
+    setGuideVisible(false);
+    setControlsVisible(true);
+    setGroupModalVisible(true);
+  }, [channel]);
+
+  const closeGroupModal = useCallback(() => {
+    setGroupModalVisible(false);
+    showControls();
+  }, [showControls]);
+
   const handleFullscreen = async () => {
     if (Platform.OS === "web") {
       const container = document.getElementById("video-container");
@@ -459,6 +479,9 @@ export default function PlayerScreen() {
       case "favorite":
         handleFavoriteToggle();
         break;
+      case "groups":
+        openGroupModal();
+        break;
       case "fullscreen":
         handleFullscreen();
         break;
@@ -481,7 +504,8 @@ export default function PlayerScreen() {
       (topScope === undefined || topScope === PLAYER_GUIDE_SCOPE_ID) &&
       !trackDrawerMode &&
       !jioErrorCode &&
-      !jioLoginVisible,
+      !jioLoginVisible &&
+      !groupModalVisible,
     onUp: () => {
       if (guideVisible) {
         if (focusedGuideIdx > 0) {
@@ -582,6 +606,13 @@ export default function PlayerScreen() {
     onMenu: () => {
       if (isJioTV && !error && !jioErrorCode) {
         setTrackDrawerMode("quality");
+      } else if (channel && !error && !jioErrorCode) {
+        openGroupModal();
+      }
+    },
+    onOptions: () => {
+      if (channel && !error && !jioErrorCode) {
+        openGroupModal();
       }
     },
     onInfo: () => {
@@ -843,7 +874,9 @@ export default function PlayerScreen() {
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: true,
-          backBufferLength: 90,
+          backBufferLength: 20,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 30,
         });
 
         hlsRef.current = hls;
@@ -1014,7 +1047,7 @@ export default function PlayerScreen() {
         <TVFocusable
           style={[
             styles.guideItem,
-            isCurrent && { backgroundColor: "rgba(224, 161, 56, 0.18)" },
+            isCurrent && { backgroundColor: "rgba(242, 185, 75, 0.18)" },
           ]}
           focusedStyle={{ borderColor: TV_COLORS.focusRing }}
           isSpatialFocused={isSpatialFocused}
@@ -1030,7 +1063,8 @@ export default function PlayerScreen() {
                 style={styles.guideItemLogo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy="memory-disk"
+                cachePolicy={isTV ? "disk" : "memory-disk"}
+                allowDownscaling={true}
                 recyclingKey={item.id}
               />
             ) : (
@@ -1053,7 +1087,7 @@ export default function PlayerScreen() {
         </TVFocusable>
       );
     },
-    [currentChannelId, guideVisible, focusedGuideIdx, colors.primary, switchToChannel]
+    [currentChannelId, guideVisible, focusedGuideIdx, isTV, colors.primary, switchToChannel]
   );
 
   // Honest unsupported card when opening a jiotv:// channel on Web
@@ -1253,7 +1287,7 @@ export default function PlayerScreen() {
         {controlsVisible && !guideVisible && !error && (
           <View style={styles.controlsContainer}>
             <LinearGradient
-              colors={["rgba(18, 19, 28, 0.8)", "transparent"]}
+              colors={["rgba(16, 17, 22, 0.8)", "transparent"]}
               style={styles.topGradient}
             >
               <SafeAreaView
@@ -1273,7 +1307,7 @@ export default function PlayerScreen() {
             </LinearGradient>
 
             <LinearGradient
-              colors={["transparent", "rgba(18, 19, 28, 0.94)"]}
+              colors={["transparent", "rgba(16, 17, 22, 0.94)"]}
               style={styles.bottomGradient}
             >
               <SafeAreaView
@@ -1289,6 +1323,7 @@ export default function PlayerScreen() {
                       source={{ uri: channel.logo }}
                       style={styles.hudLogo}
                       contentFit="contain"
+                      allowDownscaling={true}
                     />
                   )}
                   <View style={styles.hudTextContainer}>
@@ -1369,11 +1404,36 @@ export default function PlayerScreen() {
                     <Heart
                       size={isTV ? 26 : 24}
                       color={colors.white}
-                      fill={isFavorite ? colors.accent || "#D96B78" : "none"}
+                      fill={isFavorite ? colors.accent || "#E85D75" : "none"}
                     />,
                     handleFavoriteToggle,
                     isFavorite ? "Remove from favorites" : "Add to favorites",
                     isFavorite
+                  )}
+
+                  {renderControlButton(
+                    "groups",
+                    <View style={styles.groupControlWrap}>
+                      <FolderPlus
+                        size={isTV ? 26 : 24}
+                        color={assignedGroupCount > 0 ? colors.primary : colors.white}
+                      />
+                      {assignedGroupCount > 0 && (
+                        <View
+                          testID="player-groups-count-badge"
+                          style={[styles.groupCountBadge, { backgroundColor: colors.primary }]}
+                        >
+                          <Text style={[styles.groupCountBadgeText, { color: inverted }]}>
+                            {assignedGroupCount}
+                          </Text>
+                        </View>
+                      )}
+                    </View>,
+                    openGroupModal,
+                    assignedGroupCount > 0
+                      ? `Manage custom groups (${assignedGroupCount})`
+                      : "Add to custom groups",
+                    assignedGroupCount > 0
                   )}
 
                   <View style={styles.spacer} />
@@ -1412,7 +1472,10 @@ export default function PlayerScreen() {
               data={categoryChannels}
               keyExtractor={(item) => item.id}
               showsVerticalScrollIndicator={false}
-              removeClippedSubviews={false}
+              initialNumToRender={12}
+              maxToRenderPerBatch={10}
+              windowSize={5}
+              removeClippedSubviews={Platform.OS === "android"}
               getItemLayout={(_data, index) => ({
                 length: GUIDE_ITEM_HEIGHT,
                 offset: GUIDE_ITEM_HEIGHT * index,
@@ -1472,6 +1535,12 @@ export default function PlayerScreen() {
         }}
         onCancel={() => setJioLoginVisible(false)}
       />
+
+      <AddToGroupModal
+        visible={groupModalVisible}
+        channel={channel ?? null}
+        onClose={closeGroupModal}
+      />
     </View>
   );
 }
@@ -1502,7 +1571,7 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   errorText: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 16,
     textAlign: "center",
     marginBottom: 16,
@@ -1545,7 +1614,7 @@ const styles = StyleSheet.create({
   },
   channelTitle: {
     flex: 1,
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 18,
     fontWeight: "bold",
     marginHorizontal: 12,
@@ -1565,11 +1634,32 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+  groupControlWrap: {
+    position: "relative",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  groupCountBadge: {
+    position: "absolute",
+    top: -6,
+    right: -10,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 4,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  groupCountBadgeText: {
+    fontSize: 14,
+    lineHeight: 16,
+    fontWeight: "800",
+  },
   spacer: {
     flex: 1,
   },
   errorTitle: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 20,
     fontWeight: "bold",
     marginBottom: 8,
@@ -1578,12 +1668,12 @@ const styles = StyleSheet.create({
   hudContainer: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(30, 31, 46, 0.88)",
+    backgroundColor: "rgba(26, 28, 36, 0.9)",
     borderRadius: 12,
     padding: 10,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: "rgba(255, 248, 240, 0.08)",
+    borderColor: "rgba(243, 239, 234, 0.11)",
   },
   hudLogo: {
     width: 52,
@@ -1601,25 +1691,25 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   hudTitle: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 16,
     fontWeight: "bold",
     flexShrink: 1,
   },
   resolutionBadge: {
-    backgroundColor: "#E0A138",
+    backgroundColor: "#F2B94B",
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 6,
     marginLeft: 10,
   },
   resolutionText: {
-    color: "#12131C",
+    color: "#101116",
     fontSize: 14,
     fontWeight: "bold",
   },
   epgText: {
-    color: "#9D9791",
+    color: "#A8A29E",
     fontSize: 14,
     marginBottom: 2,
   },
@@ -1629,15 +1719,15 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: 320,
-    backgroundColor: "rgba(18, 19, 28, 0.96)",
+    backgroundColor: "rgba(16, 17, 22, 0.96)",
     borderRightWidth: 1,
-    borderRightColor: "rgba(255, 248, 240, 0.08)",
+    borderRightColor: "rgba(243, 239, 234, 0.11)",
     paddingVertical: 16,
     paddingHorizontal: 14,
     zIndex: 200,
   },
   guideTitle: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 20,
     fontWeight: "bold",
     marginBottom: 14,
@@ -1674,12 +1764,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   guideItemPlaceholderText: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 14,
     fontWeight: "bold",
   },
   guideItemName: {
-    color: "#E6E2DC",
+    color: "#F3EFEA",
     fontSize: 16,
     fontWeight: "500",
     flex: 1,

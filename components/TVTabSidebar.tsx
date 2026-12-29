@@ -179,11 +179,11 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
     settings: Settings,
   };
 
-  const bgColor = colors.surface || TV_COLORS?.panel || "#1B1C2A";
-  const focusRing = colors.primary || TV_COLORS?.focusRing || "#E0A138";
+  const bgColor = colors.surface || TV_COLORS?.panel || "#1A1C24";
+  const focusRing = colors.primary || TV_COLORS?.focusRing || "#F2B94B";
   const jioBadge = colors.info || colors.primary || TV_COLORS?.jioBadge || "#6AA6E8";
-  const inactiveSourceColor = colors.textSecondary || TV_COLORS?.textSecondary || "#9D9791";
-  const sourcePillBg = colors.card || colors.surface || "#222436";
+  const inactiveSourceColor = colors.textSecondary || TV_COLORS?.textSecondary || "#A8A29E";
+  const sourcePillBg = colors.card || colors.surface || "#242733";
 
   return (
     <>
@@ -193,7 +193,7 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
           styles.scrim,
           {
             opacity: scrimAnim,
-            backgroundColor: "rgba(18, 19, 28, 0.65)",
+            backgroundColor: "rgba(16, 17, 22, 0.7)",
           },
         ]}
       />
@@ -332,11 +332,11 @@ export function TVTabSidebar({ state, descriptors, navigation }: TVTabSidebarPro
                 style={[
                   styles.navItem,
                   !isExpanded && styles.navItemCollapsed,
-                  isTabActive && { backgroundColor: "rgba(224, 161, 56, 0.12)" },
+                  isTabActive && { backgroundColor: "rgba(242, 185, 75, 0.12)" },
                 ]}
                 focusedStyle={{
                   borderColor: focusRing,
-                  backgroundColor: "rgba(224, 161, 56, 0.16)",
+                  backgroundColor: "rgba(242, 185, 75, 0.18)",
                 }}
               >
                 <View style={[styles.navItemContent, !isExpanded && styles.navItemContentCollapsed]}>

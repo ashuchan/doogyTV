@@ -50,10 +50,15 @@ function FocusAnimatedContainer({
   children,
 }: FocusAnimatedContainerProps) {
   const { colors } = useTheme();
-  const focusBorderColor = colors.focus || colors.primary || "#E0A138";
+  const focusBorderColor = colors.focus || colors.primary || "#F2B94B";
   const scaleAnim = useRef(new Animated.Value(isFocused ? 1.05 : 1.0)).current;
+  const prevFocusedRef = useRef(isFocused);
 
   useEffect(() => {
+    if (prevFocusedRef.current === isFocused) {
+      return;
+    }
+    prevFocusedRef.current = isFocused;
     Animated.spring(scaleAnim, {
       toValue: isFocused ? 1.05 : 1.0,
       friction: 7,
@@ -146,7 +151,7 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
     ref
   ) => {
     const { colors } = useTheme();
-    const focusBorderColor = colors.focus || colors.primary || "#E0A138";
+    const focusBorderColor = colors.focus || colors.primary || "#F2B94B";
     const [isFocused, setIsFocused] = useState(false);
     const localRef = useRef<any>(null);
 

@@ -92,7 +92,10 @@ export async function performUpdate(): Promise<boolean> {
     if (usePlaylistStore.persist?.hasHydrated?.() === false) {
       return false;
     }
-    const { fetchPlaylists } = usePlaylistStore.getState();
+    const { fetchPlaylists, loading, isBackgroundSyncing } = usePlaylistStore.getState();
+    if (loading || isBackgroundSyncing) {
+      return false;
+    }
     await fetchPlaylists();
     
     // Update the last check time

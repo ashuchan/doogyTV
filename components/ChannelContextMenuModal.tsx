@@ -96,8 +96,8 @@ export function ChannelContextMenuModal({
         icon: (
           <Heart
             size={20}
-            color={isFavorite ? colors.accent || "#D96B78" : colors.textSecondary}
-            fill={isFavorite ? colors.accent || "#D96B78" : "transparent"}
+            color={isFavorite ? colors.accent || "#E85D75" : colors.textSecondary}
+            fill={isFavorite ? colors.accent || "#E85D75" : "transparent"}
           />
         ),
         label: isFavorite ? "Remove from Favorites" : "Add to Favorites",
@@ -131,7 +131,7 @@ export function ChannelContextMenuModal({
     if (currentGroupId) {
       actions.push({
         id: "remove-group",
-        icon: <Trash2 size={20} color={colors.error || "#D96B78"} />,
+        icon: <Trash2 size={20} color={colors.error || "#F07178"} />,
         label: "Remove from This Group",
         variant: "danger",
         onPress: () => {
@@ -186,11 +186,11 @@ export function ChannelContextMenuModal({
           accessibilityViewIsModal={true}
           style={[
             styles.dialog,
-            { backgroundColor: colors.background || "#12131C", borderColor: colors.border },
+            { backgroundColor: colors.background || "#101116", borderColor: colors.border },
           ]}
         >
           <View style={styles.header}>
-            <View style={[styles.badge, { backgroundColor: "rgba(255, 179, 56, 0.15)" }]}>
+            <View style={[styles.badge, { backgroundColor: "rgba(242, 185, 75, 0.15)" }]}>
               <Text style={[styles.badgeText, { color: colors.primary }]}>🐾 CHANNEL OPTIONS</Text>
             </View>
             <Text
@@ -213,7 +213,7 @@ export function ChannelContextMenuModal({
           <View style={styles.menuList}>
             {menuActions.map((action, index) => {
               const textColor =
-                action.variant === "danger" ? colors.error || "#D96B78" : colors.text;
+                action.variant === "danger" ? colors.error || "#F07178" : colors.text;
 
               if (isTV) {
                 return (
@@ -247,7 +247,7 @@ export function ChannelContextMenuModal({
                     styles.menuItem,
                     {
                       backgroundColor: pressed
-                        ? "rgba(255, 179, 56, 0.12)"
+                        ? "rgba(242, 185, 75, 0.12)"
                         : colors.surface || colors.card,
                     },
                   ]}
@@ -277,7 +277,7 @@ export function ChannelContextMenuModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: "rgba(18, 19, 28, 0.85)",
+    backgroundColor: "rgba(16, 17, 22, 0.85)",
     justifyContent: "center",
     alignItems: "center",
     padding: 20,

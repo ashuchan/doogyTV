@@ -102,16 +102,16 @@ export const TV_SIDEBAR_COLLAPSED_WIDTH = 96;
 export const TV_SIDEBAR_EXPANDED_WIDTH = 240;
 
 export const TV_COLORS = {
-  canvas: "#12131C",
-  panel: "#1B1C2A",
-  chip: "#222436",
-  text: "#E6E2DC",
-  textSecondary: "#9D9791",
-  focusRing: "#E0A138",
+  canvas: "#101116",
+  panel: "#1A1C24",
+  chip: "#242733",
+  text: "#F3EFEA",
+  textSecondary: "#A8A29E",
+  focusRing: "#F2B94B",
   jioBadge: "#6AA6E8",
-  error: "#E86E6E",
-  success: "#459A49",
-  accent: "#D96B78",
+  error: "#F07178",
+  success: "#52C07A",
+  accent: "#E85D75",
 } as const;
 
 export const TV_TYPOGRAPHY = {
@@ -127,7 +127,7 @@ export const TV_TYPOGRAPHY = {
 // Zero-blur single-pass focus stroke definition
 export const tvFocusStroke = {
   borderWidth: 2.5,
-  borderColor: "#E0A138",
+  borderColor: "#F2B94B",
 };
 
 // TV-specific styles
@@ -135,7 +135,7 @@ export const tvStyles = {
   // Larger focus ring for TV navigation
   focusRing: {
     borderWidth: 2.5,
-    borderColor: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA, zero HDR glare)
+    borderColor: "#F2B94B", // Burnished Champagne Gold (Warm Studio Dark, HDR-safe)
     borderRadius: 12,
   },
   

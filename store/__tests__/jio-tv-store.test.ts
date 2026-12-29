@@ -57,7 +57,7 @@ describe("useJioTVStore", () => {
       channelById: {},
       categories: [],
       languages: [],
-      epgByChannel: {},
+      epgByChannel: Object.create(null),
       syncing: false,
       lastError: null,
       returnToChannelId: null,
@@ -260,5 +260,47 @@ describe("useJioTVStore", () => {
     const res = await useJioTVStore.getState().loadEpg("173");
     expect(res).toEqual(staleCached);
     expect(useJioTVStore.getState().epgByChannel["173"]).toEqual(staleCached);
+  });
+
+  it("evicts oldest entries from in-memory epgByChannel past MAX_IN_MEMORY_EPG (50)", () => {
+    const { upsertEpgLru, MAX_IN_MEMORY_EPG } = require("../jio-tv-store");
+    expect(MAX_IN_MEMORY_EPG).toBe(50);
+    let cache: Record<string, any> = {};
+    for (let i = 1; i <= 55; i++) {
+      cache = upsertEpgLru(cache, String(i), { isStale: false, programs: [] });
+    }
+    expect(Object.keys(cache)).toHaveLength(50);
+    expect(cache["1"]).toBeUndefined();
+    expect(cache["5"]).toBeUndefined();
+    expect(cache["6"]).toBeDefined();
+    expect(cache["55"]).toBeDefined();
+
+    // Refreshing "6" keeps it alive when adding "56"
+    cache = upsertEpgLru(cache, "6", { isStale: false, programs: [] });
+    cache = upsertEpgLru(cache, "56", { isStale: false, programs: [] });
+    expect(cache["6"]).toBeDefined();
+    expect(cache["7"]).toBeUndefined();
+    expect(Object.keys(cache)).toHaveLength(50);
+    expect(Object.getPrototypeOf(cache)).toBeNull();
+  });
+
+  it("initializes and resets epgByChannel with a null-prototype map on logout", async () => {
+    const freshStore = useJioTVStore.getState();
+    expect(Object.getPrototypeOf(freshStore.epgByChannel)).toBeNull();
+    jest.isolateModules(() => {
+      const { useJioTVStore: isolatedStore } = require("../jio-tv-store");
+      expect(Object.getPrototypeOf(isolatedStore.getState().epgByChannel)).toBeNull();
+    });
+
+    // Populate epgByChannel via logout reset verification
+    useJioTVStore.setState({
+      epgByChannel: {
+        "173": { isStale: false, programs: [] },
+      },
+    });
+    mockAdapter.logout.mockResolvedValueOnce(true);
+    await useJioTVStore.getState().logout();
+    expect(Object.keys(useJioTVStore.getState().epgByChannel)).toHaveLength(0);
+    expect(Object.getPrototypeOf(useJioTVStore.getState().epgByChannel)).toBeNull();
   });
 });

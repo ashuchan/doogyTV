@@ -168,4 +168,35 @@ describe("RootLayout", () => {
     });
     (globalThis as any).URLSearchParams = origUSP;
   });
+
+  it("hydrates JioTV device capabilities on native mount and clears expo-image memory cache on background", () => {
+    const { AppState } = require("react-native");
+    const { Image } = require("expo-image");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+
+    const refreshSpy = jest.spyOn(useJioTVStore.getState(), "refreshStatus").mockImplementation(() => {});
+    const clearMemSpy = jest.spyOn(Image, "clearMemoryCache").mockResolvedValue(true as any);
+    let appStateCb: ((state: string) => void) | null = null;
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation((...args: any[]) => {
+        if (args[0] === "change") appStateCb = args[1];
+        return { remove: jest.fn() } as any;
+      });
+
+    try {
+      const { unmount } = render(<RootLayout />);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        appStateCb?.("background");
+      });
+      expect(clearMemSpy).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      appStateSpy.mockRestore();
+      refreshSpy.mockRestore();
+      clearMemSpy.mockRestore();
+    }
+  });
 });

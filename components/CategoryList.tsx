@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useCallback } from "react";
-import { StyleSheet, View, Text, FlatList, Dimensions } from "react-native";
+import { StyleSheet, View, Text, FlatList, Dimensions, Platform } from "react-native";
 import { useTheme } from "@/context/theme-context";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "./ChannelCard";
 import { Channel } from "@/types/channel";
@@ -107,8 +107,8 @@ function CategoryListInner({
         showsHorizontalScrollIndicator={false}
         initialNumToRender={5}
         maxToRenderPerBatch={5}
-        windowSize={5}
-        removeClippedSubviews={false}
+        windowSize={3}
+        removeClippedSubviews={Platform.OS === "android"}
         getItemLayout={(_data, index) => ({
           length: itemStep,
           offset: itemStep * index,
