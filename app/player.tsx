@@ -19,6 +19,7 @@ import {
 } from "@/services/jiotv-adapter";
 import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
 import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
+import { parseChannelCategories } from "@/utils/category-utils";
 import {
   ArrowLeft,
   Heart,
@@ -184,7 +185,13 @@ export default function PlayerScreen() {
       const sameCat = jioCatalog.filter((c) => c.category === channel.category);
       return sameCat.length > 0 ? sameCat : jioCatalog;
     }
-    return allChannels.filter((c) => c.category === channel.category);
+    const primaryCategory = parseChannelCategories(channel.category)[0];
+    if (!primaryCategory) {
+      return allChannels.filter((c) => c.category === channel.category);
+    }
+    return allChannels.filter((c) =>
+      parseChannelCategories(c.category).includes(primaryCategory)
+    );
   }, [isJioTV, jioCatalog, allChannels, channel]);
 
   const currentIdx = categoryChannels.findIndex((c) => c.id === currentChannelId);
