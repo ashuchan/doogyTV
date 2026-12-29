@@ -198,6 +198,7 @@ describe("useJioTVStore", () => {
       Object.assign(new Error(message), { code });
 
     for (const code of [
+      "JIO_AUTH_NON_JIO_NUMBER",
       "JIO_AUTH_OTP_COOLDOWN",
       "JIO_AUTH_ATTEMPTS_EXCEEDED",
       "JIO_PLAN_3012",

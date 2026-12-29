@@ -39,6 +39,7 @@ data class JioHttpPolicy(
   companion object {
     const val MAX_REDIRECTS = 5
     const val DEFAULT_BUDGET_MS = 5_000L
+    const val AUTH_CATALOG_BUDGET_MS = 15_000L
     const val MAX_AUTH_DRM_BYTES = 256L * 1024L
     const val MAX_GETURL_BYTES = 64L * 1024L
     const val MAX_CATALOG_BYTES = 10L * 1024L * 1024L
@@ -141,7 +142,8 @@ object JioUrlSecurity {
     "appkey",
     "lbcookie",
     "usergroup",
-    "analyticsid"
+    "analyticsid",
+    "sid"
   )
 
   val STRIPPED_JIO_QUERY_PARAMS = setOf("__hdnea__", "hdnea", "hdnts")
@@ -568,6 +570,7 @@ class JioHttpDataSource(
 
   companion object {
     const val DEFAULT_USER_AGENT = "okhttp/4.12.0"
+    const val PLAYBACK_USER_AGENT = "plaYtv/7.1.8 (Linux;Android 8.1.0) ExoPlayerLib/2.11.7"
 
     fun readCapped(stream: InputStream, maxBytes: Long): ByteArray {
       val out = ByteArrayOutputStream()
@@ -608,9 +611,10 @@ class JioHttpClient(
     method: String = "GET",
     headers: Map<String, String> = emptyMap(),
     body: ByteArray? = null,
-    maxResponseBytes: Long = policy.maxResponseBytes
+    maxResponseBytes: Long = policy.maxResponseBytes,
+    budgetMs: Long = policy.totalBudgetMs
   ): JioHttpResponse {
-    val dsPolicy = policy.copy(maxResponseBytes = maxResponseBytes)
+    val dsPolicy = policy.copy(maxResponseBytes = maxResponseBytes, totalBudgetMs = budgetMs)
     val ds = JioHttpDataSource(dsPolicy, userAgent)
     val httpMethod = when (method.uppercase()) {
       "POST" -> DataSpec.HTTP_METHOD_POST

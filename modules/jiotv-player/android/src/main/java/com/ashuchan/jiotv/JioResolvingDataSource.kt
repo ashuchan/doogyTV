@@ -17,7 +17,7 @@ class JioResolvingDataSourceResolver(
   private val channelId: String,
   private val allowedHosts: Set<String> = JioHttpPolicy.DEFAULT_JIO_ALLOWED_HOSTS,
   private val tokenProvider: (channelId: String, budgetMs: Long) -> JioStreamDescriptor,
-  private val budgetMs: Long = JioHttpPolicy.DEFAULT_BUDGET_MS
+  private val budgetMs: Long = SingleFlightTokenCoordinator.DEFAULT_BUDGET_MS
 ) : ResolvingDataSource.Resolver {
 
   override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {

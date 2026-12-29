@@ -104,6 +104,7 @@ class SingleFlightTokenCoordinator(
   private val zapGeneration = AtomicLong(0L)
   private val refreshLock = Any()
   private val otpLock = Any()
+  private var otpSendInFlight: Boolean = false
 
   fun currentZapGeneration(): Long = zapGeneration.get()
 
@@ -376,6 +377,30 @@ class SingleFlightTokenCoordinator(
     if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
   }
 
+  fun withOtpSend(block: () -> Unit): Int {
+    synchronized(otpLock) {
+      if (otpSendInFlight || remainingOtpCooldownSec() > 0) {
+        throw JioCodedException(JioErrorCode.JIO_AUTH_OTP_COOLDOWN)
+      }
+      otpSendInFlight = true
+    }
+    var succeeded = false
+    return try {
+      block()
+      succeeded = true
+      synchronized(otpLock) {
+        otpSendInFlight = false
+        recordOtpSend()
+      }
+    } finally {
+      if (!succeeded) {
+        synchronized(otpLock) {
+          otpSendInFlight = false
+        }
+      }
+    }
+  }
+
   fun recordOtpSend(): Int = synchronized(otpLock) {
     val rem = remainingOtpCooldownSec()
     if (rem > 0) {
@@ -439,7 +464,7 @@ class SingleFlightTokenCoordinator(
   }
 
   companion object {
-    const val DEFAULT_BUDGET_MS = 5_000L
+    const val DEFAULT_BUDGET_MS = 12_000L
     const val REFRESH_LEAD_MS = 25_000L
     const val MIN_TTL_MS = 30_000L
     const val DEFAULT_TTL_MS = 60_000L

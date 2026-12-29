@@ -7,7 +7,11 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
 import java.net.URLEncoder
-import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 
 data class JioEndpoints(
   val sendOtpUrl: String = "https://jiotvapi.media.jio.com/userservice/apis/v1/loginotp/send",
@@ -34,17 +38,39 @@ class JioTVApiClient(
   fun sendOtp(rawMobile: String, coordinator: SingleFlightTokenCoordinator): Int {
     val normalized = AndroidKeyStoreVault.normalizeAndValidateIndianMobile(rawMobile)
       ?: throw JioCodedException(JioErrorCode.JIO_AUTH_INVALID_PHONE)
-    val cooldownSec = coordinator.recordOtpSend()
-    val encodedNumber = Base64.encodeToString("+91$normalized".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-    val body = JSONObject().put("number", encodedNumber).toString().toByteArray(Charsets.UTF_8)
-    val resp = executeAuthPost(endpoints.sendOtpUrl, body, baseMobileHeaders())
-    if (resp.code == 429) {
-      throw JioRateLimitedException(parseRetryAfterMs(resp.headers))
-    }
-    if (resp.code !in 200..299) {
+    return coordinator.withOtpSend {
+      val encodedNumber = Base64.encodeToString("+91$normalized".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+      val body = JSONObject().put("number", encodedNumber).toString().toByteArray(Charsets.UTF_8)
+      val resp = executeAuthPost(
+        url = endpoints.sendOtpUrl,
+        body = body,
+        headers = otpHeaders(),
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS,
+        op = "sendOtp"
+      )
+      if (resp.code == 429) {
+        logSafeAuthFailure("sendOtp", JioErrorCode.JIO_RATE_LIMITED_429, httpStatus = 429)
+        throw JioRateLimitedException(parseRetryAfterMs(resp.headers))
+      }
+      if (resp.code in 200..299) {
+        return@withOtpSend
+      }
+      if (resp.code in 400..499) {
+        val upstreamCode = extractUpstreamCode(resp.body)
+        val bodyText = runCatching { String(resp.body, Charsets.UTF_8) }.getOrDefault("")
+        val isNonJio = upstreamCode == 1002 ||
+          bodyText.contains("Jio phone number", ignoreCase = true) ||
+          bodyText.contains("not a jio", ignoreCase = true)
+        if (isNonJio) {
+          logSafeAuthFailure("sendOtp", JioErrorCode.JIO_AUTH_NON_JIO_NUMBER, httpStatus = resp.code, upstreamCode = upstreamCode)
+          throw JioCodedException(JioErrorCode.JIO_AUTH_NON_JIO_NUMBER, httpStatus = resp.code)
+        }
+        logSafeAuthFailure("sendOtp", JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code, upstreamCode = upstreamCode)
+        throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code)
+      }
+      logSafeAuthFailure("sendOtp", JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code)
       throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code)
     }
-    return cooldownSec
   }
 
   fun verifyOtp(
@@ -65,33 +91,40 @@ class JioTVApiClient(
 
     return coordinator.verifyOtpWithCap(otpChars) { chars ->
       val encodedNumber = Base64.encodeToString("+91$normalized".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-      val deviceId = randomHexDeviceId()
+      val androidId = UUID.randomUUID().toString()
       val payload = JSONObject().apply {
         put("number", encodedNumber)
         put("otp", String(chars))
         put("deviceInfo", JSONObject().apply {
-          put("consumptionDeviceName", "AndroidTV")
+          put("consumptionDeviceName", "unknown sdk_google_atv_x86")
           put("info", JSONObject().apply {
             put("type", "android")
-            put("platform", JSONObject().put("name", "Android"))
-            put("androidId", deviceId)
+            put("platform", JSONObject().put("name", "generic_x86"))
+            put("androidId", androidId)
           })
         })
       }.toString().toByteArray(Charsets.UTF_8)
 
-      val headers = LinkedHashMap<String, String>(baseMobileHeaders())
-      headers["deviceId"] = deviceId
-      val resp = executeAuthPost(endpoints.verifyOtpUrl, payload, headers)
+      val resp = executeAuthPost(
+        url = endpoints.verifyOtpUrl,
+        body = payload,
+        headers = otpHeaders(),
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS,
+        op = "verifyOtp"
+      )
       if (resp.code == 429) {
+        logSafeAuthFailure("verifyOtp", JioErrorCode.JIO_RATE_LIMITED_429, httpStatus = 429)
         throw JioRateLimitedException(parseRetryAfterMs(resp.headers))
       }
       if (resp.code == 400 || resp.code == 401 || resp.code == 403) {
+        logSafeAuthFailure("verifyOtp", JioErrorCode.JIO_AUTH_INVALID_OTP, httpStatus = resp.code, upstreamCode = extractUpstreamCode(resp.body))
         return@verifyOtpWithCap null
       }
       if (resp.code !in 200..299) {
+        logSafeAuthFailure("verifyOtp", JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code, upstreamCode = extractUpstreamCode(resp.body))
         throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, httpStatus = resp.code)
       }
-      parseAuthTokens(resp.body, normalized, deviceId)
+      parseAuthTokens(resp.body, normalized, androidId)
     }
   }
 
@@ -101,16 +134,24 @@ class JioTVApiClient(
       put("appName", APP_NAME)
       put("deviceId", tokens.deviceId)
       put("refreshToken", tokens.refreshToken)
+      put("uniqueId", tokens.uniqueId)
     }.toString().toByteArray(Charsets.UTF_8)
 
     try {
-      val resp = executeAuthPost(endpoints.refreshTokenUrl, refreshBody, refreshHeaders)
+      val resp = executeAuthPost(
+        url = endpoints.refreshTokenUrl,
+        body = refreshBody,
+        headers = refreshHeaders,
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS,
+        op = "refreshToken"
+      )
       if (resp.code in 200..299) {
         val json = JSONObject(String(resp.body, Charsets.UTF_8))
         val newAccess = (optNonBlankString(json, "authToken") ?: optNonBlankString(json, "accessToken")).orEmpty()
+        val newSso = optNonBlankString(json, "ssoToken") ?: tokens.ssoToken
         val newRefresh = optNonBlankString(json, "refreshToken") ?: tokens.refreshToken
         if (newAccess.isNotBlank()) {
-          return tokens.copy(accessToken = newAccess, refreshToken = newRefresh)
+          return tokens.copy(accessToken = newAccess, ssoToken = newSso, refreshToken = newRefresh)
         }
       }
     } catch (_: Exception) {
@@ -123,13 +164,16 @@ class JioTVApiClient(
         url = endpoints.otpRefreshUrl,
         method = "GET",
         headers = authHeadersFor(tokens),
-        maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES
+        maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES,
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS
       )
       if (otpRefreshResp.code !in 200..299) return null
       val exchangeResp = executeAuthPost(
-        endpoints.exchangeTokenUrl,
-        JSONObject().put("ssoToken", tokens.ssoToken).toString().toByteArray(Charsets.UTF_8),
-        authHeadersFor(tokens)
+        url = endpoints.exchangeTokenUrl,
+        body = JSONObject().put("ssoToken", tokens.ssoToken).toString().toByteArray(Charsets.UTF_8),
+        headers = authHeadersFor(tokens),
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS,
+        op = "exchangeToken"
       )
       if (exchangeResp.code !in 200..299) return null
       val json = JSONObject(String(exchangeResp.body, Charsets.UTF_8))
@@ -154,8 +198,7 @@ class JioTVApiClient(
     val safeId = channelId.trim()
     val encodedId = URLEncoder.encode(safeId, "UTF-8")
     val formBody = "stream_type=Live&channel_id=$encodedId".toByteArray(Charsets.UTF_8)
-    val headers = LinkedHashMap<String, String>(authHeadersFor(tokens))
-    headers["Content-Type"] = "application/x-www-form-urlencoded"
+    val headers = getUrlHeadersFor(tokens, safeId)
 
     val resp = try {
       httpClient.execute(
@@ -163,13 +206,18 @@ class JioTVApiClient(
         method = "POST",
         headers = headers,
         body = formBody,
-        maxResponseBytes = JioHttpPolicy.MAX_GETURL_BYTES
+        maxResponseBytes = JioHttpPolicy.MAX_GETURL_BYTES,
+        budgetMs = GETURL_BUDGET_MS
       )
     } catch (e: HttpDataSource.InvalidResponseCodeException) {
       when (e.responseCode) {
         429 -> throw JioRateLimitedException(parseRetryAfterMs(e.headerFields), cause = e)
         451 -> throw JioCodedException(JioErrorCode.JIO_GEO_BLOCKED, httpStatus = 451, cause = e)
-        401, 403 -> throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = e.responseCode, cause = e)
+        401, 419 -> throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = e.responseCode, cause = e)
+        403 -> {
+          if (isNotInPlanBody(e.responseBody)) throw JioPlanBlockedException(safeId)
+          throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED, httpStatus = 403, cause = e)
+        }
         else -> {
           val errCode = extractUpstreamCode(e.responseBody)
           if (errCode == 3012) throw JioPlanBlockedException(safeId)
@@ -180,6 +228,8 @@ class JioTVApiClient(
     } catch (e: JioCodedException) {
       throw e
     } catch (e: Exception) {
+      val nested = e.cause as? JioCodedException
+      if (nested != null) throw nested
       throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, cause = e)
     }
 
@@ -234,11 +284,14 @@ class JioTVApiClient(
         url = endpoints.catalogUrl,
         method = "GET",
         headers = mapOf("Accept" to "application/json"),
-        maxResponseBytes = JioHttpPolicy.MAX_CATALOG_BYTES
+        maxResponseBytes = JioHttpPolicy.MAX_CATALOG_BYTES,
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS
       )
     } catch (e: JioCodedException) {
       throw e
     } catch (e: Exception) {
+      val nested = e.cause as? JioCodedException
+      if (nested != null) throw nested
       throw JioCodedException(JioErrorCode.JIO_CATALOG_ERROR, cause = e)
     }
     if (resp.code !in 200..299) {
@@ -267,11 +320,14 @@ class JioTVApiClient(
         url = url,
         method = "GET",
         headers = mapOf("Accept" to "application/json"),
-        maxResponseBytes = JioHttpPolicy.MAX_EPG_BYTES
+        maxResponseBytes = JioHttpPolicy.MAX_EPG_BYTES,
+        budgetMs = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS
       )
     } catch (e: JioCodedException) {
       throw e
     } catch (e: Exception) {
+      val nested = e.cause as? JioCodedException
+      if (nested != null) throw nested
       throw JioCodedException(JioErrorCode.JIO_EPG_ERROR, cause = e)
     }
     if (resp.code !in 200..299) {
@@ -335,24 +391,119 @@ class JioTVApiClient(
     "userId" to tokens.userId
   )
 
-  private fun executeAuthPost(url: String, body: ByteArray, headers: Map<String, String>): JioHttpResponse =
+  fun getUrlHeadersFor(tokens: JioAuthTokens, channelId: String): Map<String, String> {
+    val srno = SimpleDateFormat("yyyyMMdd", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date(clockMs()))
+    return linkedMapOf(
+      "Appkey" to APP_KEY,
+      "Devicetype" to "phone",
+      "Os" to "android",
+      "Deviceid" to tokens.deviceId,
+      "Osversion" to "13",
+      "Dm" to "Google Pixel 5",
+      "Uniqueid" to tokens.uniqueId.ifBlank { tokens.deviceId },
+      "Usergroup" to USER_GROUP,
+      "Languageid" to "6",
+      "Langid" to "6",
+      "Userid" to tokens.userId,
+      "Sid" to DEFAULT_SID,
+      "Crmid" to tokens.crmId,
+      "Isott" to "false",
+      "Channel_id" to channelId,
+      "channelid" to channelId,
+      "srno" to srno,
+      "ssoToken" to tokens.ssoToken,
+      "Accesstoken" to tokens.accessToken,
+      "Subscriberid" to tokens.crmId,
+      "analyticsId" to tokens.deviceId,
+      "Lbcookie" to "1",
+      "Versioncode" to VERSION_CODE,
+      "Content-Type" to "application/x-www-form-urlencoded"
+    )
+  }
+
+  fun licenseHeadersFor(tokens: JioAuthTokens, channelId: String): Map<String, String> {
+    val licSrno = SimpleDateFormat("yyMMddHHmmss", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date(clockMs())) + "000"
+    return linkedMapOf(
+      "appName" to APP_NAME,
+      "appkey" to APP_KEY,
+      "x-platform" to "android",
+      "os" to "android",
+      "devicetype" to "phone",
+      "osVersion" to "13",
+      "srno" to licSrno,
+      "channelid" to channelId,
+      "channel_id" to channelId,
+      "usergroup" to USER_GROUP,
+      "lbcookie" to "1",
+      "versionCode" to VERSION_CODE,
+      "ssotoken" to tokens.ssoToken,
+      "accesstoken" to tokens.accessToken,
+      "crmid" to tokens.crmId,
+      "subscriberId" to tokens.crmId,
+      "uniqueId" to tokens.uniqueId,
+      "deviceId" to tokens.deviceId,
+      "userId" to tokens.userId,
+      "isott" to "false"
+    )
+  }
+
+  private fun executeAuthPost(
+    url: String,
+    body: ByteArray,
+    headers: Map<String, String>,
+    budgetMs: Long = JioHttpPolicy.AUTH_CATALOG_BUDGET_MS,
+    op: String = "httpPost"
+  ): JioHttpResponse =
     try {
       httpClient.execute(
         url = url,
         method = "POST",
         headers = headers,
         body = body,
-        maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES
+        maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES,
+        budgetMs = budgetMs
       )
     } catch (e: HttpDataSource.InvalidResponseCodeException) {
       JioHttpResponse(e.responseCode, e.responseBody, e.headerFields, null)
     } catch (e: JioCodedException) {
+      logSafeAuthFailure(op, e.code, httpStatus = e.httpStatus, causeClass = e.cause?.javaClass?.simpleName)
       throw e
     } catch (e: Exception) {
+      val nested = e.cause as? JioCodedException
+      if (nested != null) {
+        logSafeAuthFailure(op, nested.code, httpStatus = nested.httpStatus, causeClass = nested.cause?.javaClass?.simpleName)
+        throw nested
+      }
+      logSafeAuthFailure(op, JioErrorCode.JIO_NETWORK_ERROR, causeClass = e.javaClass.simpleName)
       throw JioCodedException(JioErrorCode.JIO_NETWORK_ERROR, cause = e)
     }
 
-  private fun parseAuthTokens(body: ByteArray, normalizedMobile: String, deviceId: String): JioAuthTokens? {
+  private fun logSafeAuthFailure(
+    op: String,
+    code: JioErrorCode,
+    httpStatus: Int? = null,
+    upstreamCode: Int? = null,
+    causeClass: String? = null
+  ) {
+    val diagEvent = if (op == "sendOtp" || op == "verifyOtp") {
+      JioDiagEventCode.AUTH_OTP_FAIL
+    } else {
+      JioDiagEventCode.TOKEN_REFRESH_FAIL
+    }
+    diagnostics.record(diagEvent, httpStatus = httpStatus, errorEnum = code)
+    runCatching {
+      android.util.Log.w(
+        "JioTV",
+        "$op failed code=${code.name} http=${httpStatus ?: -1} upstream=${upstreamCode ?: -1} cause=${causeClass ?: "none"}"
+      )
+    }
+  }
+
+  private fun parseAuthTokens(body: ByteArray, normalizedMobile: String, fallbackDeviceId: String): JioAuthTokens? {
     val json = JSONObject(String(body, Charsets.UTF_8))
     val sso = optNonBlankString(json, "ssoToken").orEmpty()
     val access = (optNonBlankString(json, "authToken") ?: optNonBlankString(json, "accessToken")).orEmpty()
@@ -361,37 +512,42 @@ class JioTVApiClient(
     val subscriberId = userObj?.let { optNonBlankString(it, "subscriberId") }.orEmpty()
     val uniqueId = userObj?.let { optNonBlankString(it, "unique") }.orEmpty()
     val uid = userObj?.let { optNonBlankString(it, "uid") } ?: subscriberId
+    val resolvedDeviceId = optNonBlankString(json, "deviceId") ?: fallbackDeviceId
     return JioAuthTokens(
       ssoToken = sso,
       accessToken = access,
       refreshToken = optNonBlankString(json, "refreshToken").orEmpty(),
       crmId = subscriberId,
       uniqueId = uniqueId,
-      deviceId = deviceId,
+      deviceId = resolvedDeviceId,
       userId = uid,
       maskedMobile = AndroidKeyStoreVault.maskIndianMobile(normalizedMobile)
     )
   }
 
-  private fun baseMobileHeaders(): Map<String, String> = mapOf(
+  private fun otpHeaders(): Map<String, String> = mapOf(
     "appname" to APP_NAME,
     "os" to "android",
     "devicetype" to "phone",
-    "Content-Type" to "application/json",
-    "appkey" to APP_KEY
+    "Content-Type" to "application/json"
   )
-
-  private fun randomHexDeviceId(): String {
-    val bytes = ByteArray(8)
-    SecureRandom().nextBytes(bytes)
-    return bytes.joinToString("") { "%02x".format(it) }
-  }
 
   companion object {
     const val APP_NAME = "RJIL_JioTV"
     const val APP_KEY = "NzNiMDhlYzQyNjJm"
     const val VERSION_CODE = "422"
+    const val USER_GROUP = "tvYR7NSNn7rymo3F"
+    // Required static Sid header parity from pinned adyukt/livetv@8c02be40 (JioApiClient.kt:809).
+    const val DEFAULT_SID = "892898ba-f9de-4572-b6c2-e717b0ad"
+    const val GETURL_BUDGET_MS = 10_000L
     private val GEO_ERROR_CODES = setOf(451, 3001, 3013)
+
+    internal fun isNotInPlanBody(body: ByteArray): Boolean {
+      if (body.isEmpty()) return false
+      if (extractUpstreamCode(body) == 3012) return true
+      val text = runCatching { String(body, Charsets.UTF_8) }.getOrDefault("")
+      return text.contains("No eligible plans", ignoreCase = true)
+    }
 
     internal fun optNonBlankString(json: JSONObject, key: String): String? {
       if (!json.has(key) || json.isNull(key)) return null
