@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { StyleSheet, View, Text, TextInput, FlatList, ActivityIndicator, Pressable, Keyboard } from "react-native";
+import { StyleSheet, View, Text, TextInput, FlatList, ActivityIndicator, Pressable, Keyboard, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
+import { usePlaylistStore, getPlaylistIndex } from "@/store/playlist-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { getJioTVAdapter, toJioTVSentinelUrl } from "@/services/jiotv-adapter";
@@ -61,13 +61,7 @@ export default function SearchScreen() {
   const numColumns = isTV ? 3 : isLarge ? 2 : 1;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
-  const allChannels = useMemo(
-    () =>
-      safePlaylists.flatMap((playlist) =>
-        Array.isArray(playlist?.channels) ? playlist.channels : []
-      ),
-    [safePlaylists]
-  );
+  const allChannels = useMemo(() => getPlaylistIndex(safePlaylists).allChannels, [safePlaylists]);
 
   // Debounced search function (M3U 250ms + optional JioTV native 150ms, capped for low-RAM TV)
   const performSearch = useCallback(
@@ -447,8 +441,9 @@ export default function SearchScreen() {
             numColumns={numColumns}
             key={isTV ? "tv-grid" : isLarge ? "grid" : "list"}
             initialNumToRender={12}
-            maxToRenderPerBatch={12}
-            windowSize={7}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS === "android"}
             onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
               hasQuery ? (

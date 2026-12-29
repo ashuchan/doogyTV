@@ -259,6 +259,13 @@ export function useTVRemoteControl({
                 handlers.onOptions();
               }
               break;
+            case "options":
+              if (handlers.onOptions) {
+                handlers.onOptions();
+              } else if (handlers.onMenu) {
+                handlers.onMenu();
+              }
+              break;
             case "info":
               if (handlers.onInfo) {
                 handlers.onInfo();

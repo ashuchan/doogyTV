@@ -2,6 +2,18 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
+const EMPTY_FAVORITE_SET = new Set<string>();
+const favoriteSetCache = new WeakMap<string[], Set<string>>();
+
+export function getFavoriteSet(favorites: string[]): Set<string> {
+  if (!Array.isArray(favorites)) return EMPTY_FAVORITE_SET;
+  const cached = favoriteSetCache.get(favorites);
+  if (cached) return cached;
+  const set = new Set(favorites);
+  favoriteSetCache.set(favorites, set);
+  return set;
+}
+
 interface FavoritesState {
   favorites: string[];
   toggleFavorite: (channelId: string) => void;

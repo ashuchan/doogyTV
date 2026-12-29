@@ -261,4 +261,25 @@ describe("useJioTVStore", () => {
     expect(res).toEqual(staleCached);
     expect(useJioTVStore.getState().epgByChannel["173"]).toEqual(staleCached);
   });
+
+  it("evicts oldest entries from in-memory epgByChannel past MAX_IN_MEMORY_EPG (50)", () => {
+    const { upsertEpgLru, MAX_IN_MEMORY_EPG } = require("../jio-tv-store");
+    expect(MAX_IN_MEMORY_EPG).toBe(50);
+    let cache: Record<string, any> = {};
+    for (let i = 1; i <= 55; i++) {
+      cache = upsertEpgLru(cache, String(i), { isStale: false, programs: [] });
+    }
+    expect(Object.keys(cache)).toHaveLength(50);
+    expect(cache["1"]).toBeUndefined();
+    expect(cache["5"]).toBeUndefined();
+    expect(cache["6"]).toBeDefined();
+    expect(cache["55"]).toBeDefined();
+
+    // Refreshing "6" keeps it alive when adding "56"
+    cache = upsertEpgLru(cache, "6", { isStale: false, programs: [] });
+    cache = upsertEpgLru(cache, "56", { isStale: false, programs: [] });
+    expect(cache["6"]).toBeDefined();
+    expect(cache["7"]).toBeUndefined();
+    expect(Object.keys(cache)).toHaveLength(50);
+  });
 });

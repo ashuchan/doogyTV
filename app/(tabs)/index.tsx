@@ -1,14 +1,31 @@
 import React, { useEffect, useCallback, useState, useRef, useMemo } from "react";
-import { StyleSheet, View, Text, ScrollView, FlatList, Pressable, RefreshControl, Dimensions } from "react-native";
+import {
+  StyleSheet,
+  View,
+  Text,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  Dimensions,
+  Platform,
+} from "react-native";
 import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
+import {
+  usePlaylistStore,
+  DEFAULT_DEMO_PLAYLIST,
+  getPlaylistIndex,
+} from "@/store/playlist-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
-import { useCustomGroupStore } from "@/store/custom-group-store";
+import { useCustomGroupStore, getGroupCountMap } from "@/store/custom-group-store";
+import { useFavoritesStore, getFavoriteSet } from "@/store/favorites-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
 import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
+import { HomeHeroBanner } from "@/components/HomeHeroBanner";
 import { PlaylistStatus } from "@/components/PlaylistStatus";
 import { Footer } from "@/components/Footer";
 import {
@@ -27,15 +44,53 @@ import { CuteLoadingIndicator } from "@/components/CuteLoadingIndicator";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
 import { AddPlaylistModal } from "@/components/AddPlaylistModal";
-import { useIsFocused } from "@react-navigation/native";
 import { useSpatialNavigation, SpatialGridRow } from "@/hooks/useSpatialNavigation";
-import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Channel } from "@/types/channel";
 import { parseChannelCategories } from "@/utils/category-utils";
-import { ListPlus } from "lucide-react-native";
 
 const GROUP_CARD_WIDTH = 152;
 const GROUP_CARD_GAP = 12;
+const MAX_GENRE_PILLS = 8;
+
+type HomeShelf =
+  | { key: string; type: "continue"; rowIdx: number; channels: Channel[] }
+  | { key: string; type: "groups"; rowIdx: number }
+  | { key: string; type: "featured"; rowIdx: number; channels: Channel[] }
+  | { key: string; type: "genres"; rowIdx: number; genres: string[] }
+  | { key: string; type: "category"; rowIdx: number; category: string; channels: Channel[] };
+
+function getPrimaryGenre(category?: string): string {
+  return parseChannelCategories(category)[0] ?? "";
+}
+
+export function curateFeaturedChannels(allChannels: Channel[], limit: number): Channel[] {
+  if (allChannels.length <= limit) return allChannels;
+  const withLogo = allChannels.filter((c) => Boolean(c.logo));
+  const pool = withLogo.length >= limit ? withLogo : allChannels;
+  const picked: Channel[] = [];
+  const pickedIds = new Set<string>();
+  const seenGenres = new Set<string>();
+
+  // Pass 1: maximize genre diversity
+  for (const ch of pool) {
+    if (picked.length >= limit) break;
+    const genre = getPrimaryGenre(ch.category) || ch.category;
+    if (genre && !seenGenres.has(genre)) {
+      seenGenres.add(genre);
+      picked.push(ch);
+      pickedIds.add(ch.id);
+    }
+  }
+  // Pass 2: fill remaining slots
+  for (const ch of pool) {
+    if (picked.length >= limit) break;
+    if (!pickedIds.has(ch.id)) {
+      picked.push(ch);
+      pickedIds.add(ch.id);
+    }
+  }
+  return picked;
+}
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -43,8 +98,11 @@ export default function HomeScreen() {
   const playlists = usePlaylistStore((s) => s.playlists);
   const fetchPlaylists = usePlaylistStore((s) => s.fetchPlaylists);
   const loading = usePlaylistStore((s) => s.loading);
+  const isBackgroundSyncing = usePlaylistStore((s) => s.isBackgroundSyncing);
   const error = usePlaylistStore((s) => s.error);
   const recentlyWatched = useRecentlyWatchedStore((s) => s.recentlyWatched);
+  const favorites = useFavoritesStore((s) => s.favorites);
+  const toggleFavorite = useFavoritesStore((s) => s.toggleFavorite);
   const jioChannelById = useJioTVStore((s) => s.channelById);
   const groups = useCustomGroupStore((s) => s.groups);
   const setSelectedGroupId = useCustomGroupStore((s) => s.setSelectedGroupId);
@@ -55,17 +113,19 @@ export default function HomeScreen() {
   const setScreenFocus = useTVNavigationStore((s) => s.setScreenFocus);
 
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
+  const [selectedGenre, setSelectedGenre] = useState<string>("All");
+  const [spotlightChannel, setSpotlightChannel] = useState<Channel | null>(null);
   const [hasHydrated, setHasHydrated] = useState(
     () => usePlaylistStore.persist?.hasHydrated?.() ?? true
   );
   const isScreenFocused = useIsFocused();
-  const mainScrollViewRef = useRef<ScrollView | null>(null);
+  const mainListRef = useRef<FlatList<HomeShelf>>(null);
   const autoFetchedKeyRef = useRef<string | null>(null);
   const didAutoResetRef = useRef(false);
-  const rowOffsetsRef = useRef<Record<number, number>>({});
   const continueListRef = useRef<FlatList<Channel>>(null);
   const groupsListRef = useRef<FlatList<any>>(null);
   const featuredListRef = useRef<FlatList<Channel>>(null);
+  const genresListRef = useRef<FlatList<string>>(null);
 
   // Modal States
   const [selectedMenuChannel, setSelectedMenuChannel] = useState<Channel | null>(null);
@@ -90,48 +150,54 @@ export default function HomeScreen() {
     [recentlyWatched]
   );
 
-  const allChannels = useMemo(
-    () => safePlaylists.flatMap((playlist) => (Array.isArray(playlist?.channels) ? playlist.channels : [])),
-    [safePlaylists]
-  );
-
-  const channelById = useMemo(() => {
-    const map = new Map<string, Channel>();
-    for (const ch of allChannels) {
-      map.set(ch.id, ch);
-    }
-    return map;
-  }, [allChannels]);
-
+  const playlistIndex = useMemo(() => getPlaylistIndex(safePlaylists), [safePlaylists]);
+  const allChannels = playlistIndex.allChannels;
+  const channelById = playlistIndex.channelById;
   const maxRowItems = isTV || isLarge ? 15 : 10;
 
-  const featuredChannels = useMemo(() => allChannels.slice(0, maxRowItems), [allChannels, maxRowItems]);
+  const featuredChannels = useMemo(
+    () => curateFeaturedChannels(allChannels, maxRowItems),
+    [allChannels, maxRowItems]
+  );
+
+  const genrePills = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const cat of playlistIndex.categories) {
+      const genre = getPrimaryGenre(cat);
+      if (!genre) continue;
+      counts.set(genre, (counts.get(genre) ?? 0) + (playlistIndex.channelsByCategory[cat]?.length ?? 0));
+    }
+    const sorted = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_GENRE_PILLS - 1)
+      .map(([g]) => g);
+    return sorted.length > 1 ? ["All", ...sorted] : [];
+  }, [playlistIndex]);
+
+  useEffect(() => {
+    if (selectedGenre !== "All" && !genrePills.includes(selectedGenre)) {
+      setSelectedGenre("All");
+    }
+  }, [selectedGenre, genrePills]);
 
   const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const ch of allChannels) {
-      for (const cat of parseChannelCategories(ch?.category)) {
-        set.add(cat);
-      }
+    const limit = isTV || isLarge ? 8 : 5;
+    if (selectedGenre === "All") {
+      return playlistIndex.categories.slice(0, limit);
     }
-    return Array.from(set).slice(0, isTV || isLarge ? 8 : 5);
-  }, [allChannels, isTV, isLarge]);
+    return playlistIndex.categories
+      .filter((cat) => parseChannelCategories(cat).includes(selectedGenre))
+      .slice(0, limit);
+  }, [playlistIndex.categories, selectedGenre, isTV, isLarge]);
 
   const categoryChannelsMap = useMemo(() => {
     const map: Record<string, Channel[]> = {};
     for (const category of categories) {
-      map[category] = [];
-    }
-    for (const ch of allChannels) {
-      for (const cat of parseChannelCategories(ch?.category)) {
-        const catList = map[cat];
-        if (catList && catList.length < maxRowItems) {
-          catList.push(ch);
-        }
-      }
+      const list = playlistIndex.channelsByCategory[category] ?? [];
+      map[category] = list.slice(0, maxRowItems);
     }
     return map;
-  }, [allChannels, categories, maxRowItems]);
+  }, [playlistIndex.channelsByCategory, categories, maxRowItems]);
 
   const continueWatchingChannels = useMemo(
     () => resolveUnifiedChannelsByIds(safeRecentlyWatched, channelById, jioChannelById),
@@ -141,6 +207,31 @@ export default function HomeScreen() {
   const showContinueWatching = continueWatchingChannels.length > 0;
   const showCustomGroups = groups.length > 0;
   const hasChannels = allChannels.length > 0;
+  const favoriteSet = useMemo(() => getFavoriteSet(favorites), [favorites]);
+  const groupCountMap = useMemo(() => getGroupCountMap(groups), [groups]);
+
+  const activeHeroChannel = useMemo(() => {
+    if (!hasChannels && !showContinueWatching) return null;
+    if (spotlightChannel) {
+      const live =
+        channelById.get(spotlightChannel.id) ??
+        jioChannelById[spotlightChannel.id] ??
+        continueWatchingChannels.find((c) => c.id === spotlightChannel.id);
+      if (live) {
+        return live;
+      }
+    }
+    return continueWatchingChannels[0] ?? featuredChannels[0] ?? allChannels[0] ?? null;
+  }, [
+    hasChannels,
+    showContinueWatching,
+    spotlightChannel,
+    channelById,
+    jioChannelById,
+    continueWatchingChannels,
+    featuredChannels,
+    allChannels,
+  ]);
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
@@ -188,47 +279,86 @@ export default function HomeScreen() {
     []
   );
 
-  // Row index calculations (kept strictly in sync with spatialRows)
-  const headerRowIdx = 0;
-  const {
-    continueWatchingRowIdx,
-    customGroupsRowIdx,
-    featuredRowIdx,
-    firstCategoryRowIdx,
-    emptyActionRowIdx,
-  } = useMemo(() => {
-    let cur = 1; // Row 0 is always the header "Add Playlist" button
-    if (!hasChannels) {
-      return {
-        continueWatchingRowIdx: -1,
-        customGroupsRowIdx: -1,
-        featuredRowIdx: -1,
-        firstCategoryRowIdx: -1,
-        emptyActionRowIdx: loading ? -1 : cur,
-      };
+  const heroRowIdx = 0;
+
+  const shelves: HomeShelf[] = useMemo(() => {
+    const list: HomeShelf[] = [];
+    let row = 1;
+    if (showContinueWatching) {
+      list.push({
+        key: "continue-watching",
+        type: "continue",
+        rowIdx: row++,
+        channels: continueWatchingChannels,
+      });
     }
-    const cw = showContinueWatching ? cur++ : -1;
-    const cg = showCustomGroups ? cur++ : -1;
-    const feat = featuredChannels.length > 0 ? cur++ : -1;
-    return {
-      continueWatchingRowIdx: cw,
-      customGroupsRowIdx: cg,
-      featuredRowIdx: feat,
-      firstCategoryRowIdx: cur,
-      emptyActionRowIdx: -1,
-    };
-  }, [hasChannels, loading, showContinueWatching, showCustomGroups, featuredChannels.length]);
+    if (showCustomGroups) {
+      list.push({ key: "custom-groups", type: "groups", rowIdx: row++ });
+    }
+    if (!hasChannels) {
+      return list;
+    }
+    if (featuredChannels.length > 0) {
+      list.push({
+        key: "featured",
+        type: "featured",
+        rowIdx: row++,
+        channels: featuredChannels,
+      });
+    }
+    if (genrePills.length > 1) {
+      list.push({
+        key: "genres",
+        type: "genres",
+        rowIdx: row++,
+        genres: genrePills,
+      });
+    }
+    categories.forEach((category) => {
+      const catChannels = categoryChannelsMap[category] || [];
+      if (catChannels.length > 0) {
+        list.push({
+          key: `cat-${category}`,
+          type: "category",
+          rowIdx: row++,
+          category,
+          channels: catChannels,
+        });
+      }
+    });
+    return list;
+  }, [
+    hasChannels,
+    showContinueWatching,
+    continueWatchingChannels,
+    showCustomGroups,
+    featuredChannels,
+    genrePills,
+    categories,
+    categoryChannelsMap,
+  ]);
+
+  const emptyActionRowIdx = !hasChannels && shelves.length === 0 && !loading ? 1 : -1;
 
   const spatialRows: SpatialGridRow[] = useMemo(() => {
+    const heroOnSelects = activeHeroChannel
+      ? [
+          () => handleChannelPress(activeHeroChannel.id),
+          () => toggleFavorite(activeHeroChannel.id),
+          () => handleOpenGroupModal(activeHeroChannel),
+          () => setAddPlaylistModalVisible(true),
+        ]
+      : [() => setAddPlaylistModalVisible(true)];
+
     const rows: SpatialGridRow[] = [
       {
-        row: headerRowIdx,
-        itemCount: 1,
-        onSelects: [() => setAddPlaylistModalVisible(true)],
+        row: heroRowIdx,
+        itemCount: heroOnSelects.length,
+        onSelects: heroOnSelects,
       },
     ];
 
-    if (!hasChannels) {
+    if (!hasChannels && shelves.length === 0) {
       if (!loading && error) {
         rows.push({
           row: emptyActionRowIdx,
@@ -245,84 +375,113 @@ export default function HomeScreen() {
       return rows;
     }
 
-    if (showContinueWatching) {
-      rows.push({
-        row: continueWatchingRowIdx,
-        itemCount: continueWatchingChannels.length,
-        onSelects: continueWatchingChannels.map((c) => () => handleChannelPress(c.id)),
-        onMenus: continueWatchingChannels.map((c) => () => handleOpenChannelOptions(c)),
-        onFocusCol: (col) => scrollHorizontalList(continueListRef, col, itemStep),
-      });
-    }
-
-    if (showCustomGroups) {
-      rows.push({
-        row: customGroupsRowIdx,
-        itemCount: groups.length,
-        onSelects: groups.map((g) => () => handleCustomGroupPress(g.id)),
-        onFocusCol: (col) => scrollHorizontalList(groupsListRef, col, groupStep),
-      });
-    }
-
-    if (featuredChannels.length > 0) {
-      rows.push({
-        row: featuredRowIdx,
-        itemCount: featuredChannels.length,
-        onSelects: featuredChannels.map((c) => () => handleChannelPress(c.id)),
-        onMenus: featuredChannels.map((c) => () => handleOpenChannelOptions(c)),
-        onFocusCol: (col) => scrollHorizontalList(featuredListRef, col, itemStep),
-      });
-    }
-
-    categories.forEach((category, idx) => {
-      const catChannels = categoryChannelsMap[category] || [];
-      if (catChannels.length > 0) {
-        rows.push({
-          row: firstCategoryRowIdx + idx,
-          itemCount: catChannels.length,
-          onSelects: catChannels.map((c) => () => handleChannelPress(c.id)),
-          onMenus: catChannels.map((c) => () => handleOpenChannelOptions(c)),
-        });
+    for (const shelf of shelves) {
+      switch (shelf.type) {
+        case "continue":
+          rows.push({
+            row: shelf.rowIdx,
+            itemCount: shelf.channels.length,
+            onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
+            onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
+            onFocusCol: (col) => {
+              scrollHorizontalList(continueListRef, col, itemStep);
+              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
+            },
+          });
+          break;
+        case "groups":
+          rows.push({
+            row: shelf.rowIdx,
+            itemCount: groups.length,
+            onSelects: groups.map((g) => () => handleCustomGroupPress(g.id)),
+            onFocusCol: (col) => scrollHorizontalList(groupsListRef, col, groupStep),
+          });
+          break;
+        case "featured":
+          rows.push({
+            row: shelf.rowIdx,
+            itemCount: shelf.channels.length,
+            onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
+            onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
+            onFocusCol: (col) => {
+              scrollHorizontalList(featuredListRef, col, itemStep);
+              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
+            },
+          });
+          break;
+        case "genres":
+          rows.push({
+            row: shelf.rowIdx,
+            itemCount: shelf.genres.length,
+            onSelects: shelf.genres.map((g) => () => setSelectedGenre(g)),
+            onFocusCol: (col) => scrollHorizontalList(genresListRef, col, 108),
+          });
+          break;
+        case "category":
+          rows.push({
+            row: shelf.rowIdx,
+            itemCount: shelf.channels.length,
+            onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
+            onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
+            onFocusCol: (col) => {
+              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
+            },
+          });
+          break;
       }
-    });
+    }
 
     return rows;
   }, [
-    headerRowIdx,
+    activeHeroChannel,
+    heroRowIdx,
     hasChannels,
     loading,
     error,
     emptyActionRowIdx,
     onRefresh,
-    showContinueWatching,
-    continueWatchingRowIdx,
-    continueWatchingChannels,
-    showCustomGroups,
-    customGroupsRowIdx,
+    shelves,
     groups,
-    featuredChannels,
-    featuredRowIdx,
-    categories,
-    categoryChannelsMap,
-    firstCategoryRowIdx,
+    toggleFavorite,
     handleChannelPress,
     handleOpenChannelOptions,
+    handleOpenGroupModal,
     handleCustomGroupPress,
     scrollHorizontalList,
     itemStep,
     groupStep,
   ]);
 
-  // Restore prior Home focus coordinates when returning from Player/tabs
+  const shelvesCountRef = useRef(0);
+  shelvesCountRef.current = shelves.length;
+
+  const handleScrollToRow = useCallback((rowIdx: number) => {
+    if (!mainListRef.current) return;
+    if (rowIdx <= 0) {
+      mainListRef.current.scrollToOffset({ offset: 0, animated: true });
+      return;
+    }
+    const targetIdx = rowIdx - 1;
+    if (targetIdx < 0 || targetIdx >= shelvesCountRef.current) return;
+    try {
+      mainListRef.current.scrollToIndex({
+        index: targetIdx,
+        viewPosition: 0.25,
+        animated: true,
+      });
+    } catch {
+      mainListRef.current.scrollToOffset({
+        offset: Math.max(0, targetIdx * 185),
+        animated: true,
+      });
+    }
+  }, []);
+
   const initialRow =
     savedHomeFocus !== undefined
       ? savedHomeFocus.row
-      : hasChannels && featuredChannels.length > 0
-      ? showContinueWatching
-        ? 1
-        : showCustomGroups
-        ? 1
-        : featuredRowIdx
+      : shelves.length > 0
+      ? 1
       : 0;
   const initialCol = savedHomeFocus?.col ?? 0;
 
@@ -331,9 +490,18 @@ export default function HomeScreen() {
     rows: spatialRows,
     initialRow,
     initialCol,
-    onFocusChange: (row, col) => setScreenFocus("home", row, col),
-    scrollViewRef: mainScrollViewRef,
-    rowOffsetsRef,
+    onFocusChange: (row, col) => {
+      setScreenFocus("home", row, col);
+      const shelf = shelves.find((s) => s.rowIdx === row);
+      if (
+        shelf &&
+        (shelf.type === "continue" || shelf.type === "featured" || shelf.type === "category")
+      ) {
+        const nextCh = shelf.channels[col];
+        if (nextCh) setSpotlightChannel(nextCh);
+      }
+    },
+    onScrollToRow: handleScrollToRow,
     onNavigateToSidebar: () => {
       setActiveZone("sidebar");
       setSidebarIndex(0);
@@ -394,96 +562,31 @@ export default function HomeScreen() {
     }
   }, [hasHydrated, safePlaylists.length, playlistUrlsKey, allChannels.length, loading, error, fetchPlaylists]);
 
-  const recordRowOffset = (rowIdx: number) => (e: any) => {
-    rowOffsetsRef.current[rowIdx] = e.nativeEvent.layout.y;
-  };
-
-  const isRowActive = (rowIdx: number) =>
-    isScreenFocused && !isAnyModalOpen && activeZone === "content" && focusedRow === rowIdx;
-
-  const renderContinueItem = useCallback(
-    ({ item, index }: { item: Channel; index: number }) => (
-      <View style={{ marginRight: index < continueWatchingChannels.length - 1 ? itemGap : 0 }}>
-        <ChannelCard
-          channel={item}
-          onPress={handleChannelPress}
-          onOptionsPress={handleOpenChannelOptions}
-          index={index}
-          rowIndex={continueWatchingRowIdx}
-          isSpatialFocused={
-            isScreenFocused &&
-            !isAnyModalOpen &&
-            activeZone === "content" &&
-            focusedRow === continueWatchingRowIdx &&
-            focusedCol === index
-          }
-        />
-      </View>
-    ),
-    [
-      continueWatchingChannels.length,
-      itemGap,
-      handleChannelPress,
-      handleOpenChannelOptions,
-      continueWatchingRowIdx,
-      isScreenFocused,
-      isAnyModalOpen,
-      activeZone,
-      focusedRow,
-      focusedCol,
-    ]
-  );
-
-  const renderFeaturedItem = useCallback(
-    ({ item, index }: { item: Channel; index: number }) => (
-      <View style={{ marginRight: index < featuredChannels.length - 1 ? itemGap : 0 }}>
-        <ChannelCard
-          channel={item}
-          onPress={handleChannelPress}
-          onOptionsPress={handleOpenChannelOptions}
-          index={index}
-          rowIndex={featuredRowIdx}
-          isSpatialFocused={
-            isScreenFocused &&
-            !isAnyModalOpen &&
-            activeZone === "content" &&
-            focusedRow === featuredRowIdx &&
-            focusedCol === index
-          }
-        />
-      </View>
-    ),
-    [
-      featuredChannels.length,
-      itemGap,
-      handleChannelPress,
-      handleOpenChannelOptions,
-      featuredRowIdx,
-      isScreenFocused,
-      isAnyModalOpen,
-      activeZone,
-      focusedRow,
-      focusedCol,
-    ]
+  const isRowActive = useCallback(
+    (rowIdx: number) =>
+      isScreenFocused && !isAnyModalOpen && activeZone === "content" && focusedRow === rowIdx,
+    [isScreenFocused, isAnyModalOpen, activeZone, focusedRow]
   );
 
   const renderGroupItem = useCallback(
-    ({ item: group, index }: { item: (typeof groups)[number]; index: number }) => (
+    ({
+      item: group,
+      index,
+      rowIdx,
+    }: {
+      item: (typeof groups)[number];
+      index: number;
+      rowIdx: number;
+    }) => (
       <View style={{ marginRight: index < groups.length - 1 ? GROUP_CARD_GAP : 0 }}>
         {isTV ? (
           <TVFocusable
-            isSpatialFocused={
-              isScreenFocused &&
-              !isAnyModalOpen &&
-              activeZone === "content" &&
-              focusedRow === customGroupsRowIdx &&
-              focusedCol === index
-            }
+            isSpatialFocused={isRowActive(rowIdx) && focusedCol === index}
             style={[
               styles.groupCard,
               {
-                backgroundColor: colors.surface || colors.card,
-                borderColor: "rgba(255, 179, 56, 0.2)",
+                backgroundColor: colors.card,
+                borderColor: "rgba(242, 185, 75, 0.22)",
               },
             ]}
             focusedStyle={{ borderColor: colors.primary }}
@@ -506,9 +609,9 @@ export default function HomeScreen() {
               styles.groupCard,
               {
                 backgroundColor: pressed
-                  ? "rgba(255, 179, 56, 0.12)"
-                  : colors.surface || colors.card,
-                borderColor: "rgba(255, 179, 56, 0.2)",
+                  ? "rgba(242, 185, 75, 0.14)"
+                  : colors.card,
+                borderColor: "rgba(242, 185, 75, 0.22)",
               },
             ]}
             onPress={() => handleCustomGroupPress(group.id)}
@@ -527,29 +630,373 @@ export default function HomeScreen() {
         )}
       </View>
     ),
+    [groups.length, isTV, isLarge, isRowActive, focusedCol, colors.card, colors.primary, colors.text, handleCustomGroupPress]
+  );
+
+  const continueRowIdx = useMemo(
+    () => shelves.find((s) => s.type === "continue")?.rowIdx ?? -1,
+    [shelves]
+  );
+  const groupsRowIdx = useMemo(
+    () => shelves.find((s) => s.type === "groups")?.rowIdx ?? -1,
+    [shelves]
+  );
+  const featuredRowIdx = useMemo(
+    () => shelves.find((s) => s.type === "featured")?.rowIdx ?? -1,
+    [shelves]
+  );
+  const genresRowIdx = useMemo(
+    () => shelves.find((s) => s.type === "genres")?.rowIdx ?? -1,
+    [shelves]
+  );
+
+  const renderContinueCard = useCallback(
+    ({ item, index }: { item: Channel; index: number }) => (
+      <View style={{ marginRight: index < continueWatchingChannels.length - 1 ? itemGap : 0 }}>
+        <ChannelCard
+          channel={item}
+          onPress={handleChannelPress}
+          onOptionsPress={handleOpenChannelOptions}
+          index={index}
+          rowIndex={continueRowIdx}
+          isSpatialFocused={isRowActive(continueRowIdx) && focusedCol === index}
+        />
+      </View>
+    ),
+    [continueWatchingChannels.length, itemGap, handleChannelPress, handleOpenChannelOptions, continueRowIdx, isRowActive, focusedCol]
+  );
+
+  const renderGroupShelfItem = useCallback(
+    ({ item, index }: { item: (typeof groups)[number]; index: number }) =>
+      renderGroupItem({ item, index, rowIdx: groupsRowIdx }),
+    [renderGroupItem, groupsRowIdx]
+  );
+
+  const renderFeaturedCard = useCallback(
+    ({ item, index }: { item: Channel; index: number }) => (
+      <View style={{ marginRight: index < featuredChannels.length - 1 ? itemGap : 0 }}>
+        <ChannelCard
+          channel={item}
+          onPress={handleChannelPress}
+          onOptionsPress={handleOpenChannelOptions}
+          index={index}
+          rowIndex={featuredRowIdx}
+          isSpatialFocused={isRowActive(featuredRowIdx) && focusedCol === index}
+        />
+      </View>
+    ),
+    [featuredChannels.length, itemGap, handleChannelPress, handleOpenChannelOptions, featuredRowIdx, isRowActive, focusedCol]
+  );
+
+  const renderGenrePillItem = useCallback(
+    ({ item: genre, index }: { item: string; index: number }) => {
+      const selected = selectedGenre === genre;
+      const pillFocused = isRowActive(genresRowIdx) && focusedCol === index;
+      const bgColor = selected ? colors.primary : colors.surface || colors.card;
+      const textColor = selected ? colors.textInverted || "#101116" : colors.text;
+
+      if (isTV) {
+        return (
+          <TVFocusable
+            testID={`genre-pill-${genre}`}
+            isSpatialFocused={pillFocused}
+            style={[
+              styles.genrePill,
+              {
+                backgroundColor: bgColor,
+                borderColor: selected ? colors.primary : colors.border,
+              },
+            ]}
+            focusedStyle={{ borderColor: selected ? colors.text : colors.primary }}
+            onPress={() => setSelectedGenre(genre)}
+          >
+            <Text
+              style={[
+                styles.genrePillText,
+                { color: textColor, fontWeight: selected ? "800" : "600" },
+              ]}
+            >
+              {genre}
+            </Text>
+          </TVFocusable>
+        );
+      }
+
+      return (
+        <Pressable
+          testID={`genre-pill-${genre}`}
+          style={[
+            styles.genrePill,
+            {
+              backgroundColor: bgColor,
+              borderColor: selected ? colors.primary : colors.border,
+            },
+          ]}
+          onPress={() => setSelectedGenre(genre)}
+        >
+          <Text
+            style={[
+              styles.genrePillText,
+              { color: textColor, fontWeight: selected ? "800" : "600" },
+            ]}
+          >
+            {genre}
+          </Text>
+        </Pressable>
+      );
+    },
+    [selectedGenre, genresRowIdx, isRowActive, focusedCol, colors, isTV]
+  );
+
+  const renderShelf = useCallback(
+    ({ item: shelf }: { item: HomeShelf }) => {
+      switch (shelf.type) {
+        case "continue":
+          return (
+            <View style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                Continue Watching
+              </Text>
+              <FlatList
+                ref={continueListRef}
+                horizontal
+                data={shelf.channels}
+                keyExtractor={(item) => item.id}
+                renderItem={renderContinueCard}
+                showsHorizontalScrollIndicator={false}
+                initialNumToRender={5}
+                maxToRenderPerBatch={5}
+                windowSize={3}
+                removeClippedSubviews={Platform.OS === "android"}
+                getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
+                onScrollToIndexFailed={({ index }) => {
+                  continueListRef.current?.scrollToOffset({
+                    offset: Math.max(0, index * itemStep - 40),
+                    animated: true,
+                  });
+                }}
+                contentContainerStyle={styles.horizontalListContent}
+              />
+            </View>
+          );
+
+        case "groups":
+          return (
+            <View style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                  My Custom Groups
+                </Text>
+                <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
+                  {groups.length} {groups.length === 1 ? "group" : "groups"}
+                </Text>
+              </View>
+              <FlatList
+                ref={groupsListRef}
+                horizontal
+                data={groups}
+                keyExtractor={(g) => g.id}
+                showsHorizontalScrollIndicator={false}
+                initialNumToRender={5}
+                removeClippedSubviews={Platform.OS === "android"}
+                getItemLayout={(_d, index) => ({ length: groupStep, offset: groupStep * index, index })}
+                onScrollToIndexFailed={({ index }) => {
+                  groupsListRef.current?.scrollToOffset({
+                    offset: Math.max(0, index * groupStep - 40),
+                    animated: true,
+                  });
+                }}
+                contentContainerStyle={styles.horizontalListContent}
+                renderItem={renderGroupShelfItem}
+              />
+            </View>
+          );
+
+        case "featured":
+          return (
+            <View style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                Featured Channels
+              </Text>
+              <FlatList
+                ref={featuredListRef}
+                horizontal
+                data={shelf.channels}
+                keyExtractor={(item) => item.id}
+                renderItem={renderFeaturedCard}
+                showsHorizontalScrollIndicator={false}
+                initialNumToRender={5}
+                maxToRenderPerBatch={5}
+                windowSize={3}
+                removeClippedSubviews={Platform.OS === "android"}
+                getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
+                onScrollToIndexFailed={({ index }) => {
+                  featuredListRef.current?.scrollToOffset({
+                    offset: Math.max(0, index * itemStep - 40),
+                    animated: true,
+                  });
+                }}
+                contentContainerStyle={styles.horizontalListContent}
+              />
+            </View>
+          );
+
+        case "genres":
+          return (
+            <View style={[styles.section, styles.genreSection]}>
+              <FlatList
+                ref={genresListRef}
+                horizontal
+                data={shelf.genres}
+                keyExtractor={(g) => g}
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.genreListContent}
+                onScrollToIndexFailed={({ index }) => {
+                  genresListRef.current?.scrollToOffset({
+                    offset: Math.max(0, index * 108 - 40),
+                    animated: true,
+                  });
+                }}
+                renderItem={renderGenrePillItem}
+              />
+            </View>
+          );
+
+        case "category":
+          return (
+            <CategoryList
+              category={shelf.category}
+              channels={shelf.channels}
+              onChannelPress={handleChannelPress}
+              onOptionsPress={handleOpenChannelOptions}
+              categoryIndex={shelf.rowIdx}
+              focusedCol={isRowActive(shelf.rowIdx) ? focusedCol : undefined}
+            />
+          );
+      }
+    },
     [
-      groups.length,
       isTV,
       isLarge,
-      isScreenFocused,
-      isAnyModalOpen,
-      activeZone,
-      focusedRow,
+      colors,
+      groups,
+      itemStep,
+      groupStep,
+      isRowActive,
       focusedCol,
-      customGroupsRowIdx,
-      colors.surface,
-      colors.card,
-      colors.primary,
-      colors.text,
-      handleCustomGroupPress,
+      handleChannelPress,
+      handleOpenChannelOptions,
+      renderContinueCard,
+      renderGroupShelfItem,
+      renderFeaturedCard,
+      renderGenrePillItem,
     ]
   );
 
+  const handleHeroWatch = useCallback(() => {
+    if (activeHeroChannel) handleChannelPress(activeHeroChannel.id);
+  }, [activeHeroChannel, handleChannelPress]);
+  const handleHeroToggleFav = useCallback(() => {
+    if (activeHeroChannel) toggleFavorite(activeHeroChannel.id);
+  }, [activeHeroChannel, toggleFavorite]);
+  const handleHeroOpenGroups = useCallback(() => {
+    if (activeHeroChannel) handleOpenGroupModal(activeHeroChannel);
+  }, [activeHeroChannel, handleOpenGroupModal]);
+  const handleOpenAddPlaylist = useCallback(() => {
+    setAddPlaylistModalVisible(true);
+  }, []);
+
+  const heroIsFavorite = activeHeroChannel ? favoriteSet.has(activeHeroChannel.id) : false;
+  const heroGroupCount = activeHeroChannel ? groupCountMap[activeHeroChannel.id] ?? 0 : 0;
+  const heroFocusedCol = isRowActive(heroRowIdx) ? focusedCol : undefined;
+
+  const listHeader = useMemo(
+    () => (
+      <View>
+        <HomeHeroBanner
+          channel={activeHeroChannel}
+          isFavorite={heroIsFavorite}
+          groupCount={heroGroupCount}
+          isBackgroundSyncing={isBackgroundSyncing}
+          isTV={isTV}
+          isLarge={isLarge}
+          focusedActionCol={heroFocusedCol}
+          onWatch={handleHeroWatch}
+          onToggleFavorite={handleHeroToggleFav}
+          onOpenGroups={handleHeroOpenGroups}
+          onAddPlaylist={handleOpenAddPlaylist}
+        />
+        {!isTV && <PlaylistStatus />}
+        {loading && !hasChannels && (
+          <View style={styles.loadingContainer}>
+            <CuteLoadingIndicator message="Loading channels..." />
+          </View>
+        )}
+        {error && !hasChannels && !loading && (
+          <CuteEmptyState
+            icon="😿"
+            title="Cat got the signal?"
+            description={error || "Failed to load playlist channels."}
+            actionLabel="Retry"
+            onAction={onRefresh}
+            isActionFocused={isRowActive(emptyActionRowIdx)}
+          />
+        )}
+      </View>
+    ),
+    [
+      activeHeroChannel,
+      heroIsFavorite,
+      heroGroupCount,
+      isBackgroundSyncing,
+      isTV,
+      isLarge,
+      heroFocusedCol,
+      handleHeroWatch,
+      handleHeroToggleFav,
+      handleHeroOpenGroups,
+      handleOpenAddPlaylist,
+      loading,
+      hasChannels,
+      error,
+      onRefresh,
+      isRowActive,
+      emptyActionRowIdx,
+    ]
+  );
+
+  const listEmpty =
+    !hasChannels && !loading && !error ? (
+      <CuteEmptyState
+        icon="🐶"
+        title="Paws and relax!"
+        description="Add an M3U playlist to start watching your favorite live channels."
+        actionLabel="Add Custom Playlist"
+        onAction={() => setAddPlaylistModalVisible(true)}
+        isActionFocused={isRowActive(emptyActionRowIdx)}
+      />
+    ) : null;
+
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <ScrollView
-        ref={mainScrollViewRef}
-        style={styles.scrollView}
+      <FlatList
+        ref={mainListRef}
+        data={shelves}
+        keyExtractor={(s) => s.key}
+        renderItem={renderShelf}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ListFooterComponent={hasChannels ? <Footer /> : null}
+        initialNumToRender={3}
+        maxToRenderPerBatch={2}
+        windowSize={3}
+        removeClippedSubviews={Platform.OS === "android"}
+        onScrollToIndexFailed={({ index }) => {
+          mainListRef.current?.scrollToOffset({
+            offset: Math.max(0, index * 185),
+            animated: true,
+          });
+        }}
         contentContainerStyle={[
           styles.content,
           isTV && {
@@ -563,250 +1010,7 @@ export default function HomeScreen() {
         refreshControl={
           !isTV ? <RefreshControl refreshing={loading} onRefresh={onRefresh} /> : undefined
         }
-      >
-        {/* Header Action Bar */}
-        <View
-          style={[
-            styles.topHeader,
-            isTV && { marginBottom: 8, paddingTop: 0, paddingHorizontal: 8 },
-          ]}
-          onLayout={recordRowOffset(headerRowIdx)}
-        >
-          <View style={[styles.headerLeft, isTV && styles.headerLeftTV]}>
-            <View
-              style={[
-                styles.brandBadge,
-                { backgroundColor: "rgba(255, 179, 56, 0.15)" },
-                isTV && { marginBottom: 0, flexShrink: 0 },
-              ]}
-            >
-              <Text style={[styles.brandBadgeText, { color: colors.primary }]}>🐾 DOGGYTV</Text>
-            </View>
-            <Text
-              style={[
-                styles.mainHeading,
-                { color: colors.text, fontSize: isTV ? getFontSize(22) : isLarge ? getFontSize(26) : 22 },
-                isTV && { flexShrink: 1 },
-              ]}
-              numberOfLines={1}
-            >
-              Cozy Live Channels
-            </Text>
-            {isTV && hasChannels && (
-              <Text style={[styles.remoteHintInline, { color: colors.textSecondary }]} numberOfLines={1}>
-                OK Play • Menu Options • ◀ Sidebar
-              </Text>
-            )}
-          </View>
-
-          {isTV ? (
-            <TVFocusable
-              isSpatialFocused={isRowActive(headerRowIdx) && focusedCol === 0}
-              style={[
-                styles.addPlaylistBtn,
-                { backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 0 },
-              ]}
-              focusedStyle={{ borderColor: colors.text }}
-              onPress={() => setAddPlaylistModalVisible(true)}
-            >
-              <ListPlus size={16} color={colors.textInverted || "#12131C"} />
-              <Text
-                style={[
-                  styles.addPlaylistBtnText,
-                  { color: colors.textInverted || "#12131C", fontSize: getFontSize(14) },
-                ]}
-              >
-                Add Playlist
-              </Text>
-            </TVFocusable>
-          ) : (
-            <Pressable
-              style={[styles.addPlaylistBtn, { backgroundColor: colors.primary }]}
-              onPress={() => setAddPlaylistModalVisible(true)}
-            >
-              <ListPlus size={16} color={colors.textInverted || "#12131C"} />
-              <Text
-                style={[
-                  styles.addPlaylistBtnText,
-                  { color: colors.textInverted || "#12131C", fontSize: isLarge ? 14 : 13 },
-                ]}
-              >
-                Add Playlist
-              </Text>
-            </Pressable>
-          )}
-        </View>
-
-        {!isTV && <PlaylistStatus />}
-
-        {loading && !hasChannels ? (
-          <View style={styles.loadingContainer}>
-            <CuteLoadingIndicator message="Loading channels..." />
-          </View>
-        ) : error && !hasChannels ? (
-          <CuteEmptyState
-            icon="😿"
-            title="Cat got the signal?"
-            description={error || "Failed to load playlist channels."}
-            actionLabel="Retry"
-            onAction={onRefresh}
-            isActionFocused={isRowActive(emptyActionRowIdx)}
-          />
-        ) : !hasChannels ? (
-          <CuteEmptyState
-            icon="🐶"
-            title="Paws and relax!"
-            description="Add an M3U playlist to start watching your favorite live channels."
-            actionLabel="Add Custom Playlist"
-            onAction={() => setAddPlaylistModalVisible(true)}
-            isActionFocused={isRowActive(emptyActionRowIdx)}
-          />
-        ) : (
-          <>
-            {/* Continue Watching Section */}
-            {showContinueWatching && (
-              <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
-                onLayout={recordRowOffset(continueWatchingRowIdx)}
-              >
-                <Text
-                  style={[
-                    styles.sectionTitle,
-                    {
-                      color: colors.text,
-                      fontSize: 18,
-                    },
-                  ]}
-                >
-                  Continue Watching
-                </Text>
-                <FlatList
-                  ref={continueListRef}
-                  horizontal
-                  data={continueWatchingChannels}
-                  keyExtractor={(item) => item.id}
-                  renderItem={renderContinueItem}
-                  showsHorizontalScrollIndicator={false}
-                  initialNumToRender={5}
-                  maxToRenderPerBatch={5}
-                  windowSize={5}
-                  removeClippedSubviews={false}
-                  getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
-                  onScrollToIndexFailed={({ index }) => {
-                    continueListRef.current?.scrollToOffset({
-                      offset: Math.max(0, index * itemStep - 40),
-                      animated: true,
-                    });
-                  }}
-                  contentContainerStyle={styles.horizontalListContent}
-                />
-              </View>
-            )}
-
-            {/* My Custom Groups Carousel */}
-            {showCustomGroups && (
-              <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
-                onLayout={recordRowOffset(customGroupsRowIdx)}
-              >
-                <View style={styles.sectionHeaderRow}>
-                  <Text
-                    style={[
-                      styles.sectionTitle,
-                      {
-                        color: colors.text,
-                        fontSize: 18,
-                      },
-                    ]}
-                  >
-                    My Custom Groups
-                  </Text>
-                  <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
-                    {groups.length} {groups.length === 1 ? "group" : "groups"}
-                  </Text>
-                </View>
-                <FlatList
-                  ref={groupsListRef}
-                  horizontal
-                  data={groups}
-                  keyExtractor={(g) => g.id}
-                  showsHorizontalScrollIndicator={false}
-                  initialNumToRender={5}
-                  removeClippedSubviews={false}
-                  getItemLayout={(_d, index) => ({ length: groupStep, offset: groupStep * index, index })}
-                  onScrollToIndexFailed={({ index }) => {
-                    groupsListRef.current?.scrollToOffset({
-                      offset: Math.max(0, index * groupStep - 40),
-                      animated: true,
-                    });
-                  }}
-                  contentContainerStyle={styles.horizontalListContent}
-                  renderItem={renderGroupItem}
-                />
-              </View>
-            )}
-
-            {/* Featured Channels Section */}
-            {featuredChannels.length > 0 && (
-              <View
-                style={[styles.section, (isTV || isLarge) && { marginBottom: 10 }]}
-                onLayout={recordRowOffset(featuredRowIdx)}
-              >
-                <Text
-                  style={[
-                    styles.sectionTitle,
-                    {
-                      color: colors.text,
-                      fontSize: 18,
-                    },
-                  ]}
-                >
-                  Featured Channels
-                </Text>
-                <FlatList
-                  ref={featuredListRef}
-                  horizontal
-                  data={featuredChannels}
-                  keyExtractor={(item) => item.id}
-                  renderItem={renderFeaturedItem}
-                  showsHorizontalScrollIndicator={false}
-                  initialNumToRender={5}
-                  maxToRenderPerBatch={5}
-                  windowSize={5}
-                  removeClippedSubviews={false}
-                  getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
-                  onScrollToIndexFailed={({ index }) => {
-                    featuredListRef.current?.scrollToOffset({
-                      offset: Math.max(0, index * itemStep - 40),
-                      animated: true,
-                    });
-                  }}
-                  contentContainerStyle={styles.horizontalListContent}
-                />
-              </View>
-            )}
-
-            {/* Category Rows */}
-            {categories.map((category, index) => {
-              const rowIdx = index + firstCategoryRowIdx;
-              return (
-                <View key={category} onLayout={recordRowOffset(rowIdx)}>
-                  <CategoryList
-                    category={category}
-                    channels={categoryChannelsMap[category] || []}
-                    onChannelPress={handleChannelPress}
-                    onOptionsPress={handleOpenChannelOptions}
-                    categoryIndex={rowIdx}
-                    focusedCol={isRowActive(rowIdx) ? focusedCol : undefined}
-                  />
-                </View>
-              );
-            })}
-
-            <Footer />
-          </>
-        )}
-      </ScrollView>
+      />
 
       {/* Context Menu Modal */}
       <ChannelContextMenuModal
@@ -837,65 +1041,8 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  scrollView: {
-    flex: 1,
-  },
   content: {
     padding: 16,
-  },
-  topHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 16,
-    paddingTop: 6,
-    paddingHorizontal: 10,
-  },
-  headerLeft: {
-    flexDirection: "column",
-    alignItems: "flex-start",
-  },
-  headerLeftTV: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    flexShrink: 1,
-    overflow: "hidden",
-    marginRight: 12,
-  },
-  remoteHintInline: {
-    fontSize: 14,
-    fontWeight: "500",
-    marginLeft: 6,
-    flexShrink: 1,
-  },
-  brandBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginBottom: 4,
-  },
-  brandBadgeText: {
-    fontSize: 14,
-    fontWeight: "800",
-    letterSpacing: 0.8,
-  },
-  mainHeading: {
-    fontWeight: "800",
-    letterSpacing: -0.5,
-  },
-  addPlaylistBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  addPlaylistBtnText: {
-    fontWeight: "700",
   },
   loadingContainer: {
     flex: 1,
@@ -907,6 +1054,23 @@ const styles = StyleSheet.create({
   section: {
     marginBottom: 14,
     alignSelf: "stretch",
+  },
+  genreSection: {
+    marginBottom: 12,
+  },
+  genreListContent: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    gap: 8,
+  },
+  genrePill: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  genrePillText: {
+    fontSize: 14,
   },
   sectionHeaderRow: {
     flexDirection: "row",

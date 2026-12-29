@@ -742,4 +742,17 @@ class JioTVPlaybackControllerTest {
       JioTVPlaybackController.setAppInForeground(true)
     }
   }
+
+  @Test
+  fun buildLoadControl_capsLowRamBufferAt12sAnd12Mb() {
+    val lowRam = JioTVPlaybackController.buildLoadControl(isLowRam = true)
+    val standard = JioTVPlaybackController.buildLoadControl(isLowRam = false)
+
+    val maxBufferUsField = lowRam.javaClass.getDeclaredField("maxBufferUs").apply { isAccessible = true }
+    val targetBytesField = lowRam.javaClass.getDeclaredField("targetBufferBytesOverwrite").apply { isAccessible = true }
+
+    assertEquals(12_000_000L, maxBufferUsField.getLong(lowRam))
+    assertEquals(12 * 1024 * 1024, targetBytesField.getInt(lowRam))
+    assertEquals(20_000_000L, maxBufferUsField.getLong(standard))
+  }
 }

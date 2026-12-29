@@ -4,9 +4,13 @@ export const lightColors = {
   secondary: "#B02A37",
   accent: "#B02A37",
   background: "#FFF8F0",
+  backgroundEnd: "#F7EFE6",
   surface: "#FFFFFF",
   card: "#FFFFFF",
-  text: "#12131C",
+  surfaceElevated: "#F5EDE4",
+  logoPlate: "#EDE5DC",
+  cardTranslucent: "rgba(18, 19, 28, 0.04)",
+  text: "#101116",
   textInverted: "#FFFFFF",
   textSecondary: "#59534D",
   textMuted: "#59534D",
@@ -15,31 +19,33 @@ export const lightColors = {
   error: "#B02A37",
   success: "#1B7A34",
   warning: "#8A5600",
-  info: "#8A5600",
+  info: "#2A6CB8",
   white: "#FFFFFF",
   black: "#000000",
 };
 
 export const darkColors = {
-  primary: "#E0A138", // Soft Warm Amber-Gold (8.21:1 AAA on #12131C, 7.48:1 on #1B1C2A)
-  focus: "#E0A138", // Active D-Pad Remote Focus Ring / Highlight
-  secondary: "#D96B78",
-  accent: "#D96B78", // Softened Coral (Favorites, Live Badges)
-  background: "#12131C", // Deep Midnight Charcoal (Canvas Backdrop)
-  backgroundEnd: "#171824",
-  surface: "#1B1C2A", // Deeper Slate Panel (Cards, Drawers, Sidebar)
-  card: "#1B1C2A", // Solid dark slate panel for cards & surfaces
-  cardTranslucent: "rgba(255, 255, 255, 0.04)",
-  border: "rgba(230, 226, 220, 0.08)",
-  text: "#E6E2DC", // Warm Soft Off-White (Primary TV typography 14.33:1 AAA)
-  textInverted: "#12131C", // Dark Charcoal (Mandatory text on Gold/Coral/Error badges)
-  textSecondary: "#9D9791", // Warm Muted Gray (EPG subtitles, meta 6.40:1 AA)
-  textMuted: "#9D9791",
-  notification: "#D96B78",
-  error: "#E86E6E", // Softened Danger Red (6.06:1 on #12131C, 5.53:1 on #1B1C2A)
-  success: "#52B356",
-  warning: "#E0A138",
-  info: "#E0A138",
+  primary: "#F2B94B", // Burnished Champagne Gold (Warm Studio Dark focus & primary)
+  focus: "#F2B94B", // Active D-Pad Remote Focus Ring / Highlight
+  secondary: "#E85D75",
+  accent: "#E85D75", // Terracotta Rose (icons/badges/pills; 5.61:1 with #101116 text; avoid small body text on card)
+  background: "#101116", // Espresso Obsidian (Canvas Backdrop)
+  backgroundEnd: "#161822",
+  surface: "#1A1C24", // Tier 2 Surface (Panels, Drawers, Sidebar)
+  card: "#242733", // Tier 3 Elevated Card
+  surfaceElevated: "#2C3040", // Hover / Active / Nested control surface
+  logoPlate: "#1E212C", // Neutral plate behind channel logos
+  cardTranslucent: "rgba(243, 239, 234, 0.05)",
+  border: "rgba(243, 239, 234, 0.11)",
+  text: "#F3EFEA", // Warm Alabaster (Primary TV typography)
+  textInverted: "#101116", // Espresso Obsidian (Text on Champagne Gold badges)
+  textSecondary: "#A8A29E", // Warm Stone Gray (EPG subtitles, meta)
+  textMuted: "#A8A29E",
+  notification: "#E85D75",
+  error: "#F07178", // Softened Danger Red
+  success: "#52C07A",
+  warning: "#F2B94B",
+  info: "#6AA6E8",
   white: "#FFFFFF",
   black: "#000000",
 };
