@@ -7,6 +7,7 @@ import { useFavoritesStore } from "@/store/favorites-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Heart, MoreVertical, Folder } from "lucide-react-native";
 import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
+import { formatChannelCategories } from "@/utils/category-utils";
 import { TVFocusable } from "@/components/TVFocusable";
 import { useCustomGroupStore } from "@/store/custom-group-store";
 
@@ -150,7 +151,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             )}
             {onOptionsPress && (
               <View style={styles.optionsButton}>
-                <MoreVertical size={14} color="#E6E2DC" />
+                <MoreVertical size={15} color="#F2EFE9" strokeWidth={2.2} />
               </View>
             )}
           </View>
@@ -177,7 +178,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             ]}
             numberOfLines={1}
           >
-            {channel.category}
+            {formatChannelCategories(channel.category)}
           </Text>
         </TVFocusable>
       );
@@ -267,7 +268,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               onPress={handleOptions}
               hitSlop={8}
             >
-              <MoreVertical size={16} color="#E6E2DC" />
+              <MoreVertical size={16} color="#F2EFE9" strokeWidth={2.2} />
             </Pressable>
           )}
         </View>
@@ -294,7 +295,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
           ]}
           numberOfLines={1}
         >
-          {channel.category}
+          {formatChannelCategories(channel.category)}
         </Text>
       </Pressable>
     );
@@ -359,10 +360,12 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 6,
     left: 6,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: "rgba(18, 19, 28, 0.75)",
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "rgba(18, 19, 28, 0.9)",
+    borderWidth: 1,
+    borderColor: "rgba(230, 226, 220, 0.4)",
     justifyContent: "center",
     alignItems: "center",
     zIndex: 2,

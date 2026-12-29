@@ -31,6 +31,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { useSpatialNavigation, SpatialGridRow } from "@/hooks/useSpatialNavigation";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Channel } from "@/types/channel";
+import { parseChannelCategories } from "@/utils/category-utils";
 import { ListPlus } from "lucide-react-native";
 
 const GROUP_CARD_WIDTH = 152;
@@ -109,7 +110,9 @@ export default function HomeScreen() {
   const categories = useMemo(() => {
     const set = new Set<string>();
     for (const ch of allChannels) {
-      if (ch?.category) set.add(ch.category);
+      for (const cat of parseChannelCategories(ch?.category)) {
+        set.add(cat);
+      }
     }
     return Array.from(set).slice(0, isTV || isLarge ? 8 : 5);
   }, [allChannels, isTV, isLarge]);
@@ -120,9 +123,11 @@ export default function HomeScreen() {
       map[category] = [];
     }
     for (const ch of allChannels) {
-      const catList = ch?.category ? map[ch.category] : undefined;
-      if (catList && catList.length < maxRowItems) {
-        catList.push(ch);
+      for (const cat of parseChannelCategories(ch?.category)) {
+        const catList = map[cat];
+        if (catList && catList.length < maxRowItems) {
+          catList.push(ch);
+        }
       }
     }
     return map;

@@ -645,4 +645,134 @@ describe("ChannelsScreen integration tests", () => {
     useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", isLowRamDevice: true, previewEnabled: false, catalog: [] });
     jest.useRealTimers();
   });
+
+  it("splits semicolon-delimited categories into distinct sorted entries and filters under each tag", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", sidebarIndex: 1, focusScopeStack: [] });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p-multi",
+          name: "Multi",
+          url: "http://example.com/multi.m3u",
+          channels: [
+            {
+              id: "m1",
+              name: "Retro Toons",
+              url: "http://example.com/m1.m3u8",
+              category: "Animation;Classic",
+            },
+            {
+              id: "m2",
+              name: "Public Wire",
+              url: "http://example.com/m2.m3u8",
+              category: "News;Public",
+            },
+          ],
+          lastUpdated: Date.now(),
+        },
+      ],
+      loading: false,
+      error: null,
+    });
+
+    const { getByText, getAllByText, queryByText } = render(<ChannelsScreen />);
+
+    // Split atomic categories exist, unsplit strings do not
+    expect(getByText("Animation")).toBeTruthy();
+    expect(getByText("Classic")).toBeTruthy();
+    expect(getByText("News")).toBeTruthy();
+    expect(getByText("Public")).toBeTruthy();
+    expect(queryByText("Animation;Classic")).toBeNull();
+    expect(queryByText("News;Public")).toBeNull();
+
+    // Selecting "Classic" shows Retro Toons (formatted) and excludes Public Wire
+    fireEvent.press(getByText("Classic"));
+    expect(getAllByText("Retro Toons").length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText("Animation • Classic").length).toBeGreaterThanOrEqual(1);
+    expect(queryByText("Public Wire")).toBeNull();
+
+    // Selecting "Public" shows Public Wire and excludes Retro Toons
+    fireEvent.press(getByText("Public"));
+    expect(getAllByText("Public Wire").length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText("News • Public").length).toBeGreaterThanOrEqual(1);
+    expect(queryByText("Retro Toons")).toBeNull();
+  });
+
+  it("resets stale selectedCategory to All Channels when playlist categories change", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", sidebarIndex: 1, focusScopeStack: [] });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+
+    const { getByText, getAllByText, queryByText } = render(<ChannelsScreen />);
+    fireEvent.press(getAllByText("Sports")[0]);
+    expect(getAllByText("Beta Sports").length).toBeGreaterThanOrEqual(1);
+    expect(queryByText("Alpha News")).toBeNull();
+
+    // Refresh replaces playlist with completely different categories
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [
+          {
+            id: "p2",
+            name: "Refreshed",
+            url: "http://example.com/p2.m3u",
+            channels: [
+              {
+                id: "n1",
+                name: "Doc Channel",
+                url: "http://example.com/n1.m3u8",
+                category: "Documentary",
+              },
+            ],
+            lastUpdated: Date.now(),
+          },
+        ],
+      });
+    });
+
+    // Stale "Sports" resets to All Channels and Doc Channel is visible
+    expect(getAllByText("Documentary").length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText("Doc Channel").length).toBeGreaterThanOrEqual(1);
+    expect(queryByText("No channels available in this category.")).toBeNull();
+  });
+
+  it("resets deleted selectedGroupId to All Channels and exits Column 1 on empty custom group", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", sidebarIndex: 1, focusScopeStack: [] });
+    usePlaylistStore.setState({ playlists: [mockPlaylist], loading: false, error: null });
+    useCustomGroupStore.setState({
+      groups: [
+        { id: "g-empty", name: "EmptyGrp", icon: "📂", channelIds: ["missing-id"], createdAt: 1, updatedAt: 1 },
+      ],
+      selectedGroupId: "g-empty",
+    });
+
+    const { getByText, getAllByText } = render(<ChannelsScreen />);
+    expect(getByText("No channels from your active playlists match this group.")).toBeTruthy();
+
+    // Attempting to navigate Right into empty Column 1 stays in Column 0; deleting the group resets to All Channels
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      useCustomGroupStore.setState({ groups: [] });
+    });
+
+    expect(useCustomGroupStore.getState().selectedGroupId).toBeNull();
+    expect(getAllByText("Alpha News").length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText("Beta Sports").length).toBeGreaterThanOrEqual(1);
+  });
 });

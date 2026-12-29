@@ -3,7 +3,7 @@ import { StyleSheet, View, Text, FlatList, Dimensions } from "react-native";
 import { useTheme } from "@/context/theme-context";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "./ChannelCard";
 import { Channel } from "@/types/channel";
-import { isTVDevice, isLargeScreen, getFontSize, getSpacing, isGoogleTV } from "@/utils/tv-utils";
+import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
 
 type CategoryListProps = {
   category: string;
