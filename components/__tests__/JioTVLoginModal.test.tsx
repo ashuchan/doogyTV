@@ -128,6 +128,22 @@ describe("JioTVLoginModal", () => {
     });
     expect(getByTestId("jiotv-login-error")).toBeTruthy();
 
+    // Clear and enter valid phone, then simulate non-Jio number error copy
+    fireEvent.press(getByTestId("dialpad-key-clear"));
+    (useJioTVStore.getState().sendOtp as jest.Mock).mockResolvedValueOnce(null);
+    useJioTVStore.setState({ lastError: "JIO_AUTH_NON_JIO_NUMBER" });
+    act(() => {
+      for (const d of [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]) {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "digit", keyCode: 7 + d, digit: d });
+      }
+    });
+    await act(async () => {
+      fireEvent.press(getByTestId("jiotv-login-primary"));
+    });
+    expect(getByTestId("jiotv-login-error").props.children).toBe(
+      "Please enter an active Jio mobile number."
+    );
+
     // Clear and enter valid phone, then simulate sendOtp failure
     fireEvent.press(getByTestId("dialpad-key-clear"));
     (useJioTVStore.getState().sendOtp as jest.Mock).mockResolvedValueOnce(null);

@@ -369,4 +369,272 @@ class JioTVApiClientTest {
     assertEquals("sso-ok", vault.getCachedTokens()?.ssoToken)
     assertEquals("ref-keep", vault.getCachedTokens()?.refreshToken)
   }
+
+  @Test
+  fun sendOtp_classifiesNonJioAndDoesNotLockCooldownOnFailure() {
+    val diag = JioDiagnosticsRing()
+    val diagClient = JioTVApiClient(
+      httpClient = JioHttpClient(
+        policy = JioHttpPolicy(
+          allowedHosts = setOf(server.hostName, "localhost", "127.0.0.1"),
+          enforceHttps = false,
+          dnsResolver = DnsResolver { arrayOf(InetAddress.getByName("127.0.0.1")) },
+          ipPolicy = IpPolicy { false }
+        )
+      ),
+      endpoints = JioEndpoints(
+        sendOtpUrl = "${server.url("").toString().trimEnd('/')}/send",
+        verifyOtpUrl = "${server.url("").toString().trimEnd('/')}/verify",
+        refreshTokenUrl = "${server.url("").toString().trimEnd('/')}/refresh",
+        otpRefreshUrl = "${server.url("").toString().trimEnd('/')}/otprefresh",
+        exchangeTokenUrl = "${server.url("").toString().trimEnd('/')}/exchange",
+        getUrlEndpoint = "${server.url("").toString().trimEnd('/')}/geturl",
+        catalogUrl = "${server.url("").toString().trimEnd('/')}/catalog",
+        epgUrlTemplate = "${server.url("").toString().trimEnd('/')}/epg?offset=%d&channel_id=%s"
+      ),
+      diagnostics = diag,
+      clockMs = clock::get
+    )
+
+    // HTTP 400 with code 1002 -> JIO_AUTH_NON_JIO_NUMBER, omits appkey, and NO cooldown written.
+    server.enqueue(
+      MockResponse().setResponseCode(400)
+        .setBody("""{"code":1002,"message":"Please login with a Jio phone number"}""")
+    )
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_AUTH_NON_JIO_NUMBER")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_AUTH_NON_JIO_NUMBER, e.code)
+      assertEquals(400, e.httpStatus)
+    }
+    val req1 = server.takeRequest()
+    assertNull("sendOtp must omit appkey header", req1.getHeader("appkey"))
+    assertEquals(0, coordinator.remainingOtpCooldownSec())
+
+    // HTTP 400 text-only "Jio phone number" -> JIO_AUTH_NON_JIO_NUMBER.
+    server.enqueue(MockResponse().setResponseCode(400).setBody("""{"message":"Not a Jio phone number"}"""))
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_AUTH_NON_JIO_NUMBER")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_AUTH_NON_JIO_NUMBER, e.code)
+    }
+    assertEquals(0, coordinator.remainingOtpCooldownSec())
+
+    // Generic HTTP 400 and HTTP 403 -> JIO_NETWORK_ERROR and NO cooldown written.
+    server.enqueue(MockResponse().setResponseCode(400).setBody("""{"message":"bad schema"}"""))
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_NETWORK_ERROR on generic 400")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_NETWORK_ERROR, e.code)
+      assertEquals(400, e.httpStatus)
+    }
+    server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"forbidden"}"""))
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_NETWORK_ERROR on 403")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_NETWORK_ERROR, e.code)
+      assertEquals(403, e.httpStatus)
+    }
+    assertEquals(0, coordinator.remainingOtpCooldownSec())
+
+    // HTTP 500 -> JIO_NETWORK_ERROR and NO cooldown written.
+    server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"boom"}"""))
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_NETWORK_ERROR")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_NETWORK_ERROR, e.code)
+      assertEquals(500, e.httpStatus)
+    }
+    assertEquals(0, coordinator.remainingOtpCooldownSec())
+
+    // Diagnostics recorded AUTH_OTP_FAIL for OTP failures without PII.
+    val snap = diag.snapshot()
+    assertTrue(snap.isNotEmpty())
+    assertTrue(snap.all { it.eventCode == JioDiagEventCode.AUTH_OTP_FAIL })
+
+    // Concurrent sendOtp calls: second is rejected immediately without hitting network.
+    val started = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try {
+      val first = exec.submit<Int> {
+        coordinator.withOtpSend {
+          started.countDown()
+          release.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+      }
+      assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+      try {
+        coordinator.withOtpSend { fail("Concurrent OTP send must be rejected") }
+        fail("Expected JIO_AUTH_OTP_COOLDOWN")
+      } catch (e: JioCodedException) {
+        assertEquals(JioErrorCode.JIO_AUTH_OTP_COOLDOWN, e.code)
+      }
+      release.countDown()
+      assertEquals(60, first.get(2, java.util.concurrent.TimeUnit.SECONDS))
+    } finally {
+      release.countDown()
+      exec.shutdown()
+    }
+
+    // Subsequent sendOtp while cooldown active fails fast without making an HTTP call.
+    val reqCountBefore = server.requestCount
+    try {
+      diagClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_AUTH_OTP_COOLDOWN")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_AUTH_OTP_COOLDOWN, e.code)
+    }
+    assertEquals(reqCountBefore, server.requestCount)
+  }
+
+  @Test
+  fun refreshAccessToken_sendsUniqueIdAndPreservesSso_and_unwrapsInsecureTransport() {
+    val diag = JioDiagnosticsRing()
+    val strictClient = JioTVApiClient(
+      httpClient = JioHttpClient(policy = JioHttpPolicy(enforceHttps = true)),
+      endpoints = JioEndpoints(
+        sendOtpUrl = "http://jiotvapi.media.jio.com/send",
+        getUrlEndpoint = "http://jiotvapi.media.jio.com/geturl",
+        catalogUrl = "http://jiotvapi.cdn.jio.com/catalog",
+        epgUrlTemplate = "http://jiotvapi.cdn.jio.com/epg?offset=%d&channel_id=%s"
+      ),
+      diagnostics = diag,
+      clockMs = clock::get
+    )
+    val baseTokens = JioAuthTokens("sso-keep", "acc-0", "ref-0", "crm", "uniq-42", "dev", "uid", "+91 ••••••3210")
+    // Verify refreshAccessToken sends uniqueId and preserves ssoToken when omitted.
+    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"authToken":"acc-1"}"""))
+    val refreshed = client.refreshAccessToken(baseTokens)
+    assertNotNull(refreshed)
+    assertEquals("sso-keep", refreshed!!.ssoToken)
+    val refreshBody = JSONObject(server.takeRequest().body.readUtf8())
+    assertEquals("uniq-42", refreshBody.getString("uniqueId"))
+
+    // Verify refresh failure records TOKEN_REFRESH_FAIL (never AUTH_OTP_FAIL).
+    val refreshDiag = JioDiagnosticsRing()
+    val refreshClient = JioTVApiClient(
+      httpClient = JioHttpClient(
+        policy = JioHttpPolicy(
+          allowedHosts = setOf(server.hostName, "localhost", "127.0.0.1"),
+          enforceHttps = false,
+          dnsResolver = DnsResolver { arrayOf(InetAddress.getByName("127.0.0.1")) },
+          ipPolicy = IpPolicy { false }
+        )
+      ),
+      endpoints = JioEndpoints(
+        refreshTokenUrl = "${server.url("").toString().trimEnd('/')}/refresh",
+        otpRefreshUrl = "${server.url("").toString().trimEnd('/')}/otprefresh",
+        exchangeTokenUrl = "${server.url("").toString().trimEnd('/')}/exchange"
+      ),
+      diagnostics = refreshDiag
+    )
+    server.enqueue(MockResponse().setResponseCode(500))
+    server.enqueue(MockResponse().setResponseCode(500))
+    assertNull(refreshClient.refreshAccessToken(baseTokens))
+    assertFalse(refreshDiag.snapshot().any { it.eventCode == JioDiagEventCode.AUTH_OTP_FAIL })
+
+    // Verify nested JioCodedException unwrapping across sendOtp/geturl/catalog/epg.
+    try {
+      strictClient.sendOtp("9876543210", coordinator)
+      fail("Expected JIO_INSECURE_TRANSPORT")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, e.code)
+    }
+    try {
+      strictClient.fetchPlaybackUrl("173", baseTokens, coordinator)
+      fail("Expected JIO_INSECURE_TRANSPORT")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, e.code)
+    }
+    try {
+      strictClient.syncCatalog(cacheDb)
+      fail("Expected JIO_INSECURE_TRANSPORT")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, e.code)
+    }
+    try {
+      strictClient.fetchAndCacheEpg("173", cacheDb)
+      fail("Expected JIO_INSECURE_TRANSPORT")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_INSECURE_TRANSPORT, e.code)
+    }
+  }
+
+  @Test
+  fun verifyOtp_prefersServerDeviceId_and_playbackAndLicenseHeadersMatchParity() {
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"ssoToken":"sso-s","authToken":"acc-s","refreshToken":"ref-s","deviceId":"srv-dev-99","sessionAttributes":{"user":{"subscriberId":"crm-s","unique":"uniq-s","uid":"uid-s"}}}"""
+      )
+    )
+    val tokens = client.verifyOtp("9876543210", "654321".toCharArray(), coordinator)
+    assertEquals("srv-dev-99", tokens.deviceId)
+
+    val verifyReq = server.takeRequest()
+    assertNull("verifyOtp must omit appkey header", verifyReq.getHeader("appkey"))
+    assertEquals("RJIL_JioTV", verifyReq.getHeader("appname"))
+
+    // fetchPlaybackUrl sends parity headers and handles 419 -> JIO_REAUTH_REQUIRED and 403+3012 -> JioPlanBlockedException.
+    server.enqueue(
+      MockResponse().setResponseCode(200)
+        .setBody("""{"code":200,"result":"https://jiotv.cdn.jio.com/live/173.m3u8?__hdnea__=st=1~exp=1700000090~hmac=ok"}""")
+    )
+    client.fetchPlaybackUrl("173", tokens, coordinator)
+    val getUrlReq = server.takeRequest()
+    assertEquals("173", getUrlReq.getHeader("Channel_id"))
+    assertEquals("173", getUrlReq.getHeader("channelid"))
+    assertEquals(JioTVApiClient.USER_GROUP, getUrlReq.getHeader("Usergroup"))
+    assertEquals("1", getUrlReq.getHeader("Lbcookie"))
+    assertNotNull(getUrlReq.getHeader("srno"))
+    assertEquals("srv-dev-99", getUrlReq.getHeader("Deviceid"))
+
+    server.enqueue(MockResponse().setResponseCode(419))
+    try {
+      client.fetchPlaybackUrl("173", tokens, coordinator)
+      fail("Expected JIO_REAUTH_REQUIRED on 419")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_REAUTH_REQUIRED, e.code)
+      assertEquals(419, e.httpStatus)
+    }
+
+    server.enqueue(MockResponse().setResponseCode(403).setBody("""{"code":3012,"message":"No eligible plans"}"""))
+    try {
+      client.fetchPlaybackUrl("173", tokens, coordinator)
+      fail("Expected JioPlanBlockedException on 403+3012")
+    } catch (_: JioPlanBlockedException) {
+    }
+
+    // 403 with "No eligible plans" text (no numeric code) -> JioPlanBlockedException.
+    server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"No eligible plans for user"}"""))
+    try {
+      client.fetchPlaybackUrl("173", tokens, coordinator)
+      fail("Expected JioPlanBlockedException on 403 No eligible plans")
+    } catch (_: JioPlanBlockedException) {
+    }
+
+    // 403 without plan block -> JIO_REAUTH_REQUIRED.
+    server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"Forbidden"}"""))
+    try {
+      client.fetchPlaybackUrl("173", tokens, coordinator)
+      fail("Expected JIO_REAUTH_REQUIRED on plain 403")
+    } catch (e: JioCodedException) {
+      assertEquals(JioErrorCode.JIO_REAUTH_REQUIRED, e.code)
+      assertEquals(403, e.httpStatus)
+    }
+
+    // licenseHeadersFor populates channel-scoped DRM headers.
+    val lic = client.licenseHeadersFor(tokens, "173")
+    assertEquals("173", lic["channel_id"])
+    assertEquals("173", lic["channelid"])
+    assertEquals(JioTVApiClient.USER_GROUP, lic["usergroup"])
+    assertEquals("android", lic["x-platform"])
+    assertEquals("1", lic["lbcookie"])
+    assertTrue(lic["srno"].orEmpty().endsWith("000"))
+  }
 }

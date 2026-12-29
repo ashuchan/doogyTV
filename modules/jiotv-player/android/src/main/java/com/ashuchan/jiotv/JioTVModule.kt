@@ -407,7 +407,7 @@ class JioTVModule : Module() {
         currentEpoch = { deps.vault.currentEpoch() },
         tokenProvider = { ch, budget -> deps.coordinator.getActiveStreamBlocking(ch, budget) },
         authHeadersProvider = {
-          deps.vault.getCachedTokens()?.let { deps.apiClient.authHeadersFor(it) } ?: emptyMap()
+          deps.vault.getCachedTokens()?.let { deps.apiClient.licenseHeadersFor(it, channelId) } ?: emptyMap()
         },
         refreshAuthOnUnauthorized = { deps.coordinator.refreshSessionBlocking() },
         loadErrorPolicy = loadPolicy,

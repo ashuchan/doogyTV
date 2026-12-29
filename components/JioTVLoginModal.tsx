@@ -25,6 +25,7 @@ const INDIAN_MOBILE_RE = /^[6-9]\d{9}$/;
 
 const SAFE_ERROR_COPY: Partial<Record<JioErrorCode, string>> = {
   JIO_AUTH_INVALID_PHONE: "Enter a valid 10-digit Indian mobile number.",
+  JIO_AUTH_NON_JIO_NUMBER: "Please enter an active Jio mobile number.",
   JIO_AUTH_INVALID_OTP: "Incorrect OTP. Please check the 6-digit code and try again.",
   JIO_AUTH_OTP_COOLDOWN: "Please wait before requesting another OTP.",
   JIO_AUTH_ATTEMPTS_EXCEEDED: "Too many attempts. Request a new OTP.",
