@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 
@@ -18,8 +19,43 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
 import expo.modules.ReactActivityDelegateWrapper
+import icu.jehadurre.jiotv.JioTVKeyBridge
+import icu.jehadurre.jiotv.SecureScreenHost
 
-class MainActivity : ReactActivity() {
+class MainActivity : ReactActivity(), SecureScreenHost {
+  private var secureScreenOwners = 0
+
+  override fun setSecureScreen(enabled: Boolean) {
+    runOnUiThread {
+      if (enabled) {
+        secureScreenOwners += 1
+      } else if (secureScreenOwners > 0) {
+        secureScreenOwners -= 1
+      }
+      applySecureScreenFlag()
+    }
+  }
+
+  override fun clearSecureScreen() {
+    runOnUiThread {
+      secureScreenOwners = 0
+      applySecureScreenFlag()
+    }
+  }
+
+  private fun applySecureScreenFlag() {
+    if (secureScreenOwners > 0 && !BuildConfig.ALLOW_E2E_SCREENCAP) {
+      window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+  }
+
+  override fun onDestroy() {
+    secureScreenOwners = 0
+    window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    super.onDestroy()
+  }
   override fun onCreate(savedInstanceState: Bundle?) {
     // @generated begin expo-splashscreen - expo prebuild (DO NOT MODIFY) sync-f3ff59a738c56c9a6119210cb55f0b613eb8b6af
     SplashScreenManager.registerOnActivity(this)
@@ -75,6 +111,12 @@ class MainActivity : ReactActivity() {
     }
 
     val keyCode = event.keyCode
+    val isDigitKey = keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9
+    val isBackspaceKey = keyCode == KeyEvent.KEYCODE_DEL
+    if ((isDigitKey || isBackspaceKey) && !JioTVKeyBridge.shouldClaimDigits()) {
+      return super.dispatchKeyEvent(event)
+    }
+
     val eventType = when (keyCode) {
       KeyEvent.KEYCODE_DPAD_UP -> "up"
       KeyEvent.KEYCODE_DPAD_DOWN -> "down"
@@ -85,9 +127,13 @@ class MainActivity : ReactActivity() {
       KeyEvent.KEYCODE_NUMPAD_ENTER -> "select"
       KeyEvent.KEYCODE_MENU,
       KeyEvent.KEYCODE_BUTTON_X,
-      KeyEvent.KEYCODE_INFO,
       KeyEvent.KEYCODE_TV_CONTENTS_MENU,
       KeyEvent.KEYCODE_SETTINGS -> "menu"
+      KeyEvent.KEYCODE_INFO -> "info"
+      KeyEvent.KEYCODE_GUIDE -> "guide"
+      KeyEvent.KEYCODE_LAST_CHANNEL -> "lastChannel"
+      KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> "audioTrack"
+      KeyEvent.KEYCODE_CAPTIONS -> "captions"
       KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "playPause"
       KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
       KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
@@ -95,6 +141,8 @@ class MainActivity : ReactActivity() {
       KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fastForward"
       KeyEvent.KEYCODE_CHANNEL_UP -> "channelUp"
       KeyEvent.KEYCODE_CHANNEL_DOWN -> "channelDown"
+      in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "digit"
+      KeyEvent.KEYCODE_DEL -> "backspace"
       else -> null
     }
 
@@ -102,18 +150,27 @@ class MainActivity : ReactActivity() {
       val isActionKey =
         eventType == "select" ||
           eventType == "menu" ||
+          eventType == "info" ||
+          eventType == "guide" ||
+          eventType == "lastChannel" ||
+          eventType == "digit" ||
+          eventType == "backspace" ||
           eventType == "playPause" ||
           eventType == "play" ||
-          eventType == "pause"
+          eventType == "pause" ||
+          eventType == "audioTrack" ||
+          eventType == "captions"
+      val isMediaToggle = eventType == "playPause" || eventType == "play" || eventType == "pause"
       val shouldEmit = event.action == KeyEvent.ACTION_DOWN && (!isActionKey || event.repeatCount == 0)
-      if (shouldEmit) {
-        emitTVKeyEvent(eventType, keyCode)
+      if (shouldEmit && (!isMediaToggle || JioTVKeyBridge.shouldDispatchMediaToggle())) {
+        val digitValue = if (isDigitKey) keyCode - KeyEvent.KEYCODE_0 else null
+        emitTVKeyEvent(eventType, keyCode, digitValue)
       }
 
-      // Consume DPAD, Select, and Menu keys for both ACTION_DOWN and ACTION_UP
-      // so Android's native focus system does NOT move focus underneath JS spatial navigation.
+      // Consume DPAD, Select, Menu, Info, Guide, LastChannel, and actively claimed digits/backspace
+      // for both ACTION_DOWN and ACTION_UP so Android's native focus never moves under JS.
       return when (eventType) {
-        "up", "down", "left", "right", "select", "menu" -> true
+        "up", "down", "left", "right", "select", "menu", "info", "guide", "lastChannel", "digit", "backspace" -> true
         else -> super.dispatchKeyEvent(event)
       }
     }
@@ -121,7 +178,7 @@ class MainActivity : ReactActivity() {
     return super.dispatchKeyEvent(event)
   }
 
-  private fun emitTVKeyEvent(eventType: String, keyCode: Int) {
+  private fun emitTVKeyEvent(eventType: String, keyCode: Int, digit: Int? = null) {
     try {
       val mainApp = application as? MainApplication
       val reactContext: ReactContext? = mainApp?.reactHost?.currentReactContext
@@ -135,6 +192,9 @@ class MainActivity : ReactActivity() {
       val params = Arguments.createMap().apply {
         putString("eventType", eventType)
         putInt("keyCode", keyCode)
+        if (digit != null) {
+          putInt("digit", digit)
+        }
       }
 
       reactContext

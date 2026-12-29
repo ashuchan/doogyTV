@@ -19,8 +19,10 @@ jest.mock("expo-splash-screen", () => ({
   hideAsync: jest.fn().mockResolvedValue(undefined),
 }));
 
+const mockStopBackgroundFetch = jest.fn();
 jest.mock("@/utils/background-fetch", () => ({
   setupBackgroundFetch: jest.fn(),
+  stopBackgroundFetch: () => mockStopBackgroundFetch(),
 }));
 
 jest.mock("@/context/theme-context", () => ({
@@ -32,17 +34,24 @@ jest.mock("@/context/theme-context", () => ({
   }),
 }));
 
+const mockIntroUnloadAsync = jest.fn().mockResolvedValue(undefined);
 jest.mock("expo-av", () => {
   const React = require("react");
   const { View } = require("react-native");
   return {
     ResizeMode: { COVER: "cover", CONTAIN: "contain" },
-    Video: React.forwardRef((props: any, _ref: any) => <View testID="intro-video" {...props} />),
+    Video: React.forwardRef((props: any, ref: any) => {
+      React.useImperativeHandle(ref, () => ({
+        unloadAsync: mockIntroUnloadAsync,
+      }));
+      return <View testID="intro-video" {...props} />;
+    }),
   };
 });
 
 describe("RootLayout", () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     jest.useFakeTimers();
     jest.replaceProperty(Platform, "OS", "android");
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
@@ -67,7 +76,9 @@ describe("RootLayout", () => {
 
     expect(queryByTestId("intro-splash-overlay")).toBeNull();
     expect(useTVNavigationStore.getState().focusScopeStack).not.toContain("intro-splash");
+    expect(mockIntroUnloadAsync).toHaveBeenCalled();
     unmount();
+    expect(mockStopBackgroundFetch).toHaveBeenCalledTimes(1);
   });
 
   it("dismisses intro splash immediately when Video triggers onError while loading", () => {

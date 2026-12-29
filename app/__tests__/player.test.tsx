@@ -12,9 +12,10 @@ const mockBack = jest.fn();
 const mockLoadAsync = jest.fn().mockResolvedValue(undefined);
 const mockUnloadAsync = jest.fn().mockResolvedValue(undefined);
 let mockParams = { id: "c1" };
+let mockIsFocused = true;
 
 jest.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => mockIsFocused,
 }));
 
 jest.mock("expo-router", () => ({
@@ -81,6 +82,7 @@ describe("PlayerScreen", () => {
     jest.useFakeTimers();
     jest.replaceProperty(Platform, "OS", "android");
     mockParams = { id: "c1" };
+    mockIsFocused = true;
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
     jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
@@ -600,5 +602,249 @@ describe("PlayerScreen", () => {
     });
 
     appStateSpy.mockRestore();
+  });
+
+  it("sets isLooping false for live/default channels and true only when isLive is false", () => {
+    const { getByTestId, rerender } = render(<PlayerScreen />);
+    expect(getByTestId("player-video").props.isLooping).toBe(false);
+
+    act(() => {
+      usePlaylistStore.setState({
+        playlists: [
+          {
+            id: "p1",
+            name: "Main",
+            url: "https://example.com/list.m3u",
+            lastUpdated: 1,
+            channels: [
+              { id: "c1", name: "VOD One", url: "https://example.com/v1.mp4", category: "Movies", isLive: false },
+            ],
+          },
+        ],
+      });
+    });
+    rerender(<PlayerScreen />);
+    expect(getByTestId("player-video").props.isLooping).toBe(true);
+  });
+
+  it("rejects injected URL or double-encoded route id params", () => {
+    mockParams = { id: "https://evil.example/stream.m3u8?token=abc" };
+    const { getByText } = render(<PlayerScreen />);
+    expect(getByText("Channel not found")).toBeTruthy();
+
+    mockParams = { id: "c1" };
+  });
+
+  it("never passes jiotv:// to expo-av and shows honest unsupported card on Web", () => {
+    const origWin = (global as any).window;
+    (global as any).window = { addEventListener: jest.fn(), removeEventListener: jest.fn() };
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    jest.replaceProperty(Platform, "OS", "web");
+    mockParams = { id: "jiotv:143" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:143": { id: "jiotv:143", name: "DD National", url: "jiotv://channel/143", category: "General", source: "jiotv", isLive: true },
+      },
+      catalog: [
+        { id: "jiotv:143", name: "DD National", url: "jiotv://channel/143", category: "General", source: "jiotv", isLive: true },
+      ],
+    });
+
+    try {
+      const { getByText, queryByTestId, unmount } = render(<PlayerScreen />);
+      expect(queryByTestId("player-video")).toBeNull();
+      expect(getByText("JioTV Playback Unavailable on Web")).toBeTruthy();
+      expect(getByText("Switch to IPTV")).toBeTruthy();
+      unmount();
+    } finally {
+      (global as any).window = origWin;
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
+
+  it("handles JioTV native view, 350ms zap debounce, track drawer, and WakeLock cleanup", async () => {
+    const React = require("react");
+    const { View } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+
+    const tuneMock = jest.fn().mockResolvedValue(true);
+    const keepScreenOnMock = jest.fn().mockReturnValue(true);
+    const stopPlaybackMock = jest.fn().mockResolvedValue(true);
+    const selectAudioMock = jest.fn().mockReturnValue(true);
+    const selectQualityMock = jest.fn().mockReturnValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      tuneChannel: tuneMock,
+      setKeepScreenOn: keepScreenOnMock,
+      stopPlayback: stopPlaybackMock,
+      setPlayWhenReady: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      selectAudioTrack: selectAudioMock,
+      selectVideoQuality: selectQualityMock,
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+
+    mockParams = { id: "jiotv:101" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:101": { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        "jiotv:102": { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      },
+      catalog: [
+        { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const { AppState } = require("react-native");
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+    try {
+      const { getByTestId, getByText, unmount } = render(<PlayerScreen />);
+      expect(getByTestId("jiotv-native-view")).toBeTruthy();
+      expect(tuneMock).toHaveBeenCalledWith("101");
+      expect(keepScreenOnMock).toHaveBeenCalledWith(true);
+
+      // Down zap updates OSD immediately and debounces tuneChannel by 350ms
+      tuneMock.mockClear();
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      expect(tuneMock).not.toHaveBeenCalled();
+      act(() => {
+        jest.advanceTimersByTime(360);
+      });
+      expect(tuneMock).toHaveBeenCalledWith("102");
+
+      // Audio track shortcut opens JioTVTrackDrawer
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "audioTrack", keyCode: 222 });
+      });
+      expect(getByText("Audio Language")).toBeTruthy();
+
+      unmount();
+      expect(keepScreenOnMock).toHaveBeenLastCalledWith(false);
+      expect(stopPlaybackMock).toHaveBeenCalled();
+    } finally {
+      AppState.currentState = origAppState;
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
+
+  it("ignores stale tuneChannel failure after zap, pauses/releases WakeLock on blur, and stops JioTV when switching to M3U", async () => {
+    const React = require("react");
+    const { View, AppState } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    let rejectFirst: ((e: any) => void) | null = null;
+    const tuneMock = jest.fn().mockImplementation((chId: string) => {
+      if (chId === "101") {
+        return new Promise((_res, rej) => {
+          rejectFirst = rej;
+        });
+      }
+      return Promise.resolve(true);
+    });
+    const keepScreenOnMock = jest.fn().mockReturnValue(true);
+    const playWhenReadyMock = jest.fn().mockReturnValue(true);
+    const stopPlaybackMock = jest.fn().mockResolvedValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      tuneChannel: tuneMock,
+      setKeepScreenOn: keepScreenOnMock,
+      setPlayWhenReady: playWhenReadyMock,
+      setMuted: jest.fn().mockReturnValue(true),
+      stopPlayback: stopPlaybackMock,
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+
+    mockParams = { id: "jiotv:101" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:101": { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        "jiotv:102": { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      },
+      catalog: [
+        { id: "jiotv:101", name: "DD One", url: "jiotv://channel/101", category: "News", source: "jiotv", isLive: true },
+        { id: "jiotv:102", name: "DD Two", url: "jiotv://channel/102", category: "News", source: "jiotv", isLive: true },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+    try {
+      const { queryByText, rerender, unmount } = render(<PlayerScreen />);
+      expect(tuneMock).toHaveBeenCalledWith("101");
+
+      // Zap to 102 before 101 rejects -> stale 101 failure must NOT surface error modal
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(360);
+        rejectFirst?.({ code: "JIO_NETWORK_ERROR" });
+        await Promise.resolve();
+      });
+      expect(queryByText("Unable to reach JioTV")).toBeNull();
+
+      // Losing focus (e.g. navigating to /settings) pauses JioTV and clears FLAG_KEEP_SCREEN_ON
+      playWhenReadyMock.mockClear();
+      keepScreenOnMock.mockClear();
+      mockIsFocused = false;
+      rerender(<PlayerScreen />);
+      expect(playWhenReadyMock).toHaveBeenCalledWith(false);
+      expect(keepScreenOnMock).toHaveBeenCalledWith(false);
+
+      // Switching route param from jiotv:* to an M3U channel calls stopPlayback()
+      mockIsFocused = true;
+      mockParams = { id: "c1" };
+      rerender(<PlayerScreen />);
+      expect(stopPlaybackMock).toHaveBeenCalled();
+
+      unmount();
+    } finally {
+      AppState.currentState = origAppState;
+      appStateSpy.mockRestore();
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      mockIsFocused = true;
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
+
+  it("hides HUD controlsContainer and ignores Left/Right while M3U errorOverlay is visible", () => {
+    const { getByTestId, getByText, queryByTestId } = render(<PlayerScreen />);
+    expect(queryByTestId("live-badge")).toBeTruthy();
+
+    act(() => {
+      fireEvent(getByTestId("player-video"), "onError");
+    });
+    expect(getByText("Cat got the signal?")).toBeTruthy();
+    expect(queryByTestId("live-badge")).toBeNull();
+
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    expect(queryByTestId("live-badge")).toBeNull();
+    expect(getByText("Cat got the signal?")).toBeTruthy();
   });
 });

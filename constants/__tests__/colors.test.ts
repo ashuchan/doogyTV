@@ -2,7 +2,8 @@ import colors, { lightColors, darkColors } from "../colors";
 
 describe("colors constants", () => {
   it("should have correct lightColors theme details", () => {
-    expect(lightColors.primary).toBe("#FFB338");
+    expect(lightColors.primary).toBe("#8A5600");
+    expect(lightColors.textInverted).toBe("#FFFFFF");
     expect(lightColors.background).toBe("#FFF8F0");
     expect(lightColors.text).toBe("#12131C");
   });

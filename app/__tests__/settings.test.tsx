@@ -205,6 +205,100 @@ describe("SettingsScreen", () => {
     mob.unmount();
   });
 
+  it("renders JioTV Mode section after About and supports toggle, sign out confirm, and low-RAM preview lock", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      getStatus: () => ({
+        authState: "LOGGED_OUT",
+        maskedMobile: "",
+        quarantined: false,
+        forceWidevineL3: false,
+      }),
+      getDeviceCapabilities: () => ({
+        isLowRamDevice: true,
+        isOnline: true,
+      }),
+      getDiagnostics: () => Promise.resolve({ events: [], counters: {} }),
+    } as any);
+    const logoutMock = jest.fn().mockResolvedValue(true);
+    const syncMock = jest.fn().mockResolvedValue(10);
+    const resetDrmMock = jest.fn().mockResolvedValue(true);
+    const resetQuarMock = jest.fn().mockResolvedValue(true);
+
+    useJioTVStore.setState({
+      enabled: false,
+      authState: "LOGGED_OUT",
+      maskedMobile: "",
+      isLowRamDevice: true,
+      previewEnabled: false,
+      forceWidevineL3: false,
+      quarantined: false,
+      syncing: false,
+      logout: logoutMock,
+      syncCatalog: syncMock,
+      resetDrmPreference: resetDrmMock,
+      resetQuarantine: resetQuarMock,
+    });
+
+    const { getByText, queryByText, getByTestId, unmount } = render(<SettingsScreen />);
+    expect(getByText("JioTV Mode")).toBeTruthy();
+    expect(getByText("Enable JioTV Mode: Off")).toBeTruthy();
+    expect(queryByText("Sync Channels")).toBeNull();
+
+    // Enable JioTV Mode
+    fireEvent.press(getByTestId("jiotv-toggle-row"));
+    expect(useJioTVStore.getState().enabled).toBe(true);
+    expect(getByText("Not signed in")).toBeTruthy();
+    expect(getByText("Browse Preview: Unavailable")).toBeTruthy();
+    expect(getByText(/Disabled on low-RAM TV devices/)).toBeTruthy();
+
+    // Sign in -> shows masked mobile + Sign Out button + DRM/Quarantine recovery rows
+    act(() => {
+      useJioTVStore.setState({
+        authState: "LOGGED_IN",
+        maskedMobile: "+91 ••••••1234",
+        forceWidevineL3: true,
+        quarantined: true,
+      });
+    });
+    expect(getByText("Signed in: +91 ••••••1234")).toBeTruthy();
+    fireEvent.press(getByText("Sync Channels"));
+    expect(syncMock).toHaveBeenCalledTimes(1);
+    fireEvent.press(getByText("Reset DRM Preference"));
+    expect(resetDrmMock).toHaveBeenCalledTimes(1);
+    fireEvent.press(getByText("Reset Quarantine"));
+    expect(resetQuarMock).toHaveBeenCalledTimes(1);
+
+    // Sign Out opens danger confirm modal defaulting to Cancel
+    fireEvent.press(getByTestId("jiotv-auth-btn"));
+    expect(getByText("Sign Out of JioTV?")).toBeTruthy();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(logoutMock).not.toHaveBeenCalled();
+
+    // Re-open, Right -> Sign Out -> Select invokes logout
+    fireEvent.press(getByTestId("jiotv-auth-btn"));
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(logoutMock).toHaveBeenCalledTimes(1);
+
+    // Disabling JioTV restores activeSource to iptv
+    useTVNavigationStore.setState({ activeSource: "jiotv" });
+    fireEvent.press(getByTestId("jiotv-toggle-row"));
+    expect(useTVNavigationStore.getState().activeSource).toBe("iptv");
+    unmount();
+    adapterSpy.mockRestore();
+    useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", forceWidevineL3: false, quarantined: false });
+  });
+
   it("keeps TV refresh focusable with ActivityIndicator while loading and guards duplicate refresh presses", () => {
     const fetchMock = jest.fn().mockResolvedValue(undefined);
     usePlaylistStore.setState({
@@ -219,7 +313,7 @@ describe("SettingsScreen", () => {
     const { ActivityIndicator } = require("react-native");
 
     expect(UNSAFE_getByType(ActivityIndicator)).toBeTruthy();
-    const refreshBtn = getByLabelText("Refreshing playlist");
+    const refreshBtn = getByLabelText("Refreshing playlist Main List");
     expect(refreshBtn.props.disabled).toBeFalsy();
     expect(refreshBtn.props.accessibilityState?.disabled).toBe(false);
 

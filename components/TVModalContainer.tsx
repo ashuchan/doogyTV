@@ -39,21 +39,36 @@ export function ModalPortalProvider({ children }: { children: React.ReactNode })
 
   const value = useMemo(() => ({ setEntry }), [setEntry]);
 
+  const hasOpenModal = entries.length > 0;
+
   return (
     <ModalPortalContext.Provider value={value}>
       <View style={styles.root}>
-        {children}
-        {entries.length > 0 && (
+        <View
+          testID="modal-portal-background"
+          style={styles.root}
+          importantForAccessibility={hasOpenModal ? "no-hide-descendants" : "auto"}
+          accessibilityElementsHidden={hasOpenModal}
+        >
+          {children}
+        </View>
+        {hasOpenModal && (
           <View pointerEvents="box-none" style={styles.portalHost}>
-            {entries.map((entry) => (
-              <View
-                key={entry.id}
-                pointerEvents="box-none"
-                style={StyleSheet.absoluteFill}
-              >
-                {entry.node}
-              </View>
-            ))}
+            {entries.map((entry, idx) => {
+              const isTop = idx === entries.length - 1;
+              return (
+                <View
+                  key={entry.id}
+                  testID={`modal-portal-entry-${idx}`}
+                  pointerEvents="box-none"
+                  style={StyleSheet.absoluteFill}
+                  importantForAccessibility={isTop ? "auto" : "no-hide-descendants"}
+                  accessibilityElementsHidden={!isTop}
+                >
+                  {entry.node}
+                </View>
+              );
+            })}
           </View>
         )}
       </View>

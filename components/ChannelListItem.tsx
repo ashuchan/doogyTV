@@ -80,13 +80,15 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             style={[
               styles.category, 
               { 
-                color: colors.textSecondary,
+                color: channel.isOrphanedJioTV ? colors.accent || colors.primary : colors.textSecondary,
                 fontSize: getFontSize(14),
               }
             ]}
-            numberOfLines={1}
+            numberOfLines={channel.isOrphanedJioTV ? 2 : 1}
           >
-            {formatChannelCategories(channel.category)}
+            {channel.isOrphanedJioTV
+              ? "JioTV unavailable — Sign in via Settings or press Menu to remove"
+              : formatChannelCategories(channel.category)}
           </Text>
         </View>
         
@@ -158,11 +160,13 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
         <Text style={[
           styles.category, 
           { 
-            color: colors.textSecondary,
+            color: channel.isOrphanedJioTV ? colors.accent || colors.primary : colors.textSecondary,
             fontSize: isLarge ? 16 : 14
           }
         ]}>
-          {formatChannelCategories(channel.category)}
+          {channel.isOrphanedJioTV
+            ? "JioTV unavailable — Sign in via Settings"
+            : formatChannelCategories(channel.category)}
         </Text>
       </View>
       

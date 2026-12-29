@@ -90,8 +90,13 @@ export function TVConfirmModal({
 
   return (
     <TVModalContainer visible={visible}>
-      <Pressable style={styles.overlay} onPress={onCancel}>
+      <View style={styles.overlay}>
         <Pressable
+          accessible={false}
+          style={StyleSheet.absoluteFill}
+          onPress={onCancel}
+        />
+        <View
           accessibilityViewIsModal={true}
           style={[
             styles.dialog,
@@ -100,7 +105,6 @@ export function TVConfirmModal({
               borderColor: colors.border,
             },
           ]}
-          onPress={(e) => e.stopPropagation()}
         >
           <Text
             style={[
@@ -206,8 +210,8 @@ export function TVConfirmModal({
               </>
             )}
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </TVModalContainer>
   );
 }

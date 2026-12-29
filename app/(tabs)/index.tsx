@@ -5,6 +5,8 @@ import { useTheme } from "@/context/theme-context";
 import { usePlaylistStore, DEFAULT_DEMO_PLAYLIST } from "@/store/playlist-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useCustomGroupStore } from "@/store/custom-group-store";
+import { useJioTVStore } from "@/store/jio-tv-store";
+import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
 import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
 import { PlaylistStatus } from "@/components/PlaylistStatus";
@@ -43,6 +45,7 @@ export default function HomeScreen() {
   const loading = usePlaylistStore((s) => s.loading);
   const error = usePlaylistStore((s) => s.error);
   const recentlyWatched = useRecentlyWatchedStore((s) => s.recentlyWatched);
+  const jioChannelById = useJioTVStore((s) => s.channelById);
   const groups = useCustomGroupStore((s) => s.groups);
   const setSelectedGroupId = useCustomGroupStore((s) => s.setSelectedGroupId);
   const activeZone = useTVNavigationStore((s) => s.activeZone);
@@ -130,14 +133,10 @@ export default function HomeScreen() {
     return map;
   }, [allChannels, categories, maxRowItems]);
 
-  const continueWatchingChannels = useMemo(() => {
-    const list: Channel[] = [];
-    for (const channelId of safeRecentlyWatched) {
-      const ch = channelById.get(channelId);
-      if (ch) list.push(ch);
-    }
-    return list;
-  }, [safeRecentlyWatched, channelById]);
+  const continueWatchingChannels = useMemo(
+    () => resolveUnifiedChannelsByIds(safeRecentlyWatched, channelById, jioChannelById),
+    [safeRecentlyWatched, channelById, jioChannelById]
+  );
 
   const showContinueWatching = continueWatchingChannels.length > 0;
   const showCustomGroups = groups.length > 0;
@@ -145,9 +144,14 @@ export default function HomeScreen() {
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
+      const target = continueWatchingChannels.find((c) => c.id === channelId);
+      if (target?.isOrphanedJioTV) {
+        router.push("/settings");
+        return;
+      }
       router.push(`/player?id=${channelId}`);
     },
-    [router]
+    [router, continueWatchingChannels]
   );
 
   const handleOpenChannelOptions = useCallback((channel: Channel) => {

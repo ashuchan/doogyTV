@@ -126,11 +126,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               <View
                 style={[
                   styles.groupBadge,
-                  { backgroundColor: "rgba(18, 19, 28, 0.78)" },
+                  { backgroundColor: "rgba(18, 19, 28, 0.92)" },
                 ]}
               >
-                <Folder size={11} color={colors.primary} />
-                <Text style={[styles.groupBadgeText, { color: colors.primary }]}>
+                <Folder size={11} color="#E0A138" />
+                <Text style={[styles.groupBadgeText, { color: "#E0A138" }]}>
                   {assignedGroupCount}
                 </Text>
               </View>
@@ -142,7 +142,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
                   { backgroundColor: colors.accent || "#D96B78" },
                 ]}
               >
-                <Heart size={13} color="#12131C" fill="#12131C" />
+                <Heart
+                  size={13}
+                  color={colors.textInverted || "#12131C"}
+                  fill={colors.textInverted || "#12131C"}
+                />
               </View>
             )}
             {onOptionsPress && (
@@ -235,11 +239,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             <View
               style={[
                 styles.groupBadge,
-                { backgroundColor: "rgba(18, 19, 28, 0.75)" },
+                { backgroundColor: "rgba(18, 19, 28, 0.92)" },
               ]}
             >
-              <Folder size={11} color={colors.primary} />
-              <Text style={[styles.groupBadgeText, { color: colors.primary }]}>
+              <Folder size={11} color="#E0A138" />
+              <Text style={[styles.groupBadgeText, { color: "#E0A138" }]}>
                 {assignedGroupCount}
               </Text>
             </View>
@@ -253,8 +257,8 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             >
               <Heart
                 size={isLarge ? 14 : 12}
-                color="#12131C"
-                fill="#12131C"
+                color={colors.textInverted || "#12131C"}
+                fill={colors.textInverted || "#12131C"}
               />
             </View>
           )}
