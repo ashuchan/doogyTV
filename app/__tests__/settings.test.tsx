@@ -204,4 +204,29 @@ describe("SettingsScreen", () => {
     expect(fetchMock).toHaveBeenCalledWith("default-iptv-org");
     mob.unmount();
   });
+
+  it("keeps TV refresh focusable with ActivityIndicator while loading and guards duplicate refresh presses", () => {
+    const fetchMock = jest.fn().mockResolvedValue(undefined);
+    usePlaylistStore.setState({
+      playlists: [
+        { id: "p1", name: "Main List", url: "https://example.com/list.m3u", channels: [], lastUpdated: Date.now() },
+      ],
+      loading: true,
+      fetchPlaylists: fetchMock,
+    });
+
+    const { getByLabelText, UNSAFE_getByType } = render(<SettingsScreen />);
+    const { ActivityIndicator } = require("react-native");
+
+    expect(UNSAFE_getByType(ActivityIndicator)).toBeTruthy();
+    const refreshBtn = getByLabelText("Refreshing playlist");
+    expect(refreshBtn.props.disabled).toBeFalsy();
+    expect(refreshBtn.props.accessibilityState?.disabled).toBe(false);
+
+    // Move to Row 2 (playlist refresh) and press Select — should be ignored while loading
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

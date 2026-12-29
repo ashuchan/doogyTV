@@ -11,6 +11,7 @@ import { useFavoritesStore } from "@/store/favorites-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
+import { parseChannelCategories } from "@/utils/category-utils";
 import {
   ArrowLeft,
   Heart,
@@ -84,10 +85,16 @@ export default function PlayerScreen() {
     [allChannels, currentChannelId]
   );
 
-  const categoryChannels = useMemo(
-    () => (channel ? allChannels.filter((c) => c.category === channel.category) : []),
-    [allChannels, channel]
-  );
+  const categoryChannels = useMemo(() => {
+    if (!channel) return [];
+    const primaryCategory = parseChannelCategories(channel.category)[0];
+    if (!primaryCategory) {
+      return allChannels.filter((c) => c.category === channel.category);
+    }
+    return allChannels.filter((c) =>
+      parseChannelCategories(c.category).includes(primaryCategory)
+    );
+  }, [allChannels, channel]);
 
   const currentIdx = categoryChannels.findIndex((c) => c.id === currentChannelId);
   const isFavorite = favorites.includes(currentChannelId || "");

@@ -9,6 +9,7 @@ import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { TVFocusable } from "@/components/TVFocusable";
 import { TVModalContainer } from "@/components/TVModalContainer";
 import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
+import { formatChannelCategories } from "@/utils/category-utils";
 import { Heart, FolderPlus, Trash2, Play, X } from "lucide-react-native";
 
 const MODAL_SCOPE_ID = "channel-context-menu";
@@ -197,7 +198,7 @@ export function ChannelContextMenuModal({
               {channel.name}
             </Text>
             <Text style={[styles.channelCategory, { color: colors.textSecondary }]}>
-              Category: {channel.category || "General"}
+              Category: {formatChannelCategories(channel.category, "General")}
               {assignedGroups.length > 0
                 ? ` • Groups: ${assignedGroups.map((g) => g.name).join(", ")}`
                 : ""}
