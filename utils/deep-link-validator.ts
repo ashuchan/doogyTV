@@ -3,7 +3,7 @@ export const DEEP_LINK_CHANNEL_ID_RE =
 
 export const ALLOWED_DEEP_LINK_SCHEMES = new Set([
   "doggytv:",
-  "icu.jehadurre.doggytvapp:",
+  "com.ashuchan.doggytv:",
 ]);
 
 /**

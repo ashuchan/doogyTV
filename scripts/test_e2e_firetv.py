@@ -230,13 +230,13 @@ class LayoutAndLogOracleTests(unittest.TestCase):
         self.assertEqual(e2e.extract_texts_from_uiautomator_xml("no xml here"), [])
 
     def test_analyze_logcat_and_parse_gfxinfo(self) -> None:
-        clean = "12-26 10:00:00.000 I/ActivityManager: Start proc icu.jehadurre.doggytvapp\n"
+        clean = "12-26 10:00:00.000 I/ActivityManager: Start proc com.ashuchan.doggytv\n"
         self.assertEqual(e2e.analyze_logcat(clean), [])
 
         dirty = "\n".join(
             [
                 "E/AndroidRuntime: FATAL EXCEPTION: main",
-                "E/ActivityManager: ANR in icu.jehadurre.doggytvapp",
+                "E/ActivityManager: ANR in com.ashuchan.doggytv",
                 "E/ReactNativeJS: Unhandled JS Exception: boom",
             ]
         )

@@ -86,8 +86,8 @@ npm run check-env
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/JehadurRE/smart-iptv-viewer.git
-   cd smart-iptv-viewer
+   git clone https://github.com/ashuchan/doogyTV.git
+   cd doogyTV
    ```
 
 2. **Install dependencies**:
@@ -222,16 +222,14 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## Author
 
-**JehadurRE**  
-CyArm  
-🇧🇩 🇵🇸
+**ashuchan**
 
-- GitHub: [https://github.com/JehadurRE](https://github.com/JehadurRE)
-- Website: [https://www.jehadurre.me](https://www.jehadurre.me)
+- GitHub: [https://github.com/ashuchan](https://github.com/ashuchan)
+- Repository: [https://github.com/ashuchan/doogyTV](https://github.com/ashuchan/doogyTV)
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+This project is licensed under the MIT License - see the LICENSE file for details. Based in part on Smart IPTV Viewer (MIT License); see the LICENSE file for details.
 
 ## Disclaimer
 
@@ -239,4 +237,4 @@ This app does not provide any IPTV content. It is a player for M3U playlists tha
 
 ---
 
-© 2025 JehadurRE@CyArm 🇧🇩 🇵🇸
+© 2026 doggyTV

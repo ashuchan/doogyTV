@@ -33,7 +33,7 @@ describe("deep-link-validator", () => {
       expect(validatePlayerDeepLinkUrl("doggytv://player?id=jiotv%3A173")).toEqual({
         channelId: "jiotv:173",
       });
-      expect(validatePlayerDeepLinkUrl("icu.jehadurre.doggytvapp://player?id=ch-abc123")).toEqual({
+      expect(validatePlayerDeepLinkUrl("com.ashuchan.doggytv://player?id=ch-abc123")).toEqual({
         channelId: "ch-abc123",
       });
       expect(validatePlayerDeepLinkUrl("doggytv:///player?id=demo-2")).toEqual({

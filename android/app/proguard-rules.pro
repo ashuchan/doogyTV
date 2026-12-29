@@ -15,13 +15,13 @@
 
 # BEGIN JIOTV_KEEP
 # Keep Expo Modules API entry points & DSL-reflected module/view classes
--keep class icu.jehadurre.jiotv.JioTVModule { *; }
--keep class icu.jehadurre.jiotv.JioTVPlayerView { *; }
--keep class icu.jehadurre.jiotv.JioTVPlaybackController { public *; }
--keepclassmembers class icu.jehadurre.jiotv.JioErrorCode { *; }
--keepclassmembers class icu.jehadurre.jiotv.JioDiagEventCode { *; }
+-keep class com.ashuchan.jiotv.JioTVModule { *; }
+-keep class com.ashuchan.jiotv.JioTVPlayerView { *; }
+-keep class com.ashuchan.jiotv.JioTVPlaybackController { public *; }
+-keepclassmembers class com.ashuchan.jiotv.JioErrorCode { *; }
+-keepclassmembers class com.ashuchan.jiotv.JioDiagEventCode { *; }
 # Keep Media3 DRM callback & load-error policy subclasses
--keep class icu.jehadurre.jiotv.JioMediaDrmCallback { *; }
--keep class icu.jehadurre.jiotv.JioLoadErrorHandlingPolicy { *; }
--keep class icu.jehadurre.jiotv.JioHttpDataSource { *; }
+-keep class com.ashuchan.jiotv.JioMediaDrmCallback { *; }
+-keep class com.ashuchan.jiotv.JioLoadErrorHandlingPolicy { *; }
+-keep class com.ashuchan.jiotv.JioHttpDataSource { *; }
 # END JIOTV_KEEP

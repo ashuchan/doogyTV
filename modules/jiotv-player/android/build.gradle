@@ -1,7 +1,7 @@
 apply plugin: 'com.android.library'
 apply plugin: 'jacoco'
 
-group = 'icu.jehadurre.jiotv'
+group = 'com.ashuchan.jiotv'
 version = '1.0.0'
 
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
@@ -12,7 +12,7 @@ useDefaultAndroidSdkVersions()
 useExpoPublishing()
 
 android {
-  namespace 'icu.jehadurre.jiotv'
+  namespace 'com.ashuchan.jiotv'
   defaultConfig {
     versionCode 1
     versionName '1.0.0'

@@ -35,7 +35,7 @@
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="doggytv"/>
-        <data android:scheme="icu.jehadurre.doggytvapp"/>
+        <data android:scheme="com.ashuchan.doggytv"/>
       </intent-filter>
     </activity>
   </application>

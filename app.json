@@ -15,14 +15,14 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "icu.jehadurre.doggytvapp"
+      "bundleIdentifier": "com.ashuchan.doggytv"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.jpg",
         "backgroundColor": "#12131C"
       },
-      "package": "icu.jehadurre.doggytvapp",
+      "package": "com.ashuchan.doggytv",
       "softwareKeyboardLayoutMode": "pan",
       "permissions": [
         "INTERNET",

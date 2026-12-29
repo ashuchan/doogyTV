@@ -25,7 +25,7 @@ export default function AboutScreen() {
 
   const scrollViewRef = useRef<ScrollView>(null);
   const scrollYRef = useRef(0);
-  const [linkFocusIdx, setLinkFocusIdx] = useState(0); // 0=GitHub, 1=Website
+  const [linkFocusIdx, setLinkFocusIdx] = useState(0); // 0=GitHub, 1=Profile
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
 
   const handleOpenLink = async (url: string) => {
@@ -56,7 +56,7 @@ export default function AboutScreen() {
     },
     onSelect: () => {
       handleOpenLink(
-        linkFocusIdx === 0 ? "https://github.com/JehadurRE" : "https://www.jehadurre.me"
+        linkFocusIdx === 0 ? "https://github.com/ashuchan/doogyTV" : "https://github.com/ashuchan"
       );
     },
     onBack: () => router.back(),
@@ -144,7 +144,7 @@ export default function AboutScreen() {
           ]}
         >
           <Image
-            source={{ uri: "https://avatars.githubusercontent.com/u/88510650?v=4" }}
+            source={{ uri: "https://avatars.githubusercontent.com/u/2749749?v=4" }}
             style={[
               styles.developerImage,
               (isTV || isLarge) && { width: 92, height: 92, borderRadius: 46 },
@@ -158,7 +158,7 @@ export default function AboutScreen() {
                 { color: colors.text, fontSize: isTV || isLarge ? 22 : 18 },
               ]}
             >
-              JehadurRE
+              ashuchan
             </Text>
             <Text
               style={[
@@ -166,15 +166,11 @@ export default function AboutScreen() {
                 { color: colors.textSecondary, fontSize: isTV || isLarge ? 16 : 14 },
               ]}
             >
-              CyArm
+              doggyTV
             </Text>
-            <View style={styles.flagContainer}>
-              <Text style={[styles.flag, (isTV || isLarge) && { fontSize: 24 }]}>🇧🇩</Text>
-              <Text style={[styles.flag, (isTV || isLarge) && { fontSize: 24 }]}>🇵🇸</Text>
-            </View>
             <View style={styles.developerLinks}>
-              {renderLinkButton(0, "GitHub", "https://github.com/JehadurRE", Github)}
-              {renderLinkButton(1, "Website", "https://www.jehadurre.me", Globe)}
+              {renderLinkButton(0, "GitHub", "https://github.com/ashuchan/doogyTV", Github)}
+              {renderLinkButton(1, "Profile", "https://github.com/ashuchan", Globe)}
             </View>
             {linkNotice && (
               <Text style={[styles.linkNotice, { color: colors.textSecondary }]}>
@@ -345,14 +341,6 @@ const styles = StyleSheet.create({
   developerCompany: {
     fontSize: 14,
     marginBottom: 8,
-  },
-  flagContainer: {
-    flexDirection: "row",
-    marginBottom: 12,
-  },
-  flag: {
-    fontSize: 20,
-    marginRight: 8,
   },
   developerLinks: {
     flexDirection: "row",

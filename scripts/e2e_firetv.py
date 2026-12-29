@@ -32,7 +32,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-APP_PACKAGE = "icu.jehadurre.doggytvapp"
+APP_PACKAGE = "com.ashuchan.doggytv"
 MAIN_ACTIVITY = f"{APP_PACKAGE}/.MainActivity"
 DEFAULT_PORT = 5555
 DEFAULT_APK = Path("android/app/build/outputs/apk/release/app-release.apk")

@@ -113,7 +113,7 @@ describe("plugins/with-jiotv", () => {
       const pgPath = path.join(tmp, "android", "app", "proguard-rules.pro");
       expect(fs.readFileSync(nscPath, "utf8")).toBe(NETWORK_SECURITY_CONFIG_XML);
       const pg1 = fs.readFileSync(pgPath, "utf8");
-      expect(pg1).toContain("icu.jehadurre.jiotv.JioTVModule");
+      expect(pg1).toContain("com.ashuchan.jiotv.JioTVModule");
 
       applyJioTvDangerousFiles(tmp);
       expect(fs.readFileSync(pgPath, "utf8")).toBe(pg1);

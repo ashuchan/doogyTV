@@ -20,7 +20,7 @@ export function Footer() {
           fontSize: (isTV || isLarge) ? getFontSize(14) : 12
         }
       ]}>
-        © 2025 JehadurRE@CyArm 🇧🇩 🇵🇸
+        © 2026 doggyTV
       </Text>
     </View>
   );

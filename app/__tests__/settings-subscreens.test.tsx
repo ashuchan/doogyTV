@@ -177,11 +177,14 @@ describe("Settings Sub-screens", () => {
   });
 
   describe("AboutScreen", () => {
-    it("renders info and opens GitHub/Website via TV D-pad", async () => {
+    it("renders info and opens GitHub/Profile via TV D-pad", async () => {
       const canOpenSpy = jest.spyOn(Linking, "canOpenURL").mockResolvedValue(true);
       const openSpy = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined as any);
-      const { getByText } = render(<AboutScreen />);
-      expect(getByText("doggyTV")).toBeTruthy();
+      const { getAllByText, getByText, queryByText } = render(<AboutScreen />);
+      expect(getAllByText("doggyTV")).toHaveLength(2);
+      expect(getByText("ashuchan")).toBeTruthy();
+      expect(getByText("© 2026 doggyTV")).toBeTruthy();
+      expect(queryByText(/Jehadur/i)).toBeNull();
 
       act(() => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
@@ -189,8 +192,8 @@ describe("Settings Sub-screens", () => {
       await act(async () => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
       });
-      expect(canOpenSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
-      expect(openSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
+      expect(canOpenSpy).toHaveBeenCalledWith("https://github.com/ashuchan");
+      expect(openSpy).toHaveBeenCalledWith("https://github.com/ashuchan");
 
       act(() => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
@@ -208,7 +211,7 @@ describe("Settings Sub-screens", () => {
       await act(async () => {
         DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
       });
-      expect(openSpy).toHaveBeenCalledWith("https://github.com/JehadurRE");
+      expect(openSpy).toHaveBeenCalledWith("https://github.com/ashuchan/doogyTV");
 
       canOpenSpy.mockResolvedValueOnce(false);
       await act(async () => {
@@ -221,9 +224,9 @@ describe("Settings Sub-screens", () => {
       jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
       const mobile = render(<AboutScreen />);
       await act(async () => {
-        fireEvent.press(mobile.getByText("Website"));
+        fireEvent.press(mobile.getByText("Profile"));
       });
-      expect(openSpy).toHaveBeenCalledWith("https://www.jehadurre.me");
+      expect(openSpy).toHaveBeenCalledWith("https://github.com/ashuchan");
     });
   });
 });
