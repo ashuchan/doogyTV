@@ -1,0 +1,3 @@
+{
+  "install": "npm ci --no-audit --no-fund && chmod +x android/gradlew && ./android/gradlew -p android --no-daemon projects :jiotv-player:testDebugUnitTest --tests com.ashuchan.jiotv.JioTVCacheDbTest.autoVacuumIncrementalConfiguredInNoBackupFilesDir"
+}
