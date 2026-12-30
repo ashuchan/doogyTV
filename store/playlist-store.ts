@@ -2,7 +2,65 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Playlist } from "@/types/playlist";
+import { Channel } from "@/types/channel";
 import { fetchM3uPlaylist } from "@/utils/m3u-parser";
+import { parseChannelCategories } from "@/utils/category-utils";
+
+export interface PlaylistIndex {
+  allChannels: Channel[];
+  channelById: Map<string, Channel>;
+  categories: string[];
+  channelsByCategory: Record<string, Channel[]>;
+}
+
+const playlistIndexCache = new WeakMap<Playlist[], PlaylistIndex>();
+
+const EMPTY_INDEX: PlaylistIndex = {
+  allChannels: [],
+  channelById: new Map(),
+  categories: [],
+  channelsByCategory: Object.create(null) as Record<string, Channel[]>,
+};
+
+export function getPlaylistIndex(playlists: Playlist[]): PlaylistIndex {
+  if (!Array.isArray(playlists) || playlists.length === 0) return EMPTY_INDEX;
+  const cached = playlistIndexCache.get(playlists);
+  if (cached) return cached;
+
+  const allChannels: Channel[] = [];
+  const channelById = new Map<string, Channel>();
+  const channelsByCategory: Record<string, Channel[]> = Object.create(null);
+  const categorySet = new Set<string>();
+
+  for (const playlist of playlists) {
+    if (!playlist || !Array.isArray(playlist.channels)) continue;
+    for (const ch of playlist.channels) {
+      if (!ch) continue;
+      allChannels.push(ch);
+      channelById.set(ch.id, ch);
+      const parsedCategories = parseChannelCategories(ch.category);
+      for (const cat of parsedCategories) {
+        categorySet.add(cat);
+        if (!channelsByCategory[cat]) {
+          channelsByCategory[cat] = [];
+        }
+        channelsByCategory[cat].push(ch);
+      }
+    }
+  }
+
+  const index: PlaylistIndex = {
+    allChannels,
+    channelById,
+    categories: Array.from(categorySet).sort(),
+    channelsByCategory,
+  };
+  playlistIndexCache.set(playlists, index);
+  return index;
+}
+
+let inFlightBulkFetch: Promise<void> | null = null;
+let activeBatchCount = 0;
 
 export const DEFAULT_DEMO_PLAYLIST: Playlist = {
   id: "default-iptv-org",
@@ -79,6 +137,7 @@ export const DEFAULT_DEMO_PLAYLIST: Playlist = {
 interface PlaylistState {
   playlists: Playlist[];
   loading: boolean;
+  isBackgroundSyncing: boolean;
   error: string | null;
   addPlaylist: (playlist: Playlist) => void;
   removePlaylist: (id: string) => void;
@@ -91,6 +150,7 @@ export const usePlaylistStore = create<PlaylistState>()(
     (set, get) => ({
       playlists: [DEFAULT_DEMO_PLAYLIST],
       loading: false,
+      isBackgroundSyncing: false,
       error: null,
       
       addPlaylist: (playlist) => {
@@ -113,70 +173,136 @@ export const usePlaylistStore = create<PlaylistState>()(
       },
       
       fetchPlaylists: async (playlistId) => {
-        set({ loading: true, error: null });
-        
-        try {
-          const { playlists } = get();
-          
-          if (playlistId) {
-            // Update a specific playlist
-            const playlist = playlists.find((p) => p.id === playlistId);
-            if (playlist) {
-              if (playlist.url.startsWith("local://")) {
-                set({ loading: false });
-                return;
-              }
-              const updatedPlaylist = await fetchM3uPlaylist(playlist.url, playlist.name, playlist.id);
-              set((state) => ({
-                playlists: state.playlists.map((p) =>
-                  p.id === playlistId ? updatedPlaylist : p
-                ),
-                loading: false,
-              }));
-            } else {
-              set({ loading: false });
+        if (!playlistId && inFlightBulkFetch) {
+          return inFlightBulkFetch;
+        }
+
+        const run = async () => {
+          const initialChannelCountById = new Map<string, number>();
+          for (const p of get().playlists) {
+            initialChannelCountById.set(p.id, Array.isArray(p?.channels) ? p.channels.length : 0);
+          }
+          let countedThisRun = false;
+          const markBatchActive = () => {
+            if (!countedThisRun) {
+              countedThisRun = true;
+              activeBatchCount += 1;
             }
-          } else {
-            // Update all playlists without overwriting concurrent/rehydrated state
-            let remoteCount = 0;
-            let failedCount = 0;
-            const succeededById = new Map<string, Playlist>();
-            await Promise.all(
-              playlists.map(async (playlist) => {
-                if (typeof playlist?.url !== "string" || playlist.url.startsWith("local://")) {
+          };
+          const releaseBatchActive = () => {
+            if (countedThisRun) {
+              countedThisRun = false;
+              activeBatchCount = Math.max(0, activeBatchCount - 1);
+            }
+          };
+
+          set({ loading: true, error: null });
+
+          try {
+            const { playlists } = get();
+
+            const handlePartialBatch = (targetId: string, partial: Playlist, done: boolean) => {
+              const initialCount = initialChannelCountById.get(targetId) ?? 0;
+              if (done || partial.channels.length <= initialCount) return;
+              markBatchActive();
+              set((state) => {
+                if (!state.playlists.some((p) => p.id === targetId)) {
+                  return state;
+                }
+                return {
+                  playlists: state.playlists.map((p) => (p.id === targetId ? partial : p)),
+                  loading: false,
+                  isBackgroundSyncing: activeBatchCount > 0,
+                };
+              });
+            };
+
+            if (playlistId) {
+              // Update a specific playlist
+              const playlist = playlists.find((p) => p.id === playlistId);
+              if (playlist) {
+                if (playlist.url.startsWith("local://")) {
+                  releaseBatchActive();
+                  set({ loading: false, isBackgroundSyncing: activeBatchCount > 0 });
                   return;
                 }
-                remoteCount += 1;
-                try {
-                  const updated = await fetchM3uPlaylist(
-                    playlist.url,
-                    playlist.name,
-                    playlist.id
-                  );
-                  succeededById.set(playlist.id, updated);
-                } catch (error) {
-                  failedCount += 1;
-                  console.error(`Failed to update playlist ${playlist.id}:`, error);
-                }
-              })
-            );
+                const updatedPlaylist = await fetchM3uPlaylist(
+                  playlist.url,
+                  playlist.name,
+                  playlist.id,
+                  {
+                    onBatch: (partial, done) => handlePartialBatch(playlistId, partial, done),
+                  }
+                );
+                releaseBatchActive();
+                set((state) => ({
+                  playlists: state.playlists.map((p) =>
+                    p.id === playlistId ? updatedPlaylist : p
+                  ),
+                  loading: false,
+                  isBackgroundSyncing: activeBatchCount > 0,
+                }));
+              } else {
+                releaseBatchActive();
+                set({ loading: false, isBackgroundSyncing: activeBatchCount > 0 });
+              }
+            } else {
+              // Update all playlists without overwriting concurrent/rehydrated state
+              let remoteCount = 0;
+              let failedCount = 0;
+              const succeededById = new Map<string, Playlist>();
+              await Promise.all(
+                playlists.map(async (playlist) => {
+                  if (typeof playlist?.url !== "string" || playlist.url.startsWith("local://")) {
+                    return;
+                  }
+                  remoteCount += 1;
+                  try {
+                    const updated = await fetchM3uPlaylist(
+                      playlist.url,
+                      playlist.name,
+                      playlist.id,
+                      {
+                        onBatch: (partial, done) => handlePartialBatch(playlist.id, partial, done),
+                      }
+                    );
+                    succeededById.set(playlist.id, updated);
+                  } catch (error) {
+                    failedCount += 1;
+                    console.error(`Failed to update playlist ${playlist.id}:`, error);
+                  }
+                })
+              );
 
-            const allRemoteFailed = remoteCount > 0 && failedCount === remoteCount;
-            set((state) => ({
-              playlists: state.playlists.map((p) => succeededById.get(p.id) ?? p),
+              releaseBatchActive();
+              const allRemoteFailed = remoteCount > 0 && failedCount === remoteCount;
+              set((state) => ({
+                playlists: state.playlists.map((p) => succeededById.get(p.id) ?? p),
+                loading: false,
+                isBackgroundSyncing: activeBatchCount > 0,
+                error: allRemoteFailed
+                  ? "Failed to fetch playlists. Please check your connection and try again."
+                  : null,
+              }));
+            }
+          } catch (error) {
+            releaseBatchActive();
+            console.error("Error fetching playlists:", error);
+            set({
+              error: "Failed to fetch playlists. Please try again later.",
               loading: false,
-              error: allRemoteFailed
-                ? "Failed to fetch playlists. Please check your connection and try again."
-                : null,
-            }));
+              isBackgroundSyncing: activeBatchCount > 0,
+            });
           }
-        } catch (error) {
-          console.error("Error fetching playlists:", error);
-          set({ 
-            error: "Failed to fetch playlists. Please try again later.",
-            loading: false 
+        };
+
+        if (!playlistId) {
+          inFlightBulkFetch = run().finally(() => {
+            inFlightBulkFetch = null;
           });
+          return inFlightBulkFetch;
         }
+        return run();
       },
     }),
     {

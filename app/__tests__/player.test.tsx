@@ -847,4 +847,124 @@ describe("PlayerScreen", () => {
     expect(queryByTestId("live-badge")).toBeNull();
     expect(getByText("Cat got the signal?")).toBeTruthy();
   });
+
+  it("opens AddToGroupModal via HUD groups button, IPTV Menu key, and Options key, and shows group badge", () => {
+    const { useCustomGroupStore } = require("@/store/custom-group-store");
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+    const g = useCustomGroupStore.getState().createGroup("Sports Pack");
+    useCustomGroupStore.getState().addChannelToGroup(g.id, "c1");
+
+    const { getByLabelText, getByTestId, getByText, queryByText } = render(<PlayerScreen />);
+    expect(getByTestId("player-groups-count-badge")).toBeTruthy();
+    expect(getByLabelText("Manage custom groups (1)")).toBeTruthy();
+
+    // IPTV Menu key opens AddToGroupModal and locks player focus scope
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+    });
+    expect(getByText(/Add "Channel One" to Groups/)).toBeTruthy();
+    expect(useTVNavigationStore.getState().focusScopeStack).toContain("add-to-group");
+
+    // Back closes modal and restores player controls
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    expect(queryByText(/Add "Channel One" to Groups/)).toBeNull();
+    expect(useTVNavigationStore.getState().focusScopeStack).not.toContain("add-to-group");
+
+    // Dedicated Options key also opens AddToGroupModal on IPTV
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "options", keyCode: 99 });
+    });
+    expect(getByText(/Add "Channel One" to Groups/)).toBeTruthy();
+
+    // Press button directly
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+    });
+    fireEvent.press(getByLabelText("Manage custom groups (1)"));
+    expect(getByText(/Add "Channel One" to Groups/)).toBeTruthy();
+  });
+
+  it("keeps JioTV Menu mapped to Quality drawer while Options opens AddToGroupModal", () => {
+    const React = require("react");
+    const { View, AppState } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      tuneChannel: jest.fn().mockResolvedValue(true),
+      setKeepScreenOn: jest.fn().mockReturnValue(true),
+      stopPlayback: jest.fn().mockResolvedValue(true),
+      setPlayWhenReady: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      selectAudioTrack: jest.fn().mockReturnValue(true),
+      selectVideoQuality: jest.fn().mockReturnValue(true),
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+
+    mockParams = { id: "jiotv:201" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:201": {
+          id: "jiotv:201",
+          name: "Jio Cinema HD",
+          url: "jiotv://channel/201",
+          category: "Movies",
+          source: "jiotv",
+          isLive: true,
+        },
+      },
+      catalog: [
+        {
+          id: "jiotv:201",
+          name: "Jio Cinema HD",
+          url: "jiotv://channel/201",
+          category: "Movies",
+          source: "jiotv",
+          isLive: true,
+        },
+      ],
+      epgByChannel: {},
+      loadEpg: jest.fn().mockResolvedValue(null),
+    });
+
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+    try {
+      const { getByText, queryByText, unmount } = render(<PlayerScreen />);
+
+      // Menu stays routed to Quality drawer on JioTV
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+      });
+      expect(getByText("Video Quality")).toBeTruthy();
+
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+      });
+      expect(queryByText("Video Quality")).toBeNull();
+
+      // Dedicated Options key opens AddToGroupModal on JioTV
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "options", keyCode: 99 });
+      });
+      expect(getByText(/Add "Jio Cinema HD" to Groups/)).toBeTruthy();
+      expect(useTVNavigationStore.getState().focusScopeStack).toContain("add-to-group");
+
+      unmount();
+    } finally {
+      AppState.currentState = origAppState;
+      appStateSpy.mockRestore();
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
 });

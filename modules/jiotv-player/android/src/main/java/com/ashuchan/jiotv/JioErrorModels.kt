@@ -10,6 +10,7 @@ enum class JioErrorCode(val safeMessage: String) {
   JIO_AUTH_OTP_COOLDOWN("Please wait before requesting another OTP."),
   JIO_AUTH_ATTEMPTS_EXCEEDED("Too many incorrect OTP attempts. Request a new OTP."),
   JIO_AUTH_INVALID_PHONE("Enter a valid 10-digit Indian mobile number."),
+  JIO_AUTH_NON_JIO_NUMBER("Please enter an active Jio mobile number."),
   JIO_REAUTH_REQUIRED("Your JioTV session expired. Please sign in again."),
   JIO_PLAN_3012("This channel is not included in your JioTV plan."),
   JIO_GEO_BLOCKED("JioTV is only available on Indian networks."),
@@ -42,7 +43,8 @@ enum class JioDiagEventCode {
   DRM_L3_FALLBACK,
   EPG_FETCH,
   EPG_PRUNE,
-  CATALOG_SWAP
+  CATALOG_SWAP,
+  AUTH_OTP_FAIL
 }
 
 enum class JioAuthState {

@@ -205,6 +205,29 @@ describe("useTVRemoteControl", () => {
     addListenerSpy.mockRestore();
   });
 
+  it("should route native options event to onOptions and fall back to onMenu when onOptions is omitted", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const addListenerSpy = jest.spyOn(DeviceEventEmitter, "addListener").mockReturnValue({
+      remove: jest.fn(),
+    } as any);
+
+    const onMenu = jest.fn();
+    const onOptions = jest.fn();
+    const { unmount } = renderHook(() =>
+      useTVRemoteControl({ onMenu, onOptions, active: true })
+    );
+    addListenerSpy.mock.calls[0][1]({ eventType: "options", keyCode: 99 });
+    expect(onOptions).toHaveBeenCalledTimes(1);
+    expect(onMenu).not.toHaveBeenCalled();
+    unmount();
+
+    const onMenuOnly = jest.fn();
+    renderHook(() => useTVRemoteControl({ onMenu: onMenuOnly, active: true }));
+    addListenerSpy.mock.calls[1][1]({ eventType: "options", keyCode: 99 });
+    expect(onMenuOnly).toHaveBeenCalledTimes(1);
+    addListenerSpy.mockRestore();
+  });
+
   it("should not re-subscribe DeviceEventEmitter when callbacks change identity", () => {
     jest.replaceProperty(Platform, "OS", "android");
     const mockRemove = jest.fn();

@@ -3,13 +3,13 @@ import { StyleSheet, View, Text, Pressable, Dimensions } from "react-native";
 import { Image } from "expo-image";
 import { useTheme } from "@/context/theme-context";
 import { Channel } from "@/types/channel";
-import { useFavoritesStore } from "@/store/favorites-store";
+import { useFavoritesStore, getFavoriteSet } from "@/store/favorites-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { Heart, MoreVertical, Folder } from "lucide-react-native";
 import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
 import { formatChannelCategories } from "@/utils/category-utils";
 import { TVFocusable } from "@/components/TVFocusable";
-import { useCustomGroupStore } from "@/store/custom-group-store";
+import { useCustomGroupStore, getGroupCountMap } from "@/store/custom-group-store";
 
 export const TV_CARD_WIDTH = 172;
 export const TV_CARD_GAP = 12;
@@ -36,9 +36,11 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
     ref
   ) => {
     const { colors } = useTheme();
-    const isFavorite = useFavoritesStore((s) => s.favorites.includes(channel.id));
-    const assignedGroupCount = useCustomGroupStore(
-      (s) => s.groups.filter((g) => g.channelIds.includes(channel.id)).length
+    const isFavorite = useFavoritesStore((s) =>
+      Array.isArray(s?.favorites) ? getFavoriteSet(s.favorites).has(channel.id) : false
+    );
+    const assignedGroupCount = useCustomGroupStore((s) =>
+      Array.isArray(s?.groups) ? getGroupCountMap(s.groups)[channel.id] ?? 0 : 0
     );
     const setLastFocusedCardKey = useTVNavigationStore((s) => s.setLastFocusedCardKey);
     const [logoFailed, setLogoFailed] = useState(false);
@@ -76,6 +78,10 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
       }
     };
 
+    const logoPlateColor = colors.logoPlate || "#1E212C";
+    const imageCachePolicy = isTV ? "disk" : "memory-disk";
+    const showLiveDot = channel.isLive !== false;
+
     if (isTV) {
       return (
         <TVFocusable
@@ -93,14 +99,20 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
           focusedStyle={{ borderColor: colors.primary }}
           onPress={handlePress}
         >
-          <View style={[styles.imageContainer, { height: Math.round(cardWidth * 0.5625) }]}>
+          <View
+            style={[
+              styles.imageContainer,
+              { height: Math.round(cardWidth * 0.5625), backgroundColor: logoPlateColor },
+            ]}
+          >
             {channel.logo && !logoFailed ? (
               <Image
                 source={{ uri: channel.logo }}
                 style={styles.logo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy="memory-disk"
+                cachePolicy={imageCachePolicy}
+                allowDownscaling={true}
                 recyclingKey={channel.id}
                 onError={() => setLogoFailed(true)}
               />
@@ -108,7 +120,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               <View
                 style={[
                   styles.placeholderLogo,
-                  { backgroundColor: "rgba(255, 179, 56, 0.12)" },
+                  { backgroundColor: "rgba(242, 185, 75, 0.12)" },
                 ]}
               >
                 <Text style={styles.placeholderIcon}>🐾</Text>
@@ -122,15 +134,30 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
                 </Text>
               </View>
             )}
+            {showLiveDot && (
+              <View
+                style={[
+                  styles.liveDotBadge,
+                  { backgroundColor: "rgba(16, 17, 22, 0.88)" },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.liveDot,
+                    { backgroundColor: colors.accent || "#E85D75" },
+                  ]}
+                />
+              </View>
+            )}
             {assignedGroupCount > 0 && (
               <View
                 style={[
                   styles.groupBadge,
-                  { backgroundColor: "rgba(18, 19, 28, 0.92)" },
+                  { backgroundColor: "rgba(16, 17, 22, 0.92)" },
                 ]}
               >
-                <Folder size={11} color="#E0A138" />
-                <Text style={[styles.groupBadgeText, { color: "#E0A138" }]}>
+                <Folder size={11} color={colors.primary || "#F2B94B"} />
+                <Text style={[styles.groupBadgeText, { color: colors.primary || "#F2B94B" }]}>
                   {assignedGroupCount}
                 </Text>
               </View>
@@ -139,13 +166,13 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               <View
                 style={[
                   styles.favoriteIcon,
-                  { backgroundColor: colors.accent || "#D96B78" },
+                  { backgroundColor: colors.accent || "#E85D75" },
                 ]}
               >
                 <Heart
                   size={13}
-                  color={colors.textInverted || "#12131C"}
-                  fill={colors.textInverted || "#12131C"}
+                  color={colors.textInverted || "#101116"}
+                  fill={colors.textInverted || "#101116"}
                 />
               </View>
             )}
@@ -201,7 +228,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
         <View
           style={[
             styles.imageContainer,
-            { height: (isLarge ? 180 : 140) * 0.5625 },
+            { height: (isLarge ? 180 : 140) * 0.5625, backgroundColor: logoPlateColor },
           ]}
         >
           {channel.logo && !logoFailed ? (
@@ -210,7 +237,8 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               style={styles.logo}
               contentFit="contain"
               transition={0}
-              cachePolicy="memory-disk"
+              cachePolicy={imageCachePolicy}
+              allowDownscaling={true}
               recyclingKey={channel.id}
               onError={() => setLogoFailed(true)}
             />
@@ -218,7 +246,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             <View
               style={[
                 styles.placeholderLogo,
-                { backgroundColor: "rgba(255, 179, 56, 0.12)" },
+                { backgroundColor: "rgba(242, 185, 75, 0.12)" },
               ]}
             >
               <Text style={styles.placeholderIcon}>🐾</Text>
@@ -235,15 +263,30 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               </Text>
             </View>
           )}
+          {showLiveDot && (
+            <View
+              style={[
+                styles.liveDotBadge,
+                { backgroundColor: "rgba(16, 17, 22, 0.88)" },
+              ]}
+            >
+              <View
+                style={[
+                  styles.liveDot,
+                  { backgroundColor: colors.accent || "#E85D75" },
+                ]}
+              />
+            </View>
+          )}
           {assignedGroupCount > 0 && (
             <View
               style={[
                 styles.groupBadge,
-                { backgroundColor: "rgba(18, 19, 28, 0.92)" },
+                { backgroundColor: "rgba(16, 17, 22, 0.92)" },
               ]}
             >
-              <Folder size={11} color="#E0A138" />
-              <Text style={[styles.groupBadgeText, { color: "#E0A138" }]}>
+              <Folder size={11} color={colors.primary || "#F2B94B"} />
+              <Text style={[styles.groupBadgeText, { color: colors.primary || "#F2B94B" }]}>
                 {assignedGroupCount}
               </Text>
             </View>
@@ -252,13 +295,13 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
             <View
               style={[
                 styles.favoriteIcon,
-                { backgroundColor: colors.accent || "#D96B78" },
+                { backgroundColor: colors.accent || "#E85D75" },
               ]}
             >
               <Heart
                 size={isLarge ? 14 : 12}
-                color={colors.textInverted || "#12131C"}
-                fill={colors.textInverted || "#12131C"}
+                color={colors.textInverted || "#101116"}
+                fill={colors.textInverted || "#101116"}
               />
             </View>
           )}
@@ -355,6 +398,22 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     zIndex: 2,
+  },
+  liveDotBadge: {
+    position: "absolute",
+    bottom: 6,
+    right: 6,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    justifyContent: "center",
+    alignItems: "center",
+    zIndex: 2,
+  },
+  liveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   optionsButton: {
     position: "absolute",

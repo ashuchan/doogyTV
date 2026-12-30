@@ -11,7 +11,7 @@
     "splash": {
       "image": "./assets/images/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#12131C"
+      "backgroundColor": "#101116"
     },
     "ios": {
       "supportsTablet": true,
@@ -20,7 +20,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.jpg",
-        "backgroundColor": "#12131C"
+        "backgroundColor": "#101116"
       },
       "package": "com.ashuchan.doggytv",
       "softwareKeyboardLayoutMode": "pan",

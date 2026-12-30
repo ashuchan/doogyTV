@@ -17,6 +17,32 @@ import { useTVNavigationStore } from "@/store/tv-navigation-store";
 
 const MAX_CONCURRENT_EPG_FETCHES = 2;
 const CATALOG_PAGE_LIMIT = 1500;
+export const MAX_IN_MEMORY_EPG = 50;
+
+const epgOrderCache = new WeakMap<Record<string, JioEpgResponse>, string[]>();
+
+export function upsertEpgLru(
+  map: Record<string, JioEpgResponse>,
+  channelId: string,
+  entry: JioEpgResponse,
+  max: number = MAX_IN_MEMORY_EPG
+): Record<string, JioEpgResponse> {
+  const prevOrder = epgOrderCache.get(map) ?? Object.keys(map);
+  const filteredOrder = prevOrder.filter((k) => k !== channelId && Object.prototype.hasOwnProperty.call(map, k));
+  filteredOrder.push(channelId);
+  const keepCount = Math.max(0, max);
+  const nextOrder =
+    filteredOrder.length > keepCount
+      ? filteredOrder.slice(filteredOrder.length - keepCount)
+      : filteredOrder;
+
+  const next: Record<string, JioEpgResponse> = Object.create(null);
+  for (const k of nextOrder) {
+    next[k] = k === channelId ? entry : map[k];
+  }
+  epgOrderCache.set(next, nextOrder);
+  return next;
+}
 
 const KNOWN_ERROR_CODES = new Set<JioErrorCode>([
   "JIO_NETWORK_ERROR",
@@ -24,6 +50,7 @@ const KNOWN_ERROR_CODES = new Set<JioErrorCode>([
   "JIO_AUTH_OTP_COOLDOWN",
   "JIO_AUTH_ATTEMPTS_EXCEEDED",
   "JIO_AUTH_INVALID_PHONE",
+  "JIO_AUTH_NON_JIO_NUMBER",
   "JIO_REAUTH_REQUIRED",
   "JIO_PLAN_3012",
   "JIO_GEO_BLOCKED",
@@ -151,7 +178,7 @@ export const useJioTVStore = create<JioTVState>()(
       channelById: {},
       categories: [],
       languages: [],
-      epgByChannel: {},
+      epgByChannel: Object.create(null) as Record<string, JioEpgResponse>,
       syncing: false,
       lastError: null,
       returnToChannelId: null,
@@ -279,7 +306,7 @@ export const useJioTVStore = create<JioTVState>()(
             if (gen !== logoutGeneration) return null;
             if (!forceRefresh && !cached.isStale && cached.programs.length > 0) {
               set((state) => ({
-                epgByChannel: { ...state.epgByChannel, [cleanId]: cached },
+                epgByChannel: upsertEpgLru(state.epgByChannel, cleanId, cached),
               }));
               return cached;
             }
@@ -289,14 +316,14 @@ export const useJioTVStore = create<JioTVState>()(
             const refreshed = await adapter.refreshEpg(cleanId);
             if (gen !== logoutGeneration) return null;
             set((state) => ({
-              epgByChannel: { ...state.epgByChannel, [cleanId]: refreshed },
+              epgByChannel: upsertEpgLru(state.epgByChannel, cleanId, refreshed),
             }));
             return refreshed;
           } catch {
             if (gen !== logoutGeneration) return null;
             if (cachedFallback) {
               set((state) => ({
-                epgByChannel: { ...state.epgByChannel, [cleanId]: cachedFallback! },
+                epgByChannel: upsertEpgLru(state.epgByChannel, cleanId, cachedFallback!),
               }));
               return cachedFallback;
             }
@@ -332,7 +359,7 @@ export const useJioTVStore = create<JioTVState>()(
             channelById: {},
             categories: [],
             languages: [],
-            epgByChannel: {},
+            epgByChannel: Object.create(null) as Record<string, JioEpgResponse>,
             syncing: false,
             returnToChannelId: null,
             lastError: null,

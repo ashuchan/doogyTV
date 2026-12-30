@@ -142,7 +142,7 @@ describe("TVFocusable component", () => {
     
     // Flat style check
     const appliedStyles = [container.props.style].flat(Infinity);
-    const hasFocusStyle = appliedStyles.some((s: any) => s && s.borderColor === "#E0A138");
+    const hasFocusStyle = appliedStyles.some((s: any) => s && s.borderColor === "#F2B94B");
     expect(hasFocusStyle).toBe(true);
   });
 
@@ -185,8 +185,8 @@ describe("TVFocusable component", () => {
     let styles1 = [container1.props.style].flat(Infinity);
     let styles2 = [container2.props.style].flat(Infinity);
 
-    expect(styles1.some((s: any) => s && s.borderColor === "#E0A138")).toBe(true);
-    expect(styles2.some((s: any) => s && s.borderColor === "#E0A138")).toBe(false);
+    expect(styles1.some((s: any) => s && s.borderColor === "#F2B94B")).toBe(true);
+    expect(styles2.some((s: any) => s && s.borderColor === "#F2B94B")).toBe(false);
 
     // 2. Move focus to Item 2 (blur item 1, focus item 2)
     act(() => {
@@ -201,8 +201,8 @@ describe("TVFocusable component", () => {
     styles2 = [container2.props.style].flat(Infinity);
 
     // Item 1 MUST lose its highlight, Item 2 MUST gain it
-    expect(styles1.some((s: any) => s && s.borderColor === "#E0A138")).toBe(false);
-    expect(styles2.some((s: any) => s && s.borderColor === "#E0A138")).toBe(true);
+    expect(styles1.some((s: any) => s && s.borderColor === "#F2B94B")).toBe(false);
+    expect(styles2.some((s: any) => s && s.borderColor === "#F2B94B")).toBe(true);
   });
 
   it("should preserve caller width and flexDirection without adding shadow/elevation", () => {
@@ -222,7 +222,7 @@ describe("TVFocusable component", () => {
     const mergedStyle = Object.assign({}, ...[container.props.style].flat(Infinity).filter(Boolean));
     expect(mergedStyle.width).toBe(220);
     expect(mergedStyle.flexDirection).toBe("row");
-    expect(mergedStyle.borderColor).toBe("#E0A138");
+    expect(mergedStyle.borderColor).toBe("#F2B94B");
     expect(mergedStyle.borderWidth).toBe(2.5);
     expect(mergedStyle.elevation).toBeUndefined();
     expect(mergedStyle.shadowRadius).toBeUndefined();
@@ -272,5 +272,27 @@ describe("TVFocusable component", () => {
     expect(getByText("Web Focused")).toBeTruthy();
     expect(() => ref.current?.focus()).not.toThrow();
     jest.replaceProperty(Platform, "OS", "android");
+  });
+
+  it("skips Animated.spring on initial unfocused mount and springs only on focus transitions", () => {
+    const { Animated } = require("react-native");
+    (isTVDevice as jest.Mock).mockReturnValue(true);
+    const springSpy = jest.spyOn(Animated, "spring");
+    springSpy.mockClear();
+
+    const { rerender } = render(
+      <TVFocusable testID="no-mount-spring" isSpatialFocused={false}>
+        <Text>Idle Item</Text>
+      </TVFocusable>
+    );
+    expect(springSpy).not.toHaveBeenCalled();
+
+    rerender(
+      <TVFocusable testID="no-mount-spring" isSpatialFocused={true}>
+        <Text>Focused Item</Text>
+      </TVFocusable>
+    );
+    expect(springSpy).toHaveBeenCalledTimes(1);
+    springSpy.mockRestore();
   });
 });

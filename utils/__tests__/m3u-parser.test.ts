@@ -1,5 +1,6 @@
 import {
   parseM3u,
+  parseM3uChunked,
   fetchM3uPlaylist,
   isSafeHttpUrl,
   isPrivateOrLoopbackHost,
@@ -194,5 +195,33 @@ http://example.com/ok.m3u8`;
     expect(playlist.channels).toHaveLength(4);
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[1][0]).toContain("corsproxy.io");
+  });
+
+  it("parseM3uChunked matches parseM3u, yields on large playlists, emits batches, and honors AbortSignal", async () => {
+    const entries = Array.from(
+      { length: 650 },
+      (_, idx) => `#EXTINF:-1 group-title="General",Channel ${idx + 1}\nhttps://example.com/ch-${idx + 1}.m3u8`
+    ).join("\n");
+    const bigM3u = `#EXTM3U\n${entries}`;
+    const syncParsed = parseM3u(bigM3u);
+
+    const batches: Array<{ loaded: number; done: boolean }> = [];
+    const chunkedParsed = await parseM3uChunked(bigM3u, {
+      batchSize: 300,
+      initialBatchSize: 200,
+      commitInterval: 300,
+      onBatch: (_chs, meta) => batches.push(meta),
+    });
+
+    expect(chunkedParsed).toHaveLength(650);
+    expect(chunkedParsed.map((c) => c.id)).toEqual(syncParsed.map((c) => c.id));
+    expect(batches[0]).toEqual({ done: false, loaded: 200 });
+    expect(batches[batches.length - 1]).toEqual({ done: true, loaded: 650 });
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(parseM3uChunked(bigM3u, { signal: controller.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
   });
 });

@@ -50,7 +50,8 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
               style={styles.logo}
               contentFit="contain"
               transition={0}
-              cachePolicy="memory-disk"
+              cachePolicy="disk"
+              allowDownscaling={true}
               recyclingKey={channel.id}
             />
           ) : (
@@ -97,7 +98,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             <Heart size={16} color={colors.accent || colors.primary} fill={colors.accent || colors.primary} style={[styles.favoriteIcon, { marginRight: 8 }]} />
           )}
           <View style={[styles.playButton, { backgroundColor: colors.primary, width: 30, height: 30, borderRadius: 15 }]}>
-            <Play size={14} color={colors.textInverted || "#12131C"} fill={colors.textInverted || "#12131C"} />
+            <Play size={14} color={colors.textInverted || "#101116"} fill={colors.textInverted || "#101116"} />
           </View>
         </View>
       </TVFocusable>
@@ -130,6 +131,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
             contentFit="contain"
             transition={0}
             cachePolicy="memory-disk"
+            allowDownscaling={true}
             recyclingKey={channel.id}
           />
         ) : (
@@ -189,8 +191,8 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
         ]}>
           <Play 
             size={isLarge ? 20 : 16} 
-            color={colors.textInverted || "#12131C"} 
-            fill={colors.textInverted || "#12131C"} 
+            color={colors.textInverted || "#101116"}
+            fill={colors.textInverted || "#101116"}
           />
         </View>
       </View>

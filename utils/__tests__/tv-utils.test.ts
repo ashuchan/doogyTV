@@ -136,7 +136,7 @@ describe("tv-utils", () => {
       expect(TV_TYPOGRAPHY.minFloor).toBe(14);
       expect(TV_TYPOGRAPHY.header).toBe(28);
       expect(TV_TYPOGRAPHY.dialpadDigit).toBe(24);
-      expect(TV_COLORS.focusRing).toBe("#E0A138");
+      expect(TV_COLORS.focusRing).toBe("#F2B94B");
       expect(TV_COLORS.jioBadge).toBe("#6AA6E8");
     });
   });

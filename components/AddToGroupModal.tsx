@@ -318,8 +318,8 @@ export function AddToGroupModal({
   });
 
   const isLarge = isLargeScreen();
-  const inverted = colors.textInverted || "#12131C";
-  const dangerColor = colors.error || "#E86E6E";
+  const inverted = colors.textInverted || "#101116";
+  const dangerColor = colors.error || "#F07178";
 
   const renderGroupRow = useCallback(
     ({ item: group, index }: { item: CustomGroup; index: number }) => {
@@ -345,7 +345,7 @@ export function AddToGroupModal({
               style={[
                 styles.input,
                 {
-                  backgroundColor: colors.background || "#12131C",
+                  backgroundColor: colors.background || "#101116",
                   color: colors.text,
                   borderColor:
                     isTV && focusTarget === "edit-input" ? colors.primary : colors.border,
@@ -381,7 +381,7 @@ export function AddToGroupModal({
                   isSpatialFocused={focusTarget === "edit-cancel"}
                   style={[
                     styles.iconActionButton,
-                    { backgroundColor: colors.background || "#12131C" },
+                    { backgroundColor: colors.background || "#101116" },
                   ]}
                   focusedStyle={{ borderColor: colors.primary }}
                   onPress={() => cancelRename(index)}
@@ -404,7 +404,7 @@ export function AddToGroupModal({
                   accessibilityLabel="Cancel rename"
                   style={[
                     styles.iconActionButton,
-                    { backgroundColor: colors.background || "#12131C" },
+                    { backgroundColor: colors.background || "#101116" },
                   ]}
                   onPress={() => cancelRename(index)}
                 >
@@ -426,7 +426,7 @@ export function AddToGroupModal({
                 {
                   flex: 1,
                   backgroundColor: inGroup
-                    ? "rgba(255, 179, 56, 0.12)"
+                    ? "rgba(242, 185, 75, 0.12)"
                     : colors.surface || colors.card,
                   borderColor: inGroup ? colors.primary : "transparent",
                 },
@@ -498,7 +498,7 @@ export function AddToGroupModal({
               {
                 flex: 1,
                 backgroundColor: inGroup
-                  ? "rgba(255, 179, 56, 0.12)"
+                  ? "rgba(242, 185, 75, 0.12)"
                   : colors.surface || colors.card,
                 borderColor: inGroup ? colors.primary : "transparent",
                 opacity: pressed ? 0.8 : 1,
@@ -602,13 +602,13 @@ export function AddToGroupModal({
             style={[
               styles.dialog,
               {
-                backgroundColor: colors.background || "#12131C",
+                backgroundColor: colors.background || "#101116",
                 borderColor: colors.border,
               },
             ]}
           >
             <View style={styles.header}>
-              <View style={[styles.badge, { backgroundColor: "rgba(255, 179, 56, 0.15)" }]}>
+              <View style={[styles.badge, { backgroundColor: "rgba(242, 185, 75, 0.15)" }]}>
                 <Text style={[styles.badgeText, { color: colors.primary }]}>📁 CUSTOM GROUPS</Text>
               </View>
               <Text
@@ -632,7 +632,7 @@ export function AddToGroupModal({
                   style={[
                     styles.input,
                     {
-                      backgroundColor: colors.background || "#12131C",
+                      backgroundColor: colors.background || "#101116",
                       color: colors.text,
                       borderColor: isTV && focusTarget === "input" ? colors.primary : colors.border,
                       borderWidth: isTV && focusTarget === "input" ? 2.5 : 1,
@@ -766,7 +766,7 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(18, 19, 28, 0.85)",
+    backgroundColor: "rgba(16, 17, 22, 0.85)",
     justifyContent: "center",
     alignItems: "center",
     padding: 20,

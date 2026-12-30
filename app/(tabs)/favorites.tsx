@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { StyleSheet, Text, FlatList } from "react-native";
+import { StyleSheet, Text, FlatList, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useTheme } from "@/context/theme-context";
-import { usePlaylistStore } from "@/store/playlist-store";
+import { usePlaylistStore, getPlaylistIndex } from "@/store/playlist-store";
 import { useFavoritesStore } from "@/store/favorites-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
@@ -44,16 +44,7 @@ export default function FavoritesScreen() {
   const isAnyModalOpen = menuModalVisible || groupModalVisible;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
-  const m3uById = useMemo(() => {
-    const map = new Map<string, Channel>();
-    for (const playlist of safePlaylists) {
-      if (!Array.isArray(playlist?.channels)) continue;
-      for (const ch of playlist.channels) {
-        map.set(ch.id, ch);
-      }
-    }
-    return map;
-  }, [safePlaylists]);
+  const m3uById = useMemo(() => getPlaylistIndex(safePlaylists).channelById, [safePlaylists]);
   const favoriteChannels = useMemo(
     () => resolveUnifiedChannelsByIds(favorites, m3uById, jioChannelById),
     [favorites, m3uById, jioChannelById]
@@ -187,6 +178,10 @@ export default function FavoritesScreen() {
           ]}
           numColumns={numColumns}
           key={isTV ? "tv-grid" : isLarge ? "grid" : "list"}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS === "android"}
           onScrollToIndexFailed={() => {}}
           ListEmptyComponent={
             <CuteEmptyState

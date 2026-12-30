@@ -25,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -294,6 +295,20 @@ object JioTVPlaybackController {
     }
   }
 
+  internal fun buildLoadControl(isLowRam: Boolean): DefaultLoadControl {
+    return if (isLowRam) {
+      DefaultLoadControl.Builder()
+        .setBufferDurationsMs(4_000, 12_000, 1_500, 3_000)
+        .setTargetBufferBytes(12 * 1024 * 1024)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+    } else {
+      DefaultLoadControl.Builder()
+        .setBufferDurationsMs(5_000, 20_000, 1_500, 3_000)
+        .build()
+    }
+  }
+
   @MainThread
   fun ensurePlayer(
     context: Context,
@@ -309,7 +324,10 @@ object JioTVPlaybackController {
       return existing
     }
     val appCtx = context.applicationContext
-    val player = ExoPlayer.Builder(appCtx).build()
+    val loadControl = buildLoadControl(isLowRamDevice(appCtx))
+    val player = ExoPlayer.Builder(appCtx)
+      .setLoadControl(loadControl)
+      .build()
     player.addListener(playerListener)
     if (listener != null) {
       player.addListener(listener)
@@ -349,7 +367,8 @@ object JioTVPlaybackController {
     provisioningAllowedHosts: Set<String> = JioHttpPolicy.DEFAULT_PROVISIONING_ALLOWED_HOSTS
   ): MediaSource {
     val httpFactory = JioHttpDataSource.Factory(
-      policy = JioHttpPolicy(allowedHosts = allowedMediaHosts)
+      policy = JioHttpPolicy(allowedHosts = allowedMediaHosts),
+      userAgent = JioHttpDataSource.PLAYBACK_USER_AGENT
     )
     val resolvingFactory = ResolvingDataSource.Factory(
       httpFactory,
@@ -406,10 +425,11 @@ object JioTVPlaybackController {
       JioDrmType.CLEARKEY_REMOTE -> {
         val cb = JioMediaDrmCallback(
           licenseDataSourceFactory = JioHttpDataSource.Factory(
-            JioHttpPolicy(
+            policy = JioHttpPolicy(
               allowedHosts = licenseAllowedHosts,
               maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES
-            )
+            ),
+            userAgent = JioHttpDataSource.PLAYBACK_USER_AGENT
           ),
           provisioningDataSourceFactory = JioHttpDataSource.Factory(
             JioHttpPolicy(
@@ -431,10 +451,11 @@ object JioTVPlaybackController {
       JioDrmType.WIDEVINE -> {
         val cb = JioMediaDrmCallback(
           licenseDataSourceFactory = JioHttpDataSource.Factory(
-            JioHttpPolicy(
+            policy = JioHttpPolicy(
               allowedHosts = licenseAllowedHosts,
               maxResponseBytes = JioHttpPolicy.MAX_AUTH_DRM_BYTES
-            )
+            ),
+            userAgent = JioHttpDataSource.PLAYBACK_USER_AGENT
           ),
           provisioningDataSourceFactory = JioHttpDataSource.Factory(
             JioHttpPolicy(

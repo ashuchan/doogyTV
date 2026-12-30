@@ -19,6 +19,7 @@ export interface UseSpatialNavigationOptions {
   onBack?: () => void;
   onFocusChange?: (row: number, col: number) => void;
   onMenu?: (row: number, col: number) => void;
+  onScrollToRow?: (rowIdx: number) => void;
   scrollViewRef?: React.RefObject<ScrollView | null>;
   rowOffsetsRef?: React.RefObject<Record<number, number>>;
   onNavigateToSidebar?: () => void;
@@ -32,6 +33,7 @@ export function useSpatialNavigation({
   onBack,
   onFocusChange,
   onMenu,
+  onScrollToRow,
   scrollViewRef,
   rowOffsetsRef,
   onNavigateToSidebar,
@@ -79,8 +81,15 @@ export function useSpatialNavigation({
     }
   }, [rows]);
 
+  const onScrollToRowRef = useRef(onScrollToRow);
+  onScrollToRowRef.current = onScrollToRow;
+
   const scrollToRow = useCallback(
     (rowIdx: number) => {
+      if (onScrollToRowRef.current) {
+        onScrollToRowRef.current(rowIdx);
+        return;
+      }
       if (!scrollViewRef?.current) return;
       try {
         const measuredY = rowOffsetsRef?.current?.[rowIdx];

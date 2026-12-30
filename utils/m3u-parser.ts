@@ -88,11 +88,36 @@ async function fetchWithTimeout(url: string, timeoutMs: number = FETCH_TIMEOUT_M
   }
 }
 
-export async function fetchM3uPlaylist(url: string, name?: string, id?: string): Promise<Playlist> {
+export interface ParseM3uChunkedOptions {
+  maxChannels?: number;
+  batchSize?: number;
+  initialBatchSize?: number;
+  commitInterval?: number;
+  onBatch?: (channels: Channel[], meta: { done: boolean; loaded: number }) => void;
+  signal?: AbortSignal;
+}
+
+export interface FetchM3uOptions {
+  onBatch?: (partialPlaylist: Playlist, done: boolean) => void;
+  batchSize?: number;
+  initialBatchSize?: number;
+  commitInterval?: number;
+  signal?: AbortSignal;
+}
+
+export async function fetchM3uPlaylist(
+  url: string,
+  name?: string,
+  id?: string,
+  options?: FetchM3uOptions
+): Promise<Playlist> {
   const trimmedUrl = url.trim();
   if (!isSafeHttpUrl(trimmedUrl)) {
     throw new Error("Invalid playlist URL: only http:// and https:// URLs are supported");
   }
+
+  const playlistId = id || generateId();
+  const playlistName = name || extractPlaylistName(trimmedUrl) || "My Playlist";
 
   try {
     let response: Response;
@@ -113,11 +138,30 @@ export async function fetchM3uPlaylist(url: string, name?: string, id?: string):
     }
 
     const content = await response.text();
-    const channels = parseM3u(content);
+    const channels = await parseM3uChunked(content, {
+      batchSize: options?.batchSize,
+      initialBatchSize: options?.initialBatchSize,
+      commitInterval: options?.commitInterval,
+      signal: options?.signal,
+      onBatch: options?.onBatch
+        ? (batchChannels, meta) => {
+            options.onBatch!(
+              {
+                id: playlistId,
+                name: playlistName,
+                url: trimmedUrl,
+                channels: batchChannels,
+                lastUpdated: Date.now(),
+              },
+              meta.done
+            );
+          }
+        : undefined,
+    });
 
     return {
-      id: id || generateId(),
-      name: name || extractPlaylistName(trimmedUrl) || "My Playlist",
+      id: playlistId,
+      name: playlistName,
       url: trimmedUrl,
       channels,
       lastUpdated: Date.now(),
@@ -128,51 +172,152 @@ export async function fetchM3uPlaylist(url: string, name?: string, id?: string):
   }
 }
 
-export function parseM3u(content: string, maxChannels: number = DEFAULT_MAX_CHANNELS): Channel[] {
-  const lines = content.split(/\r?\n/);
-  const channels: Channel[] = [];
-  const seenKeyCounts = new Map<string, number>();
+interface M3uCursorState {
+  pos: number;
+  len: number;
+  channels: Channel[];
+  seenKeyCounts: Map<string, number>;
+  currentChannel: Partial<Channel> | null;
+}
 
-  if (lines.length === 0 || !lines[0].includes("#EXTM3U")) {
+function createM3uCursor(content: string): M3uCursorState {
+  const len = content.length;
+  const firstNl = content.indexOf("\n", 0);
+  const firstLine = firstNl === -1 ? content : content.slice(0, firstNl);
+  if (len === 0 || !firstLine.includes("#EXTM3U")) {
     throw new Error("Invalid M3U format");
   }
+  return {
+    pos: firstNl === -1 ? len : firstNl + 1,
+    len,
+    channels: [],
+    seenKeyCounts: new Map<string, number>(),
+    currentChannel: null,
+  };
+}
 
-  let currentChannel: Partial<Channel> | null = null;
+function consumeM3uLine(content: string, state: M3uCursorState): boolean {
+  if (state.pos >= state.len) return false;
+  const nl = content.indexOf("\n", state.pos);
+  const end = nl === -1 ? state.len : nl;
+  const rawEnd = end > state.pos && content.charCodeAt(end - 1) === 13 ? end - 1 : end;
+  const line = content.slice(state.pos, rawEnd).trim();
+  state.pos = nl === -1 ? state.len : nl + 1;
 
-  for (let i = 1; i < lines.length; i++) {
-    if (channels.length >= maxChannels) {
-      break;
+  if (!line) return false;
+
+  if (line.startsWith("#EXTINF:")) {
+    state.currentChannel = parseExtInf(line);
+    return false;
+  }
+  if (line.startsWith("#EXTGRP:") && state.currentChannel) {
+    state.currentChannel.category = line.substring(8).trim() || "Uncategorized";
+    return false;
+  }
+  if (!line.startsWith("#") && state.currentChannel) {
+    const streamUrl = line.replace(/[\r\n]/g, "").trim();
+    if (!isSafeHttpUrl(streamUrl)) {
+      state.currentChannel = null;
+      return false;
     }
-    const line = lines[i].trim();
-    if (!line) continue;
+    const ch = state.currentChannel;
+    ch.url = streamUrl;
+    if (!ch.category) {
+      ch.category = "General";
+    }
+    if (!ch.name) {
+      ch.name = "Live Stream " + (state.channels.length + 1);
+    }
+    const baseKey = `${ch.url}|${ch.name}`;
+    const dupIndex = state.seenKeyCounts.get(baseKey) ?? 0;
+    state.seenKeyCounts.set(baseKey, dupIndex + 1);
+    ch.id = hashChannelId(ch.url, ch.name, dupIndex);
+    state.channels.push(ch as Channel);
+    state.currentChannel = null;
+    return true;
+  }
+  return false;
+}
 
-    if (line.startsWith("#EXTINF:")) {
-      currentChannel = parseExtInf(line);
-    } else if (line.startsWith("#EXTGRP:") && currentChannel) {
-      currentChannel.category = line.substring(8).trim() || "Uncategorized";
-    } else if (!line.startsWith("#") && currentChannel) {
-      const streamUrl = line.replace(/[\r\n]/g, "").trim();
-      if (!isSafeHttpUrl(streamUrl)) {
-        currentChannel = null;
-        continue;
+export function parseM3u(content: string, maxChannels: number = DEFAULT_MAX_CHANNELS): Channel[] {
+  const state = createM3uCursor(content);
+  while (state.pos < state.len && state.channels.length < maxChannels) {
+    consumeM3uLine(content, state);
+  }
+  return state.channels;
+}
+
+export async function parseM3uChunked(
+  content: string,
+  options: ParseM3uChunkedOptions = {}
+): Promise<Channel[]> {
+  const {
+    maxChannels = DEFAULT_MAX_CHANNELS,
+    batchSize = 300,
+    initialBatchSize = 200,
+    commitInterval = 1500,
+    onBatch,
+    signal,
+  } = options;
+
+  const state = createM3uCursor(content);
+  let channelsSinceYield = 0;
+  let linesSinceYield = 0;
+  let initialSent = false;
+  let lastCommitCount = 0;
+  const MAX_LINES_PER_SLICE = 1000;
+
+  while (state.pos < state.len && state.channels.length < maxChannels) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error("Playlist parsing aborted"), { name: "AbortError" });
+    }
+
+    const added = consumeM3uLine(content, state);
+    linesSinceYield += 1;
+
+    if (!added) {
+      if (linesSinceYield >= MAX_LINES_PER_SLICE && state.pos < state.len) {
+        linesSinceYield = 0;
+        channelsSinceYield = 0;
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
-      currentChannel.url = streamUrl;
-      if (!currentChannel.category) {
-        currentChannel.category = "General";
+      continue;
+    }
+
+    channelsSinceYield += 1;
+    const count = state.channels.length;
+
+    if (onBatch) {
+      if (!initialSent && count >= initialBatchSize) {
+        initialSent = true;
+        lastCommitCount = count;
+        onBatch(state.channels.slice(), { done: false, loaded: count });
+      } else if (initialSent && count - lastCommitCount >= commitInterval) {
+        lastCommitCount = count;
+        onBatch(state.channels.slice(), { done: false, loaded: count });
       }
-      if (!currentChannel.name) {
-        currentChannel.name = "Live Stream " + (channels.length + 1);
-      }
-      const baseKey = `${currentChannel.url}|${currentChannel.name}`;
-      const dupIndex = seenKeyCounts.get(baseKey) ?? 0;
-      seenKeyCounts.set(baseKey, dupIndex + 1);
-      currentChannel.id = hashChannelId(currentChannel.url, currentChannel.name, dupIndex);
-      channels.push(currentChannel as Channel);
-      currentChannel = null;
+    }
+
+    if (
+      (channelsSinceYield >= batchSize || linesSinceYield >= MAX_LINES_PER_SLICE) &&
+      state.pos < state.len &&
+      count < maxChannels
+    ) {
+      channelsSinceYield = 0;
+      linesSinceYield = 0;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
   }
 
-  return channels;
+  if (signal?.aborted) {
+    throw Object.assign(new Error("Playlist parsing aborted"), { name: "AbortError" });
+  }
+
+  if (onBatch) {
+    onBatch(state.channels, { done: true, loaded: state.channels.length });
+  }
+
+  return state.channels;
 }
 
 function hashChannelId(url: string, name: string, duplicateIndex: number): string {

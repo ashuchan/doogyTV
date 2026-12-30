@@ -322,8 +322,120 @@ describe("HomeScreen integration tests", () => {
       ],
     });
 
-    const { getByText } = render(<HomeScreen />);
+    const { getByText, getAllByText } = render(<HomeScreen />);
     expect(getByText("Continue Watching")).toBeTruthy();
-    expect(getByText("JioTV Channel #555")).toBeTruthy();
+    expect(getAllByText("JioTV Channel #555").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("renders HomeHeroBanner actions, toggles favorite, opens groups, and filters by genre pill", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    const { useFavoritesStore } = require("@/store/favorites-store");
+    useFavoritesStore.setState({ favorites: [] });
+    usePlaylistStore.setState({
+      loading: false,
+      error: null,
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "http://example.com/p.m3u",
+          channels: [
+            { id: "c1", name: "World News", url: "http://example.com/1.m3u8", category: "News;World" },
+            { id: "c2", name: "Super Sports", url: "http://example.com/2.m3u8", category: "Sports" },
+          ],
+          lastUpdated: Date.now(),
+        },
+      ],
+    });
+
+    const { getByTestId, getByText } = render(<HomeScreen />);
+    expect(getByTestId("home-hero-title")).toBeTruthy();
+    expect(getByTestId("genre-pill-All")).toBeTruthy();
+    expect(getByTestId("genre-pill-News")).toBeTruthy();
+    expect(getByTestId("genre-pill-Sports")).toBeTruthy();
+
+    fireEvent.press(getByTestId("hero-favorite-btn"));
+    expect(useFavoritesStore.getState().favorites).toContain("c1");
+
+    fireEvent.press(getByTestId("hero-groups-btn"));
+    expect(getByText(/Add "World News" to Groups/)).toBeTruthy();
+
+    fireEvent.press(getByTestId("genre-pill-Sports"));
+    expect(getByTestId("genre-pill-Sports")).toBeTruthy();
+  });
+
+  it("keeps Continue Watching shelf visible when M3U playlists are empty and JioTV history exists", () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:777": {
+          id: "jiotv:777",
+          name: "JioTV Live 777",
+          url: "jiotv://channel/777",
+          category: "News",
+          source: "jiotv",
+          isLive: true,
+        },
+      },
+    });
+    useRecentlyWatchedStore.setState({ recentlyWatched: ["jiotv:777"] });
+    usePlaylistStore.setState({ loading: false, error: null, playlists: [] });
+
+    const { getByText, getAllByText } = render(<HomeScreen />);
+    expect(getByText("Continue Watching")).toBeTruthy();
+    expect(getAllByText("JioTV Live 777").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("curateFeaturedChannels prioritizes logos and genre diversity across both passes", () => {
+    const { curateFeaturedChannels } = require("../(tabs)/index");
+    const many = Array.from({ length: 22 }, (_, i) => ({
+      id: `ch-${i}`,
+      name: `Channel ${i}`,
+      url: `https://example.com/${i}.m3u8`,
+      category: i < 6 ? `Genre${i};Extra` : "Genre0",
+      logo: i < 18 ? `https://example.com/${i}.png` : undefined,
+    }));
+    const curated = curateFeaturedChannels(many, 10);
+    expect(curated).toHaveLength(10);
+    const firstSixGenres = new Set(curated.slice(0, 6).map((c: any) => c.category.split(";")[0]));
+    expect(firstSixGenres.size).toBe(6);
+    expect(curated.every((c: any) => Boolean(c.logo))).toBe(true);
+
+    // Fallback when fewer than limit have logos
+    const sparseLogos = many.slice(0, 12).map((c, idx) => ({ ...c, logo: idx < 2 ? c.logo : undefined }));
+    expect(curateFeaturedChannels(sparseLogos, 8)).toHaveLength(8);
+  });
+
+  it("filters category shelves by exact semicolon-delimited genre token (no substring false positives)", () => {
+    const { fireEvent } = require("@testing-library/react-native");
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+    useRecentlyWatchedStore.setState({ recentlyWatched: [] });
+    usePlaylistStore.setState({
+      loading: false,
+      error: null,
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "http://example.com/p.m3u",
+          channels: [
+            { id: "c1", name: "Gallery TV", url: "http://example.com/1.m3u8", category: "Art" },
+            { id: "c2", name: "Toon TV", url: "http://example.com/2.m3u8", category: "Cartoons" },
+          ],
+          lastUpdated: Date.now(),
+        },
+      ],
+    });
+
+    const { FlatList } = require("react-native");
+    const { getByTestId, UNSAFE_getAllByType } = render(<HomeScreen />);
+    const getCategoryShelves = () =>
+      UNSAFE_getAllByType(FlatList)[0]
+        .props.data.filter((s: any) => s.type === "category")
+        .map((s: any) => s.category);
+
+    expect(getCategoryShelves()).toEqual(["Art", "Cartoons"]);
+    fireEvent.press(getByTestId("genre-pill-Art"));
+    expect(getCategoryShelves()).toEqual(["Art"]);
   });
 });

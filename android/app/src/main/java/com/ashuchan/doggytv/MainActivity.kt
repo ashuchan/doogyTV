@@ -126,9 +126,9 @@ class MainActivity : ReactActivity(), SecureScreenHost {
       KeyEvent.KEYCODE_ENTER,
       KeyEvent.KEYCODE_NUMPAD_ENTER -> "select"
       KeyEvent.KEYCODE_MENU,
-      KeyEvent.KEYCODE_BUTTON_X,
-      KeyEvent.KEYCODE_TV_CONTENTS_MENU,
       KeyEvent.KEYCODE_SETTINGS -> "menu"
+      KeyEvent.KEYCODE_BUTTON_X,
+      KeyEvent.KEYCODE_TV_CONTENTS_MENU -> "options"
       KeyEvent.KEYCODE_INFO -> "info"
       KeyEvent.KEYCODE_GUIDE -> "guide"
       KeyEvent.KEYCODE_LAST_CHANNEL -> "lastChannel"
@@ -150,6 +150,7 @@ class MainActivity : ReactActivity(), SecureScreenHost {
       val isActionKey =
         eventType == "select" ||
           eventType == "menu" ||
+          eventType == "options" ||
           eventType == "info" ||
           eventType == "guide" ||
           eventType == "lastChannel" ||
@@ -167,10 +168,10 @@ class MainActivity : ReactActivity(), SecureScreenHost {
         emitTVKeyEvent(eventType, keyCode, digitValue)
       }
 
-      // Consume DPAD, Select, Menu, Info, Guide, LastChannel, and actively claimed digits/backspace
+      // Consume DPAD, Select, Menu, Options, Info, Guide, LastChannel, and actively claimed digits/backspace
       // for both ACTION_DOWN and ACTION_UP so Android's native focus never moves under JS.
       return when (eventType) {
-        "up", "down", "left", "right", "select", "menu", "info", "guide", "lastChannel", "digit", "backspace" -> true
+        "up", "down", "left", "right", "select", "menu", "options", "info", "guide", "lastChannel", "digit", "backspace" -> true
         else -> super.dispatchKeyEvent(event)
       }
     }

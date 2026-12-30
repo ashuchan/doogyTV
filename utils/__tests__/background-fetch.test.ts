@@ -130,9 +130,24 @@ describe("background-fetch", () => {
 
   it("performUpdate returns false when fetchPlaylists throws", async () => {
     usePlaylistStore.setState({
+      loading: false,
+      isBackgroundSyncing: false,
       fetchPlaylists: jest.fn().mockRejectedValueOnce(new Error("net fail")),
     });
     expect(await performUpdate()).toBe(false);
+  });
+
+  it("performUpdate skips duplicate fetch when loading or isBackgroundSyncing is true", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(undefined);
+    usePlaylistStore.setState({ loading: true, isBackgroundSyncing: false, fetchPlaylists: fetchMock });
+    expect(await performUpdate()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    usePlaylistStore.setState({ loading: false, isBackgroundSyncing: true, fetchPlaylists: fetchMock });
+    expect(await performUpdate()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    usePlaylistStore.setState({ loading: false, isBackgroundSyncing: false });
   });
 
   it("gets and sets lastUpdateTime and updateInterval with fallbacks", async () => {
