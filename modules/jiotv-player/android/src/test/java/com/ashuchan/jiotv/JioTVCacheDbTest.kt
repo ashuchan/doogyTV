@@ -54,6 +54,7 @@ class JioTVCacheDbTest {
       val raw = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(legacyFile, null)
       try {
         raw.execSQL("PRAGMA auto_vacuum = 0")
+        raw.execSQL("VACUUM")
         raw.execSQL("CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY)")
         raw.rawQuery("PRAGMA auto_vacuum", null).use { c ->
           assertTrue(c.moveToFirst())
