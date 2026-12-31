@@ -199,4 +199,43 @@ describe("RootLayout", () => {
       clearMemSpy.mockRestore();
     }
   });
+
+  it("bypasses Video component and renders static dark splash with 3500ms ceiling on low-RAM TV devices", () => {
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const { tvMemory } = require("@/modules/tv-memory/src");
+    const tvMemorySpy = jest.spyOn(tvMemory, "getCapabilities").mockReturnValue({
+      isLowRamDevice: true,
+      isOnline: true,
+      totalMemBytes: 1024 * 1024 * 1024,
+      ramTier: "lowRam",
+    });
+    const refreshSpy = jest.spyOn(useJioTVStore.getState(), "refreshStatus").mockImplementation(() => {});
+    useJioTVStore.setState({ isLowRamDevice: true });
+    usePlaylistStore.setState({
+      playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels: [], lastUpdated: 1 }],
+      loading: false,
+      error: null,
+    });
+
+    try {
+      const { getByTestId, queryByTestId, getByText } = render(<RootLayout />);
+      expect(getByTestId("intro-splash-overlay")).toBeTruthy();
+      expect(queryByTestId("intro-video")).toBeNull();
+      expect(getByText("DoggyTV")).toBeTruthy();
+      expect(getByText("Press any button to skip")).toBeTruthy();
+
+      act(() => {
+        jest.advanceTimersByTime(3400);
+      });
+      expect(getByTestId("intro-splash-overlay")).toBeTruthy();
+
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(queryByTestId("intro-splash-overlay")).toBeNull();
+    } finally {
+      tvMemorySpy.mockRestore();
+      refreshSpy.mockRestore();
+    }
+  });
 });

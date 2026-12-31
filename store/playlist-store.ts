@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { createDeduplicatingStorage } from "@/utils/deduplicating-storage";
 import { Playlist } from "@/types/playlist";
 import { Channel } from "@/types/channel";
 import { fetchM3uPlaylist } from "@/utils/m3u-parser";
@@ -307,7 +308,7 @@ export const usePlaylistStore = create<PlaylistState>()(
     }),
     {
       name: "doggytv-playlists",
-      storage: createJSONStorage(() => AsyncStorage),
+      storage: createJSONStorage(() => createDeduplicatingStorage(AsyncStorage)),
       // Persist metadata only for remote playlists to avoid Android SQLite ~2MB CursorWindow limits
       partialize: (state) => ({
         playlists: state.playlists

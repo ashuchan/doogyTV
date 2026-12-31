@@ -181,7 +181,7 @@ function HomeHeroBannerInner({
             style={styles.heroLogo}
             contentFit="contain"
             transition={0}
-            cachePolicy={isTV ? "disk" : "memory-disk"}
+            cachePolicy="memory-disk"
             allowDownscaling={true}
             recyclingKey={channel.id}
             onError={() => setLogoFailed(true)}

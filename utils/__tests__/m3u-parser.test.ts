@@ -2,6 +2,7 @@ import {
   parseM3u,
   parseM3uChunked,
   fetchM3uPlaylist,
+  hashChannelId,
   isSafeHttpUrl,
   isPrivateOrLoopbackHost,
   canUseCorsProxy,
@@ -223,5 +224,51 @@ http://example.com/ok.m3u8`;
     await expect(parseM3uChunked(bigM3u, { signal: controller.signal })).rejects.toMatchObject({
       name: "AbortError",
     });
+  });
+
+  it("parseM3uChunked with default options throttles batch emissions to <= 2 on a 5000-channel playlist", async () => {
+    const lines = ["#EXTM3U"];
+    for (let i = 1; i <= 5000; i++) {
+      lines.push(`#EXTINF:-1 tvg-id="id${i}" group-title="Category ${(i % 10) + 1}",Channel ${i}`);
+      lines.push(`https://example.com/live/${i}.m3u8`);
+    }
+    const largePlaylist = lines.join("\n");
+
+    const emittedBatches: Array<{ loaded: number; done: boolean; channelCount: number }> = [];
+    const channels = await parseM3uChunked(largePlaylist, {
+      initialBatchSize: 200,
+      onBatch: (chs, meta) => {
+        emittedBatches.push({ ...meta, channelCount: chs.length });
+      },
+    });
+
+    expect(channels).toHaveLength(5000);
+    // Must emit at most 2 commits (preview batch + final EOF) to prevent UI thrashing and AsyncStorage storm
+    expect(emittedBatches.length).toBeLessThanOrEqual(2);
+    expect(emittedBatches[0]).toEqual({ loaded: 200, done: false, channelCount: 200 });
+    expect(emittedBatches[emittedBatches.length - 1]).toEqual({ loaded: 5000, done: true, channelCount: 5000 });
+  });
+
+  it("handles duplicate channels correctly using 64-bit dual key hash without altering hashChannelId format", () => {
+    const duplicateM3u = [
+      "#EXTM3U",
+      '#EXTINF:-1 group-title="News",BBC News',
+      "https://example.com/bbc.m3u8",
+      '#EXTINF:-1 group-title="News",BBC News',
+      "https://example.com/bbc.m3u8",
+      '#EXTINF:-1 group-title="News",BBC News',
+      "https://example.com/bbc.m3u8",
+    ].join("\n");
+
+    const channels = parseM3u(duplicateM3u);
+    expect(channels).toHaveLength(3);
+    expect(channels[0].id).toBe(hashChannelId("https://example.com/bbc.m3u8", "BBC News", 0));
+    expect(channels[1].id).toBe(hashChannelId("https://example.com/bbc.m3u8", "BBC News", 1));
+    expect(channels[2].id).toBe(hashChannelId("https://example.com/bbc.m3u8", "BBC News", 2));
+    expect(channels[0].id).not.toBe(channels[1].id);
+    expect(channels[1].id).not.toBe(channels[2].id);
+    // Ensure all 3 IDs are unique
+    const uniqueIds = new Set(channels.map((c) => c.id));
+    expect(uniqueIds.size).toBe(3);
   });
 });

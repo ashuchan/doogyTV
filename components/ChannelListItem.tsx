@@ -50,7 +50,7 @@ function ChannelListItemInner({ channel, onPress, isFavorite, index = 0, isSpati
               style={styles.logo}
               contentFit="contain"
               transition={0}
-              cachePolicy="disk"
+              cachePolicy="memory-disk"
               allowDownscaling={true}
               recyclingKey={channel.id}
             />

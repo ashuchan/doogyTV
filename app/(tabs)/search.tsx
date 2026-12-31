@@ -443,7 +443,7 @@ export default function SearchScreen() {
             initialNumToRender={12}
             maxToRenderPerBatch={10}
             windowSize={5}
-            removeClippedSubviews={Platform.OS === "android"}
+            removeClippedSubviews={false}
             onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
               hasQuery ? (
