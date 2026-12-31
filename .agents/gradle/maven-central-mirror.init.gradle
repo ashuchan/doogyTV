@@ -1,0 +1,50 @@
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.tasks.testing.Test
+
+def mirrorUrl = (System.getenv('GRADLE_MAVEN_CENTRAL_MIRROR_URL') ?: 'https://maven-central.storage-download.googleapis.com/maven2/').trim()
+if (!mirrorUrl.endsWith('/')) {
+    mirrorUrl = mirrorUrl + '/'
+}
+def mirrorUrlNoSlash = mirrorUrl.substring(0, mirrorUrl.length() - 1)
+
+def rewriteIfMavenCentral = { repo ->
+    if (repo instanceof MavenArtifactRepository) {
+        def url = repo.url?.toString()
+        if (url != null && (
+            url.startsWith('https://repo.maven.apache.org/maven2') ||
+            url.startsWith('http://repo.maven.apache.org/maven2') ||
+            url.startsWith('https://repo1.maven.org/maven2') ||
+            url.startsWith('http://repo1.maven.org/maven2')
+        )) {
+            repo.setUrl(mirrorUrl)
+        }
+    }
+}
+
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven {
+        name = 'GoogleMavenCentralMirror'
+        setUrl(mirrorUrl)
+    }
+    settings.pluginManagement.repositories.google()
+    settings.pluginManagement.repositories.gradlePluginPortal()
+
+    settings.pluginManagement.repositories.all(rewriteIfMavenCentral)
+    settings.dependencyResolutionManagement.repositories.all(rewriteIfMavenCentral)
+    settings.buildscript.repositories.all(rewriteIfMavenCentral)
+}
+
+allprojects {
+    buildscript {
+        repositories.all(rewriteIfMavenCentral)
+    }
+    repositories.all(rewriteIfMavenCentral)
+    tasks.withType(Test).configureEach {
+        if (!systemProperties.containsKey('robolectric.dependency.repo.url')) {
+            systemProperty 'robolectric.dependency.repo.url', mirrorUrlNoSlash
+        }
+        if (!systemProperties.containsKey('robolectric.dependency.repo.id')) {
+            systemProperty 'robolectric.dependency.repo.id', 'google-maven-central-mirror'
+        }
+    }
+}
