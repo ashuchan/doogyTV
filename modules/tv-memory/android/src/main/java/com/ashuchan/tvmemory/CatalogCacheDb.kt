@@ -30,95 +30,133 @@ class CatalogCacheDb(
   @Volatile
   private var ftsMode: FtsMode? = null
 
+  private fun hasCompileOption(db: SQLiteDatabase, option: String): Boolean {
+    return try {
+      db.rawQuery("PRAGMA compile_options", null).use { c ->
+        while (c.moveToNext()) {
+          if (option.equals(c.getString(0), ignoreCase = true)) {
+            return@use true
+          }
+        }
+        false
+      }
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun dropFtsArtifacts(db: SQLiteDatabase) {
+    for (sql in listOf(
+      "DROP TRIGGER IF EXISTS trg_channels_ai",
+      "DROP TRIGGER IF EXISTS trg_channels_ad",
+      "DROP TRIGGER IF EXISTS trg_channels_bd",
+      "DROP TRIGGER IF EXISTS trg_channels_bu",
+      "DROP TRIGGER IF EXISTS trg_channels_au",
+      "DROP TABLE IF EXISTS channels_fts"
+    )) {
+      try {
+        db.execSQL(sql)
+      } catch (_: Exception) {}
+    }
+  }
+
   private fun createFtsTable(db: SQLiteDatabase) {
-    try {
-      db.execSQL(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
-          name,
-          group_title,
-          categories_norm,
-          content='channels',
-          content_rowid='rowid',
-          tokenize='unicode61 remove_diacritics 2'
-        )
-        """.trimIndent()
-      )
-      db.execSQL(
-        """
-        CREATE TRIGGER IF NOT EXISTS trg_channels_ai AFTER INSERT ON channels BEGIN
-          INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
-          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
-        END
-        """.trimIndent()
-      )
-      db.execSQL(
-        """
-        CREATE TRIGGER IF NOT EXISTS trg_channels_ad AFTER DELETE ON channels BEGIN
-          INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
-          VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
-        END
-        """.trimIndent()
-      )
-      db.execSQL(
-        """
-        CREATE TRIGGER IF NOT EXISTS trg_channels_au AFTER UPDATE ON channels BEGIN
-          INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
-          VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
-          INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
-          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
-        END
-        """.trimIndent()
-      )
-      ftsMode = FtsMode.FTS5
-    } catch (e: Exception) {
-      Log.w(TAG, "FTS5 not supported in this SQLite runtime, falling back to FTS4: ${e.message}")
+    if (hasCompileOption(db, "ENABLE_FTS5")) {
       try {
         db.execSQL(
           """
-          CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts4(
-            content='channels',
+          CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
             name,
             group_title,
-            categories_norm
+            categories_norm,
+            content='channels',
+            content_rowid='rowid',
+            tokenize='unicode61 remove_diacritics 2'
           )
           """.trimIndent()
         )
         db.execSQL(
           """
           CREATE TRIGGER IF NOT EXISTS trg_channels_ai AFTER INSERT ON channels BEGIN
-            INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+            INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
             VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
           END
           """.trimIndent()
         )
         db.execSQL(
           """
-          CREATE TRIGGER IF NOT EXISTS trg_channels_bd BEFORE DELETE ON channels BEGIN
-            DELETE FROM channels_fts WHERE docid = old.rowid;
-          END
-          """.trimIndent()
-        )
-        db.execSQL(
-          """
-          CREATE TRIGGER IF NOT EXISTS trg_channels_bu BEFORE UPDATE ON channels BEGIN
-            DELETE FROM channels_fts WHERE docid = old.rowid;
+          CREATE TRIGGER IF NOT EXISTS trg_channels_ad AFTER DELETE ON channels BEGIN
+            INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
+            VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
           END
           """.trimIndent()
         )
         db.execSQL(
           """
           CREATE TRIGGER IF NOT EXISTS trg_channels_au AFTER UPDATE ON channels BEGIN
-            INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+            INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
+            VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
+            INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
             VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
           END
           """.trimIndent()
         )
-        ftsMode = FtsMode.FTS4
-      } catch (e4: Exception) {
-        Log.e(TAG, "FTS4 also failed, full text search disabled: ${e4.message}")
-        ftsMode = FtsMode.NONE
+        ftsMode = FtsMode.FTS5
+        return
+      } catch (e: Exception) {
+        Log.w(TAG, "FTS5 not supported in this SQLite runtime, falling back to FTS4: ${e.message}")
+        dropFtsArtifacts(db)
       }
+    } else {
+      Log.i(TAG, "ENABLE_FTS5 not present in SQLite compile_options; using FTS4 fallback")
+    }
+
+    try {
+      db.execSQL(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts4(
+          content='channels',
+          name,
+          group_title,
+          categories_norm
+        )
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_ai AFTER INSERT ON channels BEGIN
+          INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+        END
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_bd BEFORE DELETE ON channels BEGIN
+          DELETE FROM channels_fts WHERE docid = old.rowid;
+        END
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_bu BEFORE UPDATE ON channels BEGIN
+          DELETE FROM channels_fts WHERE docid = old.rowid;
+        END
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_au AFTER UPDATE ON channels BEGIN
+          INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+        END
+        """.trimIndent()
+      )
+      ftsMode = FtsMode.FTS4
+    } catch (e4: Exception) {
+      Log.e(TAG, "FTS4 also failed, full text search disabled: ${e4.message}")
+      dropFtsArtifacts(db)
+      ftsMode = FtsMode.NONE
     }
   }
 

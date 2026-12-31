@@ -967,4 +967,59 @@ describe("PlayerScreen", () => {
       useJioTVStore.setState({ channelById: {}, catalog: [] });
     }
   });
+
+  it("mounts native Video unmuted at volume 1.0 and defers mount until SQLite URL decryption resolves", async () => {
+    const { AppState } = require("react-native");
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    const { catalogDb } = require("@/services/catalog-db");
+    const directRes = render(<PlayerScreen />);
+    expect(directRes.getByTestId("player-video").props.isMuted).toBe(false);
+    expect(directRes.getByTestId("player-video").props.volume).toBe(1.0);
+    directRes.unmount();
+
+    const pending: { resolve?: (url: string) => void } = {};
+    const chSpy = jest.spyOn(catalogDb, "getChannel").mockResolvedValue({
+      id: "sql-1",
+      name: "SQLite Live",
+      url: "",
+      category: "Movies",
+    });
+    const urlSpy = jest
+      .spyOn(catalogDb, "getDecryptedStreamUrl")
+      .mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            pending.resolve = resolve;
+          })
+      );
+
+    mockParams = { id: "sql-1" };
+    usePlaylistStore.setState({ playlists: [] });
+    try {
+      const { queryByTestId, getByTestId, unmount } = render(<PlayerScreen />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // Must NOT mount <Video source={{ uri: "" }} /> before decryption completes
+      expect(queryByTestId("player-video")).toBeNull();
+
+      await act(async () => {
+        pending.resolve?.("https://example.com/decrypted.m3u8");
+        await Promise.resolve();
+      });
+      expect(getByTestId("player-video").props.source).toEqual({
+        uri: "https://example.com/decrypted.m3u8",
+      });
+      expect(getByTestId("player-video").props.isMuted).toBe(false);
+      expect(getByTestId("player-video").props.volume).toBe(1.0);
+      unmount();
+    } finally {
+      appStateSpy.mockRestore();
+      chSpy.mockRestore();
+      urlSpy.mockRestore();
+      mockParams = { id: "c1" };
+    }
+  });
 });

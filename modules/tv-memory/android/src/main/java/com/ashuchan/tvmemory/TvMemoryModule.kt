@@ -9,6 +9,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TvMemoryModule : Module() {
 
@@ -20,6 +21,35 @@ class TvMemoryModule : Module() {
 
   @Volatile
   private var coordinatorInstance: CatalogSyncCoordinator? = null
+
+  private val governorListenerRegistered = AtomicBoolean(false)
+
+  internal var trimEventDispatcherForTesting: ((Int) -> Unit)? = null
+
+  private val governorTrimListener: (Int) -> Unit = { level ->
+    emitMemoryTrimEvent(level)
+  }
+
+  internal fun registerGovernorTrimListener() {
+    if (governorListenerRegistered.compareAndSet(false, true)) {
+      TvMemoryGovernor.addTrimEventListener(governorTrimListener)
+    }
+  }
+
+  internal fun unregisterGovernorTrimListener() {
+    if (governorListenerRegistered.compareAndSet(true, false)) {
+      TvMemoryGovernor.removeTrimEventListener(governorTrimListener)
+    }
+  }
+
+  internal fun emitMemoryTrimEvent(level: Int) {
+    trimEventDispatcherForTesting?.invoke(level)
+    try {
+      sendEvent("onMemoryTrim", mapOf("level" to level))
+    } catch (_: Throwable) {
+      // Expected in standalone unit tests without JS event dispatcher
+    }
+  }
 
   internal fun getDb(context: Context): CatalogCacheDb {
     return dbInstance ?: synchronized(this) {
@@ -77,6 +107,14 @@ class TvMemoryModule : Module() {
     Name("TvMemory")
 
     Events("onMemoryTrim")
+
+    OnCreate {
+      registerGovernorTrimListener()
+    }
+
+    OnDestroy {
+      unregisterGovernorTrimListener()
+    }
 
     Function("getCapabilities") {
       val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
@@ -480,14 +518,13 @@ class TvMemoryModule : Module() {
 
   internal fun trimMemoryInternal(level: Int, context: Context?): Boolean {
     if (context != null) {
-      TvMemoryGovernor.onTrimMemory(context, level)
+      val enforced = TvMemoryGovernor.onTrimMemory(context, level)
+      if (!governorListenerRegistered.get() || !enforced) {
+        emitMemoryTrimEvent(level)
+      }
     } else {
       TvMemoryRegistry.onTrimMemory(level)
-    }
-    try {
-      sendEvent("onMemoryTrim", mapOf("level" to level))
-    } catch (_: Throwable) {
-      // Expected in standalone unit tests without JS event dispatcher
+      emitMemoryTrimEvent(level)
     }
     return true
   }
@@ -508,9 +545,11 @@ class TvMemoryModule : Module() {
       if (memInfo.totalPss > 0) {
         pssKb = memInfo.totalPss.toLong()
       }
-      val anonRss = memInfo.getMemoryStat("summary.anon-rss")?.toLongOrNull() ?: 0L
+      val javaHeap = memInfo.getMemoryStat("summary.java-heap")?.toLongOrNull() ?: 0L
+      val nativeHeap = memInfo.getMemoryStat("summary.native-heap")?.toLongOrNull() ?: 0L
+      val privateOther = memInfo.getMemoryStat("summary.private-other")?.toLongOrNull() ?: 0L
       val swap = memInfo.getMemoryStat("summary.total-swap")?.toLongOrNull() ?: 0L
-      anonSwapKb = anonRss + swap
+      anonSwapKb = javaHeap + nativeHeap + privateOther + swap
       graphicsKb = memInfo.getMemoryStat("summary.graphics")?.toLongOrNull() ?: (pssKb / 8L)
     } catch (_: Throwable) {}
 
@@ -524,9 +563,9 @@ class TvMemoryModule : Module() {
     } else 0L
 
     val jioDbBytes = if (context != null) {
-      val f = File(context.noBackupFilesDir, "doggytv_jiotv.db")
-      val wal = File(context.noBackupFilesDir, "doggytv_jiotv.db-wal")
-      val shm = File(context.noBackupFilesDir, "doggytv_jiotv.db-shm")
+      val f = File(context.noBackupFilesDir, "jiotv_cache.db")
+      val wal = File(context.noBackupFilesDir, "jiotv_cache.db-wal")
+      val shm = File(context.noBackupFilesDir, "jiotv_cache.db-shm")
       (if (f.exists()) f.length() else 0L) +
       (if (wal.exists()) wal.length() else 0L) +
       (if (shm.exists()) shm.length() else 0L)
@@ -540,12 +579,24 @@ class TvMemoryModule : Module() {
     } else 0L
 
     val asyncStorageBytes = if (context != null) {
-      val dir = File(context.filesDir, "RKStorage")
-      if (dir.exists() && dir.isDirectory) {
-        dir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+      val dbFile = context.getDatabasePath("RKStorage")
+      if (dbFile != null && dbFile.exists()) {
+        val parent = dbFile.parentFile
+        val wal = if (parent != null) File(parent, "RKStorage-wal") else null
+        val shm = if (parent != null) File(parent, "RKStorage-shm") else null
+        val journal = if (parent != null) File(parent, "RKStorage-journal") else null
+        dbFile.length() +
+          (if (wal?.exists() == true) wal.length() else 0L) +
+          (if (shm?.exists() == true) shm.length() else 0L) +
+          (if (journal?.exists() == true) journal.length() else 0L)
       } else {
-        val db = File(context.filesDir, "RKStorage.db")
-        if (db.exists()) db.length() else 0L
+        val dir = File(context.filesDir, "RKStorage")
+        if (dir.exists() && dir.isDirectory) {
+          dir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        } else {
+          val db = File(context.filesDir, "RKStorage.db")
+          if (db.exists()) db.length() else 0L
+        }
       }
     } else 0L
 

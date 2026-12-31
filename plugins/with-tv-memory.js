@@ -24,6 +24,9 @@ const PROGUARD_TV_MEMORY_BLOCK = `${PROGUARD_TV_MEMORY_BEGIN}
 # Keep Glide annotations and enum values for DecodeFormat
 -keepattributes *Annotation*
 -keepclassmembers enum com.bumptech.glide.load.DecodeFormat { *; }
+
+# Keep React Native 0.76 Fabric Binding interface referenced via JNI descriptor (FabricUIManager.mBinding)
+-keep class com.facebook.react.fabric.Binding { *; }
 ${PROGUARD_TV_MEMORY_END}`;
 
 const DOGGY_APP_GLIDE_MODULE_KT = `package com.ashuchan.doggytv

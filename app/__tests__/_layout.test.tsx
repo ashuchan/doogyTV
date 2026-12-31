@@ -35,10 +35,16 @@ jest.mock("@/context/theme-context", () => ({
 }));
 
 const mockIntroUnloadAsync = jest.fn().mockResolvedValue(undefined);
+const mockSetAudioModeAsync = jest.fn().mockResolvedValue(undefined);
 jest.mock("expo-av", () => {
   const React = require("react");
   const { View } = require("react-native");
   return {
+    Audio: {
+      setAudioModeAsync: (...args: any[]) => mockSetAudioModeAsync(...args),
+    },
+    InterruptionModeAndroid: { DoNotMix: 1, DuckOthers: 2 },
+    InterruptionModeIOS: { DoNotMix: 1, DuckOthers: 2, MixWithOthers: 0 },
     ResizeMode: { COVER: "cover", CONTAIN: "contain" },
     Video: React.forwardRef((props: any, ref: any) => {
       React.useImperativeHandle(ref, () => ({
@@ -69,6 +75,12 @@ describe("RootLayout", () => {
 
     expect(getByTestId("intro-splash-overlay")).toBeTruthy();
     expect(useTVNavigationStore.getState().focusScopeStack).toContain("intro-splash");
+    expect(mockSetAudioModeAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        interruptionModeAndroid: 1,
+        shouldDuckAndroid: false,
+      })
+    );
 
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });

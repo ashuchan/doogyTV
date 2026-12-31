@@ -54,6 +54,7 @@ export default function MemoryInspectorScreen() {
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
   const scrollViewRef = useRef<ScrollView>(null);
+  const actionRowYRef = useRef(0);
 
   const loadData = useCallback(async () => {
     try {
@@ -110,6 +111,20 @@ export default function MemoryInspectorScreen() {
   };
 
   const isNavActive = isTV && isScreenFocused && !loading && !confirmPurgeVisible && focusScopeStackLength === 0;
+
+  useEffect(() => {
+    if (!isTV || loading) return;
+    if (focusedRow === 0) {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    } else if (focusedRow === 1) {
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, actionRowYRef.current - 120),
+        animated: true,
+      });
+    } else if (focusedRow === 2) {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }
+  }, [focusedRow, isTV, loading]);
 
   useTVRemoteControl({
     active: isNavActive,
@@ -308,7 +323,12 @@ export default function MemoryInspectorScreen() {
             </View>
 
             {/* Action Buttons */}
-            <View style={[styles.actionRow, { marginVertical: 12 }]}>
+            <View
+              style={[styles.actionRow, { marginVertical: 12 }]}
+              onLayout={(e) => {
+                actionRowYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
               <TVFocusable
                 isSpatialFocused={isTV && focusedRow === 1 && focusedCol === 0}
                 style={[styles.actionButton, { backgroundColor: colors.error || "#FF5C5C" }]}

@@ -270,6 +270,21 @@ describe("MemoryInspectorScreen", () => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
     });
     expect(tvMemory.getProcessMemoryStats).toHaveBeenCalled();
+
+    // Move Down to Row 2 (Return to Settings) and confirm ScrollView scrolling runs via effect
+    const { ScrollView } = require("react-native");
+    const scrollToSpy = jest.spyOn(ScrollView.prototype, "scrollTo").mockImplementation(() => {});
+    const scrollToEndSpy = jest.spyOn(ScrollView.prototype, "scrollToEnd").mockImplementation(() => {});
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: true });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    expect(scrollToSpy).toHaveBeenCalled();
+    scrollToSpy.mockRestore();
+    scrollToEndSpy.mockRestore();
   });
 
   it("supports direct touch/mouse interactions and handles tight/critical tiers", async () => {

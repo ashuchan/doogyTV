@@ -19,6 +19,7 @@ import dataclasses
 import datetime as dt
 import ipaddress
 import json
+import math
 import os
 import platform
 import re
@@ -72,7 +73,12 @@ KEY_RIGHT = 22
 KEY_CENTER = 23
 KEY_BACK = 4
 KEY_MENU = 82
+KEY_CHANNEL_UP = 166
+KEY_CHANNEL_DOWN = 167
 KEY_WAKEUP = 224
+MAX_PHASE = 10
+DEFAULT_ZAP_COUNT = 10
+DEFAULT_SCROLL_STEPS = 30
 
 # Permissions that must NOT appear in release manifest (see BL-08)
 FORBIDDEN_RELEASE_PERMISSIONS: tuple[str, ...] = (
@@ -1083,6 +1089,106 @@ def sanitize_adb_input_text(text: str) -> str:
     return text.replace(" ", "%s")
 
 
+def validate_int_range(name: str, val: int, low: int, high: int) -> int:
+    """Validates an integer CLI parameter lies within [low, high]."""
+    if not (low <= val <= high):
+        raise ValueError(f"{name} out of range ({low}..{high}): {val}")
+    return val
+
+
+def parse_am_start_total_time_ms(output: str) -> int | None:
+    """Extracts TotalTime (or WaitTime fallback) in ms from `am start -W` stdout."""
+    if not output:
+        return None
+    for pattern in (r"TotalTime:\s*(\d+)", r"WaitTime:\s*(\d+)"):
+        match = re.search(pattern, output, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def count_settings_playlists(texts: list[str]) -> int:
+    """Counts rendered playlist summary rows in Settings screen text dumps."""
+    count = 0
+    for text in texts:
+        low = text.lower()
+        if "channels" in low and "last updated:" in low:
+            count += 1
+    return count
+
+
+_INSPECTOR_SUBSYSTEM_LABELS: tuple[str, ...] = (
+    "Process PSS",
+    "Anon + Swap",
+    "Graphics Memory",
+    "Glide Disk Cache",
+    "IPTV SQLite Catalog",
+    "JioTV SQLite Catalog",
+    "AsyncStorage Preferences",
+)
+
+_INSPECTOR_USAGE_RE = re.compile(
+    r"(?<![.\d])(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*MB\s*\((\d+)%\)"
+)
+_INSPECTOR_EVENTS_RE = re.compile(r"Telemetry Ring\s*\((\d+)\s*Events?\)", re.IGNORECASE)
+_INSPECTOR_PURGE_RE = re.compile(
+    r"Purged successfully\s*\(Freed\s+(\d+(?:\.\d+)?)(?!\.\d)\s*MB\)", re.IGNORECASE
+)
+
+
+def parse_memory_inspector_texts(texts: list[str]) -> dict[str, Any]:
+    """Parses Memory & Cache Inspector UI text nodes into structured usage metrics."""
+    subsystems: dict[str, dict[str, Any]] = {}
+    pressure_tier: str | None = None
+    telemetry_events: int | None = None
+    purge_freed_mb: float | None = None
+
+    label_lookup = {label.lower(): label for label in _INSPECTOR_SUBSYSTEM_LABELS}
+
+    for idx, raw in enumerate(texts):
+        item = raw.strip()
+        low = item.lower()
+
+        if pressure_tier is None and item.upper() in ("NORMAL", "TIGHT", "CRITICAL"):
+            pressure_tier = item.upper()
+
+        if telemetry_events is None:
+            ev_match = _INSPECTOR_EVENTS_RE.search(item)
+            if ev_match:
+                telemetry_events = int(ev_match.group(1))
+
+        if purge_freed_mb is None:
+            purge_match = _INSPECTOR_PURGE_RE.search(item)
+            if purge_match:
+                try:
+                    purge_freed_mb = float(purge_match.group(1))
+                except ValueError:
+                    pass
+
+        canonical = label_lookup.get(low)
+        if canonical and canonical not in subsystems:
+            for offset in (1, 2):
+                if idx + offset < len(texts):
+                    usage_match = _INSPECTOR_USAGE_RE.search(texts[idx + offset])
+                    if usage_match:
+                        try:
+                            subsystems[canonical] = {
+                                "used_mb": float(usage_match.group(1)),
+                                "budget_mb": float(usage_match.group(2)),
+                                "percent": int(usage_match.group(3)),
+                            }
+                        except ValueError:
+                            pass
+                        break
+
+    return {
+        "subsystems": subsystems,
+        "pressure_tier": pressure_tier,
+        "telemetry_events": telemetry_events,
+        "purge_freed_mb": purge_freed_mb,
+    }
+
+
 def parse_phases(raw: str) -> list[int]:
     phases: list[int] = []
     for part in raw.split(","):
@@ -1090,8 +1196,8 @@ def parse_phases(raw: str) -> list[int]:
         if not token:
             continue
         num = int(token)
-        if not (0 <= num <= 7):
-            raise ValueError(f"Phase out of range (0..7): {num}")
+        if not (0 <= num <= MAX_PHASE):
+            raise ValueError(f"Phase out of range (0..{MAX_PHASE}): {num}")
         if num not in phases:
             phases.append(num)
     if not phases:
@@ -1165,14 +1271,22 @@ class AdbClient:
             return subprocess.CompletedProcess(
                 args=cmd, returncode=0, stdout=b"" if binary else "", stderr=b"" if binary else ""
             )
-        return subprocess.run(
-            cmd,
-            shell=False,
-            capture_output=True,
-            text=not binary,
-            timeout=timeout,
-            check=False,
-        )
+        try:
+            return subprocess.run(
+                cmd,
+                shell=False,
+                capture_output=True,
+                text=not binary,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=124,
+                stdout=b"" if binary else "",
+                stderr=b"timeout" if binary else "timeout",
+            )
 
     def adb(
         self,
@@ -1202,7 +1316,7 @@ class AdbClient:
         return (res.stdout or "").strip() if not self.dry_run else ""
 
     def key(self, keycode: int, wait_s: float = 0.45) -> None:
-        self.adb("shell", "input", "keyevent", str(keycode), timeout=15)
+        self.adb("shell", "input", "keyevent", str(keycode), timeout=25)
         if not self.dry_run and wait_s > 0:
             time.sleep(wait_s)
 
@@ -1297,7 +1411,7 @@ class AdbClient:
 
 
 # ---------------------------------------------------------------------------
-# E2E Phases (0 .. 7)
+# E2E Phases (0 .. 10)
 # ---------------------------------------------------------------------------
 
 
@@ -1501,10 +1615,13 @@ def run_phase_1(client: AdbClient, results: list[CheckResult]) -> None:
         artifact=splash_path,
     )
 
-    # Instant skip on DPAD_CENTER even while playlists may still be loading
-    client.key(KEY_CENTER, wait_s=1.0)
+    # Instant skip on DPAD_CENTER only if Home is not already visible (prevents hitting Watch Now)
+    home_markers = ("Featured", "Continue", "Recently Watched", "My Groups", "Add Playlist")
+    already_home = (not client.dry_run) and contains_any_text(splash_texts, home_markers)
+    if not already_home:
+        client.key(KEY_CENTER, wait_s=1.0)
     home_path, _ = client.capture_screen("p1_after_skip", decode=False)
-    texts = client.dump_texts()
+    texts = splash_texts if already_home else client.dump_texts()
     home_ok = client.dry_run or contains_any_text(
         texts, ("Featured", "Continue", "Home", "Channels", "Settings", "Add Playlist")
     )
@@ -1786,6 +1903,8 @@ def run_phase_5(client: AdbClient, results: list[CheckResult]) -> None:
         f"texts_count={len(empty_texts)}" if not client.dry_run else "[dry-run]",
         artifact=empty_path,
     )
+    # Ensure Search's soft keyboard cannot linger into Phase 6
+    client.dismiss_ime()
 
 
 def run_phase_6(client: AdbClient, results: list[CheckResult]) -> None:
@@ -2009,6 +2128,567 @@ def run_phase_7(
     )
 
 
+def run_phase_8(
+    client: AdbClient,
+    results: list[CheckResult],
+    budget: dict[str, Any] | None = None,
+    upgrade_mode: bool = False,
+) -> None:
+    """Cold-restart SQLite hydration & upgrade state persistence verification."""
+    if budget is None:
+        budget = load_memory_budget()
+
+    tier = detect_ram_tier(client, budget)
+    subsystems = budget.get("subsystems", {}) if budget else {}
+    pss_cfg = subsystems.get("processPss", {}).get(tier, {})
+    max_pss_ceiling = pss_cfg.get("maxCeilingMb", 260.0 if tier == "lowRam" else 360.0)
+
+    if client.dry_run:
+        _record(results, 8, "cold-restart-launch-ok", True, "[dry-run]")
+        _record(results, 8, "cold-restart-sqlite-hydration", True, "[dry-run]")
+        _record(results, 8, "cold-restart-pss-ceiling", True, "[dry-run]")
+        _record(results, 8, "cold-restart-user-state-preserved", True, "[dry-run]")
+        if upgrade_mode:
+            _record(results, 8, "upgrade-migration-state-preserved", True, "[dry-run]")
+        _record(results, 8, "cold-restart-no-errors", True, "[dry-run]")
+        return
+
+    client.out_dir.mkdir(parents=True, exist_ok=True)
+    client.adb("logcat", "-c", timeout=10)
+    client.shell("am", "force-stop", APP_PACKAGE)
+    time.sleep(1.0)
+
+    start_res = client.adb("shell", "am", "start", "-W", "-n", MAIN_ACTIVITY, timeout=25)
+    start_out = f"{start_res.stdout or ''}{start_res.stderr or ''}".strip()
+    total_time_ms = parse_am_start_total_time_ms(start_out)
+    in_app = client.foreground_is_app()
+    launch_ok = (
+        start_res.returncode == 0 and "error:" not in start_out.lower() and in_app
+    )
+    time_detail = f"TotalTime={total_time_ms}ms" if total_time_ms is not None else "TotalTime=n/a"
+    _record(
+        results,
+        8,
+        "cold-restart-launch-ok",
+        launch_ok,
+        f"{time_detail}, foreground={in_app}",
+    )
+
+    time.sleep(1.2)
+
+    hydrated = False
+    skipped_splash = False
+    elapsed_s = 0.0
+    poll_start = time.monotonic()
+    last_texts: list[str] = []
+    # Require non-sidebar Home content markers (bare "Home"/"Channels" exist in TVTabSidebar)
+    hydration_markers = (
+        "Featured",
+        "Continue Watching",
+        "Recently Watched",
+        "My Groups",
+        "Custom Groups",
+    )
+    empty_playlist_markers = ("No playlists found", "No playlists added")
+    while True:
+        last_texts = client.dump_texts()
+        has_home = contains_any_text(last_texts, hydration_markers)
+        no_playlists = contains_any_text(last_texts, empty_playlist_markers)
+        elapsed_s = round(time.monotonic() - poll_start, 2)
+        if has_home and not no_playlists:
+            hydrated = True
+            break
+        if not skipped_splash and contains_any_text(
+            last_texts, ("Press any button to skip", "skip")
+        ):
+            client.key(KEY_CENTER, wait_s=0.6)
+            skipped_splash = True
+            continue
+        if elapsed_s >= 10.0:
+            break
+        time.sleep(1.0)
+
+    home_path, _ = client.capture_screen("p8_cold_restart_home", decode=False)
+    _record(
+        results,
+        8,
+        "cold-restart-sqlite-hydration",
+        hydrated,
+        f"hydrated={hydrated} in {elapsed_s}s (texts_count={len(last_texts)})",
+        artifact=home_path,
+    )
+
+    mem_text = client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20)
+    mem_stats = parse_meminfo(mem_text)
+    total_pss = mem_stats["total_pss_mb"]
+    pss_ok = total_pss > 0.0 and total_pss <= max_pss_ceiling
+    _record(
+        results,
+        8,
+        "cold-restart-pss-ceiling",
+        pss_ok,
+        f"total_pss={total_pss}MB <= ceiling={max_pss_ceiling}MB [{tier}]"
+        if total_pss > 0.0
+        else f"Failed to parse positive total_pss (got {total_pss}MB) [{tier}]",
+    )
+
+    _open_sidebar_tab(client, steps_down=1)  # Channels
+    ch_texts = client.dump_texts()
+    ch_empty = contains_any_text(
+        ch_texts,
+        (
+            "No playlists found",
+            "No playlists added",
+            "No channels available",
+            "No channels match",
+        ),
+    )
+    ch_ok = contains_any_text(ch_texts, ("All Channels",)) and not ch_empty
+
+    _open_sidebar_tab(client, steps_down=3)  # Favorites
+    fav_texts = client.dump_texts()
+    fav_populated = contains_any_text(fav_texts, ("OK Play", "Menu Options"))
+    fav_empty = contains_any_text(fav_texts, ("No favorites saved yet",))
+    fav_ok = fav_populated if upgrade_mode else (fav_populated or fav_empty)
+    state_ok = ch_ok and fav_ok
+    _record(
+        results,
+        8,
+        "cold-restart-user-state-preserved",
+        state_ok,
+        f"channels_ok={ch_ok} (texts={len(ch_texts)}), "
+        f"favorites_ok={fav_ok} (populated={fav_populated}, texts={len(fav_texts)})",
+    )
+    if upgrade_mode:
+        _record(
+            results,
+            8,
+            "upgrade-migration-state-preserved",
+            state_ok,
+            f"in-place upgrade preserved state: channels_ok={ch_ok}, favorites_populated={fav_populated}",
+        )
+
+    log_res = client.adb("logcat", "-d", "-v", "time", timeout=25)
+    log_text = log_res.stdout or ""
+    log_file = client.out_dir / "logcat_restart.txt"
+    log_file.write_text(log_text, encoding="utf-8", errors="replace")
+    issues = analyze_logcat(log_text)
+    _record(
+        results,
+        8,
+        "cold-restart-no-errors",
+        len(issues) == 0,
+        "0 crashes/ANRs/JS errors" if not issues else f"{len(issues)} issue(s): {issues[0]}",
+        artifact=log_file,
+    )
+
+
+def run_phase_9(
+    client: AdbClient,
+    results: list[CheckResult],
+    budget: dict[str, Any] | None = None,
+    scroll_steps: int = DEFAULT_SCROLL_STEPS,
+    zap_count: int = DEFAULT_ZAP_COUNT,
+) -> None:
+    """Large-list scroll (Glide memory-disk) and channel-zap memory soak verification."""
+    if budget is None:
+        budget = load_memory_budget()
+
+    tier = detect_ram_tier(client, budget)
+    subsystems = budget.get("subsystems", {}) if budget else {}
+    pss_cfg = subsystems.get("processPss", {}).get(tier, {})
+    gfx_cfg = subsystems.get("graphicsMemory", {}).get(tier, {})
+    perf_cfg = subsystems.get("performanceTargets", {}).get(tier, {})
+
+    max_pss_ceiling = pss_cfg.get("maxCeilingMb", 260.0 if tier == "lowRam" else 360.0)
+    max_gfx_ceiling = gfx_cfg.get("maxCeilingMb", 40.0 if tier == "lowRam" else 64.0)
+    max_jank_pct = perf_cfg.get("maxJankPercent", 15.0 if tier == "lowRam" else 10.0)
+    max_p95_ms = perf_cfg.get("p95FrameTimeMs", 24.0 if tier == "lowRam" else 16.6)
+    # Proxy cap: config/memory-budget.json has no dedicated nativeHeapGrowth key yet,
+    # so reuse graphicsMemory.<tier>.maxCeilingMb (40 MB lowRam / 64 MB standard).
+    max_native_growth = float(
+        gfx_cfg.get("maxCeilingMb", 40.0 if tier == "lowRam" else 64.0)
+    )
+
+    # Part A: Large-list scroll & Glide cache
+    _open_sidebar_tab(client, steps_down=1)  # Channels
+    client.key(KEY_RIGHT, wait_s=0.45)  # Enter Column 1
+
+    if client.dry_run:
+        _record(results, 9, "channels-large-scroll-movement", True, "[dry-run]")
+        _record(results, 9, "channels-large-scroll-jank", True, "[dry-run]")
+        _record(results, 9, "channels-large-scroll-p95", True, "[dry-run]")
+        _record(results, 9, "channels-large-scroll-graphics-ceiling", True, "[dry-run]")
+        _record(results, 9, "zap-soak-foreground-stable", True, "[dry-run]")
+        _record(results, 9, "zap-soak-pss-ceiling", True, "[dry-run]")
+        _record(results, 9, "zap-soak-graphics-ceiling", True, "[dry-run]")
+        _record(results, 9, "zap-soak-native-heap-growth", True, "[dry-run]")
+        _record(results, 9, "zap-soak-no-crashes", True, "[dry-run]")
+        return
+
+    client.out_dir.mkdir(parents=True, exist_ok=True)
+    # Clear logcat once at start of Phase 9 so both Part A (scroll) and Part B (zap) crashes are captured
+    client.adb("logcat", "-c", timeout=10)
+    before_path, img_before = client.capture_screen("p9_scroll_before")
+    client.shell("dumpsys", "gfxinfo", APP_PACKAGE, "reset", timeout=15)
+
+    for _ in range(scroll_steps):
+        client.key(KEY_DOWN, wait_s=0.08)
+    for _ in range(max(1, scroll_steps // 2)):
+        client.key(KEY_UP, wait_s=0.08)
+
+    after_path, img_after = client.capture_screen("p9_scroll_after")
+    _check_focus_diff(
+        results,
+        9,
+        "channels-large-scroll-movement",
+        img_before,
+        img_after,
+        after_path or before_path,
+        client.dry_run,
+    )
+
+    scroll_gfx_text = client.shell("dumpsys", "gfxinfo", APP_PACKAGE, timeout=20)
+    scroll_stats = parse_gfxinfo(scroll_gfx_text)
+    janky_pct = scroll_stats.get("janky_percent")
+    p95 = scroll_stats.get("p95_ms")
+
+    jank_pass = janky_pct is not None and janky_pct <= max_jank_pct
+    _record(
+        results,
+        9,
+        "channels-large-scroll-jank",
+        jank_pass,
+        f"janky_percent={janky_pct}% (max {max_jank_pct}%) [{tier}]"
+        if janky_pct is not None
+        else "Failed to parse janky_percent",
+    )
+
+    p95_pass = p95 is not None and p95 <= max_p95_ms
+    _record(
+        results,
+        9,
+        "channels-large-scroll-p95",
+        p95_pass,
+        f"p95_ms={p95}ms (max {max_p95_ms}ms) [{tier}]"
+        if p95 is not None
+        else "Failed to parse p95_ms",
+    )
+
+    scroll_mem = parse_meminfo(client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20))
+    scroll_pss = scroll_mem["total_pss_mb"]
+    scroll_gfx = scroll_mem["graphics_mb"]
+    scroll_gfx_ok = scroll_pss > 0.0 and 0.0 <= scroll_gfx <= max_gfx_ceiling
+    _record(
+        results,
+        9,
+        "channels-large-scroll-graphics-ceiling",
+        scroll_gfx_ok,
+        f"graphics={scroll_gfx}MB <= ceiling={max_gfx_ceiling}MB (total_pss={scroll_pss}MB) [{tier}]"
+        if scroll_pss > 0.0
+        else f"Failed to parse positive total_pss (got {scroll_pss}MB) [{tier}]",
+    )
+
+    # Part B: Channel-zap memory soak (logcat already cleared before Part A)
+    pre_soak = parse_meminfo(client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20))
+    pre_pss = pre_soak["total_pss_mb"]
+
+    client.key(KEY_CENTER, wait_s=2.0)  # Launch Player
+    fg_stable = True
+    for _ in range(zap_count):
+        client.key(KEY_CHANNEL_UP, wait_s=1.5)
+        if not client.foreground_is_app():
+            fg_stable = False
+            break
+
+    # Exit Player (two-step Back + settle for unload/GC)
+    client.key(KEY_BACK, wait_s=0.45)
+    client.key(KEY_BACK, wait_s=0.6)
+    time.sleep(2.0)
+    if fg_stable:
+        fg_stable = client.foreground_is_app()
+
+    _record(
+        results,
+        9,
+        "zap-soak-foreground-stable",
+        fg_stable,
+        f"zaps={zap_count}, foreground_stable={fg_stable}",
+    )
+
+    post_soak = parse_meminfo(client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20))
+    post_pss = post_soak["total_pss_mb"]
+    post_gfx = post_soak["graphics_mb"]
+    native_delta = round(post_soak["native_heap_mb"] - pre_soak["native_heap_mb"], 2)
+
+    _record(
+        results,
+        9,
+        "zap-soak-pss-ceiling",
+        post_pss > 0.0 and post_pss <= max_pss_ceiling,
+        f"post_pss={post_pss}MB <= ceiling={max_pss_ceiling}MB [{tier}]"
+        if post_pss > 0.0
+        else f"Failed to parse positive post_pss (got {post_pss}MB) [{tier}]",
+    )
+    _record(
+        results,
+        9,
+        "zap-soak-graphics-ceiling",
+        post_pss > 0.0 and 0.0 <= post_gfx <= max_gfx_ceiling,
+        f"post_graphics={post_gfx}MB <= ceiling={max_gfx_ceiling}MB (post_pss={post_pss}MB) [{tier}]"
+        if post_pss > 0.0
+        else f"Failed to parse positive post_pss (got {post_pss}MB) [{tier}]",
+    )
+    native_ok = pre_pss > 0.0 and post_pss > 0.0 and native_delta <= max_native_growth
+    _record(
+        results,
+        9,
+        "zap-soak-native-heap-growth",
+        native_ok,
+        f"native_delta={native_delta}MB <= max={max_native_growth}MB "
+        f"(pre={pre_soak['native_heap_mb']}MB -> post={post_soak['native_heap_mb']}MB) [{tier}]"
+        if (pre_pss > 0.0 and post_pss > 0.0)
+        else f"Invalid PSS for native delta (pre_pss={pre_pss}MB, post_pss={post_pss}MB) [{tier}]",
+    )
+
+    log_res = client.adb("logcat", "-d", "-v", "time", timeout=25)
+    log_text = log_res.stdout or ""
+    log_file = client.out_dir / "logcat_soak.txt"
+    log_file.write_text(log_text, encoding="utf-8", errors="replace")
+    issues = analyze_logcat(log_text)
+    _record(
+        results,
+        9,
+        "zap-soak-no-crashes",
+        len(issues) == 0,
+        "0 crashes/ANRs/JS errors" if not issues else f"{len(issues)} issue(s): {issues[0]}",
+        artifact=log_file,
+    )
+
+
+def run_phase_10(
+    client: AdbClient,
+    results: list[CheckResult],
+    budget: dict[str, Any] | None = None,
+) -> None:
+    """Settings Memory & Cache Inspector: budgets, governor toggle, and cache purge."""
+    if budget is None:
+        budget = load_memory_budget()
+
+    tier = detect_ram_tier(client, budget)
+    subsystems_cfg = budget.get("subsystems", {}) if budget else {}
+    sqlite_max_mb = float(
+        subsystems_cfg.get("iptvSqliteCatalog", {})
+        .get(tier, {})
+        .get("maxMb", 15.0 if tier == "lowRam" else 25.0)
+    )
+    async_max_bytes = subsystems_cfg.get("asyncStorage", {}).get(tier, {}).get(
+        "maxBytes", 524288 if tier == "lowRam" else 1048576
+    )
+    async_max_mb = round(float(async_max_bytes) / (1024.0 * 1024.0), 2)
+    glide_disk_max_mb = float(
+        subsystems_cfg.get("glideDiskCache", {})
+        .get(tier, {})
+        .get("maxMb", 40.0 if tier == "lowRam" else 80.0)
+    )
+
+    _open_sidebar_tab(client, steps_down=4)  # Settings
+    for _ in range(12):
+        client.key(KEY_UP, wait_s=0.12)
+
+    if client.dry_run:
+        _record(results, 10, "inspector-opened", True, "[dry-run]")
+        _record(results, 10, "inspector-sqlite-catalog-budget", True, "[dry-run]")
+        _record(results, 10, "inspector-asyncstorage-budget", True, "[dry-run]")
+        _record(results, 10, "inspector-glide-disk-budget", True, "[dry-run]")
+        _record(results, 10, "inspector-governor-mode-toggle", True, "[dry-run]")
+        _record(results, 10, "inspector-purge-all-caches", True, "[dry-run]")
+        _record(results, 10, "inspector-back-to-settings", True, "[dry-run]")
+        return
+
+    client.out_dir.mkdir(parents=True, exist_ok=True)
+    set_texts = client.dump_texts()
+    playlist_rows = max(1, count_settings_playlists(set_texts))
+    # Row 0: theme, Row 1: add-playlist, Rows 2..2+playlist_rows-1: playlists,
+    # next: update-settings, next: about, next: memory-inspector => 4 + playlist_rows
+    for _ in range(4 + playlist_rows):
+        client.key(KEY_DOWN, wait_s=0.2)
+    client.key(KEY_CENTER, wait_s=0.8)
+
+    def _poll_inspector_loaded(max_wait_s: float = 6.0) -> list[str]:
+        poll_start = time.monotonic()
+        texts_now: list[str] = []
+        while True:
+            texts_now = client.dump_texts()
+            if contains_any_text(texts_now, ("Budget vs. Live Usage",)):
+                return texts_now
+            still_loading = contains_any_text(texts_now, ("Reading memory snapshot",))
+            if not still_loading and not contains_any_text(
+                texts_now, ("Memory & Cache Inspector",)
+            ):
+                return texts_now
+            if time.monotonic() - poll_start >= max_wait_s:
+                return texts_now
+            time.sleep(0.6)
+
+    insp_texts = _poll_inspector_loaded()
+    if not contains_any_text(insp_texts, ("Memory & Cache Inspector",)):
+        # 1-row recovery in case Settings row count differed by 1
+        client.key(KEY_BACK, wait_s=0.45)
+        client.key(KEY_DOWN, wait_s=0.25)
+        client.key(KEY_CENTER, wait_s=0.8)
+        insp_texts = _poll_inspector_loaded()
+
+    insp_path, img_enforce = client.capture_screen("p10_memory_inspector")
+    opened = contains_any_text(
+        insp_texts, ("Memory & Cache Inspector",)
+    ) and contains_any_text(insp_texts, ("Budget vs. Live Usage",))
+    parsed_top = parse_memory_inspector_texts(insp_texts)
+    _record(
+        results,
+        10,
+        "inspector-opened",
+        opened,
+        f"opened={opened}, tier={parsed_top['pressure_tier']}, "
+        f"events={parsed_top['telemetry_events']}, parsed_bars={len(parsed_top['subsystems'])}",
+        artifact=insp_path,
+    )
+
+    budget_checks = (
+        ("inspector-sqlite-catalog-budget", "IPTV SQLite Catalog", sqlite_max_mb),
+        ("inspector-asyncstorage-budget", "AsyncStorage Preferences", async_max_mb),
+        ("inspector-glide-disk-budget", "Glide Disk Cache", glide_disk_max_mb),
+    )
+
+    # Fail closed before dispatching any mutating D-pad sequences if Inspector did not open
+    if not opened:
+        for check_name, label, _max_mb in budget_checks:
+            _record(
+                results,
+                10,
+                check_name,
+                False,
+                f"Missing '{label}' bar in Inspector UI [{tier}]",
+                artifact=insp_path,
+            )
+        skip_reason = "Skipped: Memory & Cache Inspector did not open (refusing to send mutating keys)"
+        _record(results, 10, "inspector-governor-mode-toggle", False, skip_reason)
+        _record(results, 10, "inspector-purge-all-caches", False, skip_reason)
+        _record(results, 10, "inspector-back-to-settings", False, skip_reason)
+        return
+
+    # Governor mode toggle on Row 0 (top): ENFORCE(0) -> OBSERVE(1) -> OFF(2) -> restore ENFORCE(0)
+    client.key(KEY_RIGHT, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=0.5)  # OBSERVE
+    obs_path, img_observe = client.capture_screen("p10_gov_observe")
+    client.key(KEY_RIGHT, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=0.5)  # OFF
+    off_path, img_off = client.capture_screen("p10_gov_off")
+    client.key(KEY_LEFT, wait_s=0.25)
+    client.key(KEY_LEFT, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=0.45)  # Restore ENFORCE
+    gov_texts = client.dump_texts()
+    in_app_gov = client.foreground_is_app()
+    heading_ok = contains_any_text(gov_texts, ("TvMemoryGovernor Mode",))
+    if img_enforce is not None and img_observe is not None and img_off is not None:
+        moved_obs, stats_obs = compare_focus_movement(img_enforce, img_observe)
+        moved_off, stats_off = compare_focus_movement(img_observe, img_off)
+        visual_ok = moved_obs and moved_off
+        gov_detail = (
+            f"in_app={in_app_gov}, heading={heading_ok}, "
+            f"obs_diff={stats_obs['diff_ratio']}, off_diff={stats_off['diff_ratio']}"
+        )
+    else:
+        visual_ok = False
+        gov_detail = (
+            f"in_app={in_app_gov}, heading={heading_ok}, "
+            "failed to decode governor mode screenshots"
+        )
+    gov_ok = in_app_gov and heading_ok and visual_ok
+    _record(
+        results,
+        10,
+        "inspector-governor-mode-toggle",
+        gov_ok,
+        gov_detail,
+        artifact=off_path or obs_path or insp_path,
+    )
+
+    # Fail closed before dispatching Row 1 scroll or Purge All Caches if app left foreground
+    if not in_app_gov:
+        skip_reason = "Skipped: app no longer in foreground after governor toggle (refusing to send mutating keys)"
+        for check_name, _label, _max_mb in budget_checks:
+            _record(results, 10, check_name, False, skip_reason, artifact=insp_path)
+        _record(results, 10, "inspector-purge-all-caches", False, skip_reason)
+        _record(results, 10, "inspector-back-to-settings", False, skip_reason)
+        return
+
+    # Move down to Row 1 (scrolls bottom bars & Action row into view on 960x540dp TV)
+    client.key(KEY_DOWN, wait_s=0.5)
+    scrolled_texts = client.dump_texts()
+    # Parse each UI dump separately to prevent cross-dump lookahead misattribution
+    parsed_scrolled = parse_memory_inspector_texts(scrolled_texts)
+    parsed_sub = {**parsed_top["subsystems"], **parsed_scrolled["subsystems"]}
+    for check_name, label, max_mb in budget_checks:
+        entry = parsed_sub.get(label)
+        if entry is None:
+            _record(
+                results,
+                10,
+                check_name,
+                False,
+                f"Missing '{label}' bar in Inspector UI [{tier}]",
+                artifact=insp_path,
+            )
+        else:
+            used_mb = entry["used_mb"]
+            ui_budget_mb = entry["budget_mb"]
+            budget_match = math.isclose(ui_budget_mb, max_mb, abs_tol=0.1)
+            passed = 0.0 <= used_mb <= max_mb and budget_match
+            detail = (
+                f"{label}: {used_mb}MB <= budget={max_mb}MB (ui_budget={ui_budget_mb}MB) [{tier}]"
+            )
+            if not budget_match:
+                detail += " [BUDGET MISMATCH]"
+            _record(
+                results,
+                10,
+                check_name,
+                passed,
+                detail,
+                artifact=insp_path,
+            )
+
+    # Purge All Caches: already on Row 1, Col 0 -> TVConfirmModal defaults Cancel(0) -> Right(1) -> Confirm
+    client.key(KEY_CENTER, wait_s=0.5)
+    client.key(KEY_RIGHT, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=1.8)
+    purge_path, _ = client.capture_screen("p10_after_purge", decode=False)
+    post_purge_texts = client.dump_texts()
+    post_parsed = parse_memory_inspector_texts(post_purge_texts)
+    purge_ok = contains_any_text(post_purge_texts, ("Purged successfully",))
+    freed = post_parsed["purge_freed_mb"]
+    _record(
+        results,
+        10,
+        "inspector-purge-all-caches",
+        purge_ok,
+        f"purged={purge_ok}, freed_mb={freed}",
+        artifact=purge_path,
+    )
+
+    # Return to Settings
+    client.key(KEY_BACK, wait_s=0.6)
+    back_ok = client.foreground_is_app()
+    _record(
+        results,
+        10,
+        "inspector-back-to-settings",
+        back_ok,
+        f"foreground_is_app={back_ok}",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Report writer & CLI entry point
 # ---------------------------------------------------------------------------
@@ -2078,8 +2758,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--phases",
-        default="0,1,2,3,4,5,6,7",
-        help="Comma-separated phase numbers 0..7 (default: 0,1,2,3,4,5,6,7).",
+        default="0,1,2,3,4,5,6,7,8,9,10",
+        help="Comma-separated phase numbers 0..10 (default: 0,1,2,3,4,5,6,7,8,9,10).",
+    )
+    parser.add_argument(
+        "--zap-count",
+        type=int,
+        default=DEFAULT_ZAP_COUNT,
+        help=f"Number of channel zaps in Phase 9 soak test (1..30, default: {DEFAULT_ZAP_COUNT}).",
+    )
+    parser.add_argument(
+        "--scroll-steps",
+        type=int,
+        default=DEFAULT_SCROLL_STEPS,
+        help=f"Number of scroll-down steps in Phase 9 large-list test (5..100, default: {DEFAULT_SCROLL_STEPS}).",
     )
     parser.add_argument("--out-dir", help="Directory for screenshots, logs, and reports.")
     parser.add_argument("--adb", help="Explicit path to adb binary.")
@@ -2114,6 +2806,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         host, port = validate_ip_and_port(args.ip, args.port)
         phases = parse_phases(args.phases)
+        zap_count = validate_int_range("--zap-count", args.zap_count, 1, 30)
+        scroll_steps = validate_int_range("--scroll-steps", args.scroll_steps, 5, 100)
     except ValueError as exc:
         parser.error(str(exc))
     serial = format_adb_serial(host, port)
@@ -2155,6 +2849,13 @@ def main(argv: list[str] | None = None) -> int:
         5: run_phase_5,
         6: run_phase_6,
         7: lambda c, r: run_phase_7(c, r, budget=budget),
+        8: lambda c, r: run_phase_8(
+            c, r, budget=budget, upgrade_mode=(not args.clean and args.install)
+        ),
+        9: lambda c, r: run_phase_9(
+            c, r, budget=budget, scroll_steps=scroll_steps, zap_count=zap_count
+        ),
+        10: lambda c, r: run_phase_10(c, r, budget=budget),
     }
     for phase in phases:
         if phase in phase_runners:

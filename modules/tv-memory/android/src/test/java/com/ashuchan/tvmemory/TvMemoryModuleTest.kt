@@ -181,4 +181,43 @@ class TvMemoryModuleTest {
     val nullPurge = module.purgeAllCachesInternal(null)
     assertEquals(true, nullPurge["cleared"])
   }
+
+  @Test
+  fun testGovernorTrimListenerForwardingAndDeduplication() {
+    TvMemoryGovernor.resetForTesting()
+    val module = TvMemoryModule()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val emitted = mutableListOf<Int>()
+    module.trimEventDispatcherForTesting = { level -> emitted.add(level) }
+
+    module.registerGovernorTrimListener()
+    try {
+      // OS onTrimMemory & onLowMemory forward to JS event dispatcher
+      TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+      TvMemoryGovernor.onLowMemory(context)
+      assertEquals(
+        listOf(
+          ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+          ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ),
+        emitted
+      )
+
+      // Manual JS trimMemoryInternal must emit exactly once when listener is registered in ENFORCE mode
+      emitted.clear()
+      assertTrue(module.trimMemoryInternal(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, context))
+      assertEquals(listOf(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL), emitted)
+
+      // Unregistering stops forwarding
+      emitted.clear()
+      module.unregisterGovernorTrimListener()
+      TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+      TvMemoryGovernor.onLowMemory(context)
+      assertTrue(emitted.isEmpty())
+    } finally {
+      module.unregisterGovernorTrimListener()
+      module.trimEventDispatcherForTesting = null
+      TvMemoryGovernor.resetForTesting()
+    }
+  }
 }
