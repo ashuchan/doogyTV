@@ -236,7 +236,7 @@ export default function ChannelsScreen() {
     const subscription = Dimensions.addEventListener("change", ({ window }) => {
       setDimensions(window);
     });
-    return () => subscription.remove();
+    return () => subscription?.remove?.();
   }, []);
 
   // Keep focusedChannel valid when filteredChannels changes (instant 0ms metadata).
@@ -244,11 +244,22 @@ export default function ChannelsScreen() {
     if (filteredChannels.length === 0) {
       setFocusedChannel(null);
       setFocusedChannelIdx(0);
-    } else if (!focusedChannel || !filteredChannels.some((c) => c.id === focusedChannel.id)) {
-      setFocusedChannel(filteredChannels[0]);
-      setFocusedChannelIdx(0);
+    } else {
+      setFocusedChannel((prev) => {
+        if (!prev) {
+          setFocusedChannelIdx(0);
+          return filteredChannels[0];
+        }
+        const foundIdx = filteredChannels.findIndex((c) => c.id === prev.id);
+        if (foundIdx !== -1) {
+          setFocusedChannelIdx(foundIdx);
+          return filteredChannels[foundIdx];
+        }
+        setFocusedChannelIdx(0);
+        return filteredChannels[0];
+      });
     }
-  }, [filteredChannels, focusedChannel]);
+  }, [filteredChannels]);
 
   // Gate IPTV live preview buffering behind a 1000ms dwell timer so fast browsing never buffers.
   // Immediately unload any active preview as soon as focus changes, blurs, or a modal opens.
@@ -618,7 +629,7 @@ export default function ChannelsScreen() {
     const sub = AppState.addEventListener("change", (nextState) => {
       setAppState(nextState);
     });
-    return () => sub.remove();
+    return () => sub?.remove?.();
   }, []);
 
   useEffect(() => {
@@ -868,7 +879,7 @@ export default function ChannelsScreen() {
                 style={styles.jioChannelLogo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy={isTV ? "disk" : "memory-disk"}
+                cachePolicy="memory-disk"
                 recyclingKey={item.id}
                 allowDownscaling={true}
               />
@@ -1129,7 +1140,7 @@ export default function ChannelsScreen() {
                 style={styles.channelLogo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy={isTV ? "disk" : "memory-disk"}
+                cachePolicy="memory-disk"
                 allowDownscaling={true}
                 recyclingKey={item.id}
               />
@@ -1317,7 +1328,7 @@ export default function ChannelsScreen() {
             style={styles.mobileLogo}
             contentFit="contain"
             transition={0}
-            cachePolicy={isTV ? "disk" : "memory-disk"}
+            cachePolicy="memory-disk"
             allowDownscaling={true}
             recyclingKey={item.id}
           />
@@ -1450,7 +1461,7 @@ export default function ChannelsScreen() {
                       style={styles.jioHeroLogo}
                       contentFit="contain"
                       transition={0}
-                      cachePolicy={isTV ? "disk" : "memory-disk"}
+                      cachePolicy="memory-disk"
                       recyclingKey={focusedJioChannel.id}
                       allowDownscaling={true}
                     />
@@ -1579,7 +1590,7 @@ export default function ChannelsScreen() {
                   maxToRenderPerBatch={8}
                   windowSize={5}
                   updateCellsBatchingPeriod={50}
-                  removeClippedSubviews={Platform.OS === "android"}
+                  removeClippedSubviews={false}
                   getItemLayout={(_data, index) => ({
                     length: JIO_CHANNEL_ITEM_HEIGHT,
                     offset: JIO_CHANNEL_ITEM_HEIGHT * index,
@@ -1635,6 +1646,16 @@ export default function ChannelsScreen() {
     );
   }
 
+  const categoriesExtraData = useMemo(
+    () => `${focusedCategoryIdx}:${selectedCategory ?? ""}:${selectedGroupId ?? ""}:${activeColumn}:${activeZone}`,
+    [focusedCategoryIdx, selectedCategory, selectedGroupId, activeColumn, activeZone]
+  );
+
+  const channelsExtraData = useMemo(
+    () => `${focusedChannelIdx}:${focusedChannel?.id ?? ""}:${activeColumn}:${activeZone}`,
+    [focusedChannelIdx, focusedChannel?.id, activeColumn, activeZone]
+  );
+
   // TIVIMATE SPLIT LAYOUT FOR TV/LANDSCAPE (Proportional for Fire TV 960x540 dp)
   if (isTivimateLayout) {
     return (
@@ -1648,11 +1669,11 @@ export default function ChannelsScreen() {
             <FlatList
               ref={categoriesFlatListRef}
               data={allCategoriesList}
-              extraData={{ focusedCategoryIdx, selectedCategory, selectedGroupId, activeColumn, activeZone }}
+              extraData={categoriesExtraData}
               keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
-              removeClippedSubviews={Platform.OS === "android"}
+              removeClippedSubviews={false}
               initialNumToRender={12}
               maxToRenderPerBatch={8}
               windowSize={5}
@@ -1711,7 +1732,7 @@ export default function ChannelsScreen() {
                             style={styles.previewPlaceholderLogo}
                             contentFit="contain"
                             transition={0}
-                            cachePolicy="disk"
+                            cachePolicy="memory-disk"
                             allowDownscaling={true}
                             recyclingKey={focusedChannel.id}
                           />
@@ -1735,7 +1756,7 @@ export default function ChannelsScreen() {
                           style={styles.detailsLogo}
                           contentFit="contain"
                           transition={0}
-                          cachePolicy={isTV ? "disk" : "memory-disk"}
+                          cachePolicy="memory-disk"
                           allowDownscaling={true}
                           recyclingKey={focusedChannel.id}
                         />
@@ -1769,7 +1790,7 @@ export default function ChannelsScreen() {
               <FlatList
                 ref={channelsFlatListRef}
                 data={filteredChannels}
-                extraData={{ focusedChannelIdx, focusedChannelId: focusedChannel?.id, activeColumn, activeZone }}
+                extraData={channelsExtraData}
                 keyExtractor={(item) => item.id}
                 renderItem={renderTivimateChannelItem}
                 ListEmptyComponent={
@@ -1782,7 +1803,7 @@ export default function ChannelsScreen() {
                   </View>
                 }
                 showsVerticalScrollIndicator={true}
-                removeClippedSubviews={Platform.OS === "android"}
+                removeClippedSubviews={false}
                 initialNumToRender={10}
                 maxToRenderPerBatch={8}
                 windowSize={5}

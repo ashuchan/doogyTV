@@ -807,6 +807,7 @@ class EndToEndRunnerTests(unittest.TestCase):
         capture_toggle = {"n": 0}
         cat_idx = {"n": 0}
         phase_dumps = [
+            '<node text="Press any button to skip"/><node text="DoggyTV"/>',
             '<node text="Featured Channels"/>',
             '<node text="Home"/><node text="Channels"/><node text="Search"/><node text="Favorites"/><node text="Settings"/>',
             '<node text="All Channels"/>',
@@ -880,6 +881,28 @@ class EndToEndRunnerTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "gfxinfo.txt").is_file())
             home_diff = next(c for c in payload["checks"] if c["name"] == "home-dpad-focus-movement")
             self.assertGreater(json.loads(home_diff["detail"])["centroid_shift_px"], 20.0)
+
+    def test_run_phase_1_splash_dump_texts_check(self) -> None:
+        client = mock.MagicMock()
+        client.dry_run = False
+        client.start_app.return_value = (True, "OK")
+        dark_img = e2e.decode_png(_make_png(2, 2, [[(10, 10, 10), (10, 10, 10)], [(10, 10, 10), (10, 10, 10)]], color_type=2))
+        client.capture_screen.side_effect = [
+            ("p1_splash.png", dark_img),
+            ("p1_after_skip.png", None),
+        ]
+        client.dump_texts.side_effect = [
+            ["Press any button to skip", "DoggyTV"],
+            ["Featured Channels", "Home"],
+        ]
+        results: list[e2e.CheckResult] = []
+        e2e.run_phase_1(client, results)
+        check_names = [r.name for r in results]
+        self.assertIn("splash-dark-background", check_names)
+        self.assertIn("splash-dump-texts", check_names)
+        self.assertIn("splash-instant-skip-to-home", check_names)
+        splash_text_check = next(r for r in results if r.name == "splash-dump-texts")
+        self.assertTrue(splash_text_check.passed)
 
     def test_load_memory_budget(self) -> None:
         budget = e2e.load_memory_budget()

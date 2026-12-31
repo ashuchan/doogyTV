@@ -1261,6 +1261,19 @@ def run_phase_1(client: AdbClient, results: list[CheckResult]) -> None:
     else:
         _record(results, 1, "splash-dark-background", False, "Unable to decode splash PNG")
 
+    splash_texts = client.dump_texts()
+    splash_texts_ok = client.dry_run or contains_any_text(
+        splash_texts, ("Press any button to skip", "doggytv", "DoggyTV", "skip")
+    )
+    _record(
+        results,
+        1,
+        "splash-dump-texts",
+        splash_texts_ok,
+        f"texts={splash_texts}" if not client.dry_run else "[dry-run]",
+        artifact=splash_path,
+    )
+
     # Instant skip on DPAD_CENTER even while playlists may still be loading
     client.key(KEY_CENTER, wait_s=1.0)
     home_path, _ = client.capture_screen("p1_after_skip", decode=False)

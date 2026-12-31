@@ -41,7 +41,7 @@ interface FocusAnimatedContainerProps {
   children: React.ReactNode;
 }
 
-function FocusAnimatedContainer({
+const FocusAnimatedContainer = React.memo(function FocusAnimatedContainer({
   isFocused,
   style,
   focusedStyle,
@@ -67,9 +67,17 @@ function FocusAnimatedContainer({
     }).start();
   }, [isFocused, scaleAnim]);
 
-  const animatedContainerStyle = {
-    transform: [{ scale: scaleAnim }],
-  };
+  const animatedContainerStyle = React.useMemo(
+    () => ({
+      transform: [{ scale: scaleAnim }],
+    }),
+    [scaleAnim]
+  );
+
+  const activeBorderStyle = React.useMemo(
+    () => ({ borderColor: focusBorderColor }),
+    [focusBorderColor]
+  );
 
   return (
     <Animated.View
@@ -79,7 +87,7 @@ function FocusAnimatedContainer({
         style,
         animatedContainerStyle,
         isFocused && styles.activeFocusedContainer,
-        isFocused && { borderColor: focusBorderColor },
+        isFocused && activeBorderStyle,
         isFocused && focusedStyle,
         disabled && { opacity: 0.5 },
       ]}
@@ -87,7 +95,7 @@ function FocusAnimatedContainer({
       {children}
     </Animated.View>
   );
-}
+});
 
 function splitFlexStyle(style: StyleProp<ViewStyle>): {
   outerFlexStyle?: ViewStyle;
@@ -178,7 +186,7 @@ export const TVFocusable = React.forwardRef<any, TVFocusableProps>(
     };
 
     const isTV = isTVDevice() || isGoogleTV();
-    const { outerFlexStyle, innerStyle } = splitFlexStyle(style);
+    const { outerFlexStyle, innerStyle } = React.useMemo(() => splitFlexStyle(style), [style]);
 
     // Sync DOM focus on web when spatial focus moves.
     // On native Android TV, D-pad events are owned by the JS Focus Scope engine

@@ -13,6 +13,7 @@ import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { isTVDevice, isGoogleTV } from "@/utils/tv-utils";
 import { ModalPortalProvider } from "@/components/TVModalContainer";
+import { tvMemory } from "@/modules/tv-memory/src";
 
 if (typeof global === "undefined") {
   (globalThis as any).global = globalThis;
@@ -120,7 +121,7 @@ export default function RootLayout() {
       }
     });
     return () => {
-      sub.remove();
+      sub?.remove?.();
     };
   }, []);
 
@@ -155,7 +156,21 @@ export default function RootLayout() {
   }, [unloadIntroVideo]);
 
   const isTV = isTVDevice() || isGoogleTV();
+  const isLowRamStore = useJioTVStore((s) => s.isLowRamDevice);
+  const isLowRamTV =
+    isTV &&
+    (Boolean(isLowRamStore) ||
+      Boolean(tvMemory?.getCapabilities?.()?.isLowRamDevice));
   const showIntroActive = !skipped && (!videoFinished || !dataLoaded);
+
+  // Low-RAM cold-boot splash: bypass 2.6 MB intro.mp4 on low-RAM TVs (<= 1.6 GB) with 3500ms static dark splash
+  useEffect(() => {
+    if (!isLowRamTV || videoFinished || skipped) return undefined;
+    const timer = setTimeout(() => {
+      setVideoFinished(true);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [isLowRamTV, videoFinished, skipped]);
 
   // Release intro MediaCodec decoder immediately when splash closes or unmounts
   useEffect(() => {
@@ -204,7 +219,17 @@ export default function RootLayout() {
                 style={styles.introContainer}
                 onPress={skipIntro}
               >
-                {Platform.OS === "web" ? (
+                {isLowRamTV ? (
+                  <View style={styles.staticSplashContent}>
+                    <Image
+                      source={require("@/assets/images/icon.png")}
+                      style={styles.staticSplashIcon}
+                      cachePolicy="memory-disk"
+                      contentFit="contain"
+                    />
+                    <Text style={styles.staticSplashTitle}>DoggyTV</Text>
+                  </View>
+                ) : Platform.OS === "web" ? (
                   <video
                     src={introVideoAsset}
                     autoPlay
@@ -283,6 +308,21 @@ const styles = StyleSheet.create({
     color: "#F3EFEA",
     fontSize: 14,
     fontWeight: "600",
+  },
+  staticSplashContent: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  staticSplashIcon: {
+    width: 120,
+    height: 120,
+    marginBottom: 20,
+  },
+  staticSplashTitle: {
+    fontSize: 28,
+    fontWeight: "700",
+    color: "#F3EFEA",
+    letterSpacing: 1.5,
   },
 });
 

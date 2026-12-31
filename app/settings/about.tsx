@@ -123,6 +123,7 @@ export default function AboutScreen() {
               styles.logo,
               (isTV || isLarge) && { width: 104, height: 104, borderRadius: 26 },
             ]}
+            cachePolicy="memory-disk"
           />
           <Text style={[styles.appName, { color: colors.text, fontSize: isTV || isLarge ? 30 : 24 }]}>
             doggyTV
@@ -149,6 +150,7 @@ export default function AboutScreen() {
               styles.developerImage,
               (isTV || isLarge) && { width: 92, height: 92, borderRadius: 46 },
             ]}
+            cachePolicy="memory-disk"
           />
 
           <View style={styles.developerInfo}>

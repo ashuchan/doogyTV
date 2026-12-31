@@ -1063,7 +1063,7 @@ export default function PlayerScreen() {
                 style={styles.guideItemLogo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy={isTV ? "disk" : "memory-disk"}
+                cachePolicy="memory-disk"
                 allowDownscaling={true}
                 recyclingKey={item.id}
               />
@@ -1323,6 +1323,7 @@ export default function PlayerScreen() {
                       source={{ uri: channel.logo }}
                       style={styles.hudLogo}
                       contentFit="contain"
+                      cachePolicy="memory-disk"
                       allowDownscaling={true}
                     />
                   )}
@@ -1475,7 +1476,7 @@ export default function PlayerScreen() {
               initialNumToRender={12}
               maxToRenderPerBatch={10}
               windowSize={5}
-              removeClippedSubviews={Platform.OS === "android"}
+              removeClippedSubviews={false}
               getItemLayout={(_data, index) => ({
                 length: GUIDE_ITEM_HEIGHT,
                 offset: GUIDE_ITEM_HEIGHT * index,

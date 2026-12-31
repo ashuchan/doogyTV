@@ -109,8 +109,9 @@ export default function HomeScreen() {
   const activeZone = useTVNavigationStore((s) => s.activeZone);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
-  const savedHomeFocus = useTVNavigationStore((s) => s.screenFocusMemory.home);
+  const initialHomeFocus = useMemo(() => useTVNavigationStore.getState().screenFocusMemory.home, []);
   const setScreenFocus = useTVNavigationStore((s) => s.setScreenFocus);
+  const spotlightDwellTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const [selectedGenre, setSelectedGenre] = useState<string>("All");
@@ -383,10 +384,7 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              scrollHorizontalList(continueListRef, col, itemStep);
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
+            onFocusCol: (col) => scrollHorizontalList(continueListRef, col, itemStep),
           });
           break;
         case "groups":
@@ -403,10 +401,7 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              scrollHorizontalList(featuredListRef, col, itemStep);
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
+            onFocusCol: (col) => scrollHorizontalList(featuredListRef, col, itemStep),
           });
           break;
         case "genres":
@@ -423,9 +418,6 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
           });
           break;
       }
@@ -478,12 +470,20 @@ export default function HomeScreen() {
   }, []);
 
   const initialRow =
-    savedHomeFocus !== undefined
-      ? savedHomeFocus.row
+    initialHomeFocus !== undefined
+      ? initialHomeFocus.row
       : shelves.length > 0
       ? 1
       : 0;
-  const initialCol = savedHomeFocus?.col ?? 0;
+  const initialCol = initialHomeFocus?.col ?? 0;
+
+  useEffect(() => {
+    return () => {
+      if (spotlightDwellTimerRef.current) {
+        clearTimeout(spotlightDwellTimerRef.current);
+      }
+    };
+  }, []);
 
   const { focusedRow, focusedCol } = useSpatialNavigation({
     enabled: isScreenFocused && !isAnyModalOpen,
@@ -492,14 +492,19 @@ export default function HomeScreen() {
     initialCol,
     onFocusChange: (row, col) => {
       setScreenFocus("home", row, col);
-      const shelf = shelves.find((s) => s.rowIdx === row);
-      if (
-        shelf &&
-        (shelf.type === "continue" || shelf.type === "featured" || shelf.type === "category")
-      ) {
-        const nextCh = shelf.channels[col];
-        if (nextCh) setSpotlightChannel(nextCh);
+      if (spotlightDwellTimerRef.current) {
+        clearTimeout(spotlightDwellTimerRef.current);
       }
+      spotlightDwellTimerRef.current = setTimeout(() => {
+        const shelf = shelves.find((s) => s.rowIdx === row);
+        if (
+          shelf &&
+          (shelf.type === "continue" || shelf.type === "featured" || shelf.type === "category")
+        ) {
+          const nextCh = shelf.channels[col];
+          if (nextCh) setSpotlightChannel(nextCh);
+        }
+      }, 250);
     },
     onScrollToRow: handleScrollToRow,
     onNavigateToSidebar: () => {
@@ -766,8 +771,8 @@ export default function HomeScreen() {
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
                 maxToRenderPerBatch={5}
-                windowSize={3}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   continueListRef.current?.scrollToOffset({
@@ -798,7 +803,8 @@ export default function HomeScreen() {
                 keyExtractor={(g) => g.id}
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: groupStep, offset: groupStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   groupsListRef.current?.scrollToOffset({
@@ -827,8 +833,8 @@ export default function HomeScreen() {
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
                 maxToRenderPerBatch={5}
-                windowSize={3}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   featuredListRef.current?.scrollToOffset({
@@ -989,8 +995,8 @@ export default function HomeScreen() {
         ListFooterComponent={hasChannels ? <Footer /> : null}
         initialNumToRender={3}
         maxToRenderPerBatch={2}
-        windowSize={3}
-        removeClippedSubviews={Platform.OS === "android"}
+        windowSize={5}
+        removeClippedSubviews={false}
         onScrollToIndexFailed={({ index }) => {
           mainListRef.current?.scrollToOffset({
             offset: Math.max(0, index * 185),

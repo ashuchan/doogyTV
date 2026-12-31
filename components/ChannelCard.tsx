@@ -79,7 +79,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
     };
 
     const logoPlateColor = colors.logoPlate || "#1E212C";
-    const imageCachePolicy = isTV ? "disk" : "memory-disk";
+    const imageCachePolicy = "memory-disk";
     const showLiveDot = channel.isLive !== false;
 
     if (isTV) {
@@ -111,7 +111,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
                 style={styles.logo}
                 contentFit="contain"
                 transition={0}
-                cachePolicy={imageCachePolicy}
+                cachePolicy="memory-disk"
                 allowDownscaling={true}
                 recyclingKey={channel.id}
                 onError={() => setLogoFailed(true)}
@@ -237,7 +237,7 @@ const ChannelCardInner = React.forwardRef<any, ChannelCardProps>(
               style={styles.logo}
               contentFit="contain"
               transition={0}
-              cachePolicy={imageCachePolicy}
+              cachePolicy="memory-disk"
               allowDownscaling={true}
               recyclingKey={channel.id}
               onError={() => setLogoFailed(true)}
