@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import e2e_firetv as e2e  # noqa: E402
+import e2e_firetv as e2e
 
 
 def _chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -880,6 +880,19 @@ class EndToEndRunnerTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "gfxinfo.txt").is_file())
             home_diff = next(c for c in payload["checks"] if c["name"] == "home-dpad-focus-movement")
             self.assertGreater(json.loads(home_diff["detail"])["centroid_shift_px"], 20.0)
+
+    def test_load_memory_budget(self) -> None:
+        budget = e2e.load_memory_budget()
+        self.assertIsNotNone(budget)
+        assert budget is not None
+        self.assertIn("subsystems", budget)
+        self.assertIn("processPss", budget["subsystems"])
+        self.assertEqual(budget["subsystems"]["processPss"]["lowRam"]["targetMb"], 210)
+        self.assertEqual(budget["subsystems"]["processPss"]["standard"]["targetMb"], 300)
+
+        # Missing path fallback
+        missing = e2e.load_memory_budget(Path("/nonexistent/budget.json"))
+        self.assertIsNone(missing)
 
 
 if __name__ == "__main__":

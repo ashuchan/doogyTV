@@ -25,3 +25,19 @@
 -keep class com.ashuchan.jiotv.JioLoadErrorHandlingPolicy { *; }
 -keep class com.ashuchan.jiotv.JioHttpDataSource { *; }
 # END JIOTV_KEEP
+
+# BEGIN TV_MEMORY_KEEP
+# Keep Glide AppGlideModule and generated Glide classes
+-keep public class com.ashuchan.doggytv.DoggyTvAppGlideModule { *; }
+-keep public class * extends com.bumptech.glide.module.AppGlideModule { *; }
+-keep class com.bumptech.glide.GeneratedAppGlideModuleImpl { *; }
+-keep public class * implements com.bumptech.glide.module.GlideModule { *; }
+
+# Keep TvMemory module classes and registry
+-keep class com.ashuchan.tvmemory.** { *; }
+-keepclasseswithmembers class com.ashuchan.tvmemory.** { *; }
+
+# Keep Glide annotations and enum values for DecodeFormat
+-keepattributes *Annotation*
+-keepclassmembers enum com.bumptech.glide.load.DecodeFormat { *; }
+# END TV_MEMORY_KEEP
