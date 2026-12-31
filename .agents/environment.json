@@ -1,3 +1,3 @@
 {
-  "install": "npm ci --no-audit --no-fund && chmod +x android/gradlew && ./android/gradlew -p android --no-daemon projects :jiotv-player:testDebugUnitTest --tests com.ashuchan.jiotv.JioTVCacheDbTest.autoVacuumIncrementalConfiguredInNoBackupFilesDir"
+  "install": "npm ci --no-audit --no-fund && mkdir -p \"$HOME/.gradle/init.d\" && cp .agents/gradle/maven-central-mirror.init.gradle \"$HOME/.gradle/init.d/maven-central-mirror.gradle\" && chmod +x android/gradlew && ./android/gradlew -p android --no-daemon projects :jiotv-player:testDebugUnitTest --tests com.ashuchan.jiotv.JioTVCacheDbTest.autoVacuumIncrementalConfiguredInNoBackupFilesDir"
 }
