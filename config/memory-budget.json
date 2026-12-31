@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "description": "DoggyTV Memory & Performance Budget Contract (Option 3B Hybrid)",
+  "thresholds": {
+    "lowRamTotalMemBytesCeiling": 1717986918,
+    "lowRamTotalMemMbCeiling": 1600
+  },
+  "subsystems": {
+    "processPss": {
+      "lowRam": {
+        "targetMb": 210,
+        "maxCeilingMb": 260,
+        "osCeilingMb": 280
+      },
+      "standard": {
+        "targetMb": 300,
+        "maxCeilingMb": 360,
+        "osCeilingMb": 384
+      }
+    },
+    "anonSwap": {
+      "lowRam": {
+        "targetMb": 120,
+        "maxCeilingMb": 160
+      },
+      "standard": {
+        "targetMb": 180,
+        "maxCeilingMb": 220
+      }
+    },
+    "graphicsMemory": {
+      "lowRam": {
+        "targetMb": 35,
+        "maxCeilingMb": 40
+      },
+      "standard": {
+        "targetMb": 48,
+        "maxCeilingMb": 64
+      }
+    },
+    "glideRam": {
+      "lowRam": {
+        "memoryCacheMb": 16,
+        "bitmapPoolMb": 8,
+        "totalMb": 24
+      },
+      "standard": {
+        "memoryCacheMb": 32,
+        "bitmapPoolMb": 16,
+        "totalMb": 48
+      }
+    },
+    "glideDiskCache": {
+      "lowRam": {
+        "maxMb": 40,
+        "directory": "image_manager_disk_cache"
+      },
+      "standard": {
+        "maxMb": 80,
+        "directory": "image_manager_disk_cache"
+      }
+    },
+    "iptvSqliteCatalog": {
+      "lowRam": {
+        "maxMb": 15,
+        "autoVacuum": "INCREMENTAL",
+        "walMode": true
+      },
+      "standard": {
+        "maxMb": 25,
+        "autoVacuum": "INCREMENTAL",
+        "walMode": true
+      }
+    },
+    "jiotvSqliteCatalog": {
+      "lowRam": {
+        "maxMb": 25,
+        "epgRetentionHours": 24
+      },
+      "standard": {
+        "maxMb": 25,
+        "epgRetentionHours": 48
+      }
+    },
+    "asyncStorage": {
+      "lowRam": {
+        "maxKb": 512,
+        "maxBytes": 524288
+      },
+      "standard": {
+        "maxKb": 1024,
+        "maxBytes": 1048576
+      }
+    },
+    "tokenCoordinator": {
+      "lowRam": {
+        "maxEntries": 64
+      },
+      "standard": {
+        "maxEntries": 64
+      }
+    },
+    "jioTvMedia3Buffer": {
+      "lowRam": {
+        "minBufferMs": 4000,
+        "maxBufferMs": 12000,
+        "bufferForPlaybackMs": 1000,
+        "bufferForPlaybackAfterRebufferMs": 2000,
+        "backBufferMs": 0,
+        "targetBufferBytes": 12582912,
+        "enableLivePreviews": false
+      },
+      "standard": {
+        "minBufferMs": 5000,
+        "maxBufferMs": 20000,
+        "bufferForPlaybackMs": 1500,
+        "bufferForPlaybackAfterRebufferMs": 3000,
+        "backBufferMs": 5000,
+        "targetBufferBytes": 20971520,
+        "enableLivePreviews": true
+      }
+    },
+    "flatList": {
+      "lowRam": {
+        "windowSize": 5,
+        "removeClippedSubviews": false,
+        "maxToRenderPerBatch": 5,
+        "initialNumToRender": 6,
+        "updateCellsBatchingPeriod": 50,
+        "cachePolicy": "memory-disk"
+      },
+      "standard": {
+        "windowSize": 7,
+        "removeClippedSubviews": false,
+        "maxToRenderPerBatch": 8,
+        "initialNumToRender": 8,
+        "updateCellsBatchingPeriod": 50,
+        "cachePolicy": "memory-disk"
+      }
+    },
+    "imagePolicy": {
+      "cachePolicy": "memory-disk",
+      "format": "ARGB_8888"
+    },
+    "performanceTargets": {
+      "lowRam": {
+        "maxJankPercent": 15.0,
+        "p95FrameTimeMs": 24.0,
+        "coldBootSplashCeilingMs": 3500,
+        "bypassIntroVideo": true
+      },
+      "standard": {
+        "maxJankPercent": 10.0,
+        "p95FrameTimeMs": 16.6,
+        "coldBootSplashCeilingMs": 3500,
+        "bypassIntroVideo": false
+      }
+    }
+  }
+}

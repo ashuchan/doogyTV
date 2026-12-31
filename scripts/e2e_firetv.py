@@ -41,6 +41,18 @@ MERGED_MANIFEST_REPORT_PATH = Path(
     "android/app/build/outputs/logs/manifest-merger-release-report.txt"
 )
 REMOTE_UI_DUMP = "/sdcard/doggytv_e2e.xml"
+MEMORY_BUDGET_PATH = Path("config/memory-budget.json")
+
+
+def load_memory_budget(path: Path = MEMORY_BUDGET_PATH) -> dict[str, Any] | None:
+    """Loads memory and performance budget contract if present."""
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        print(f"[WARN] Failed to load memory budget from {path}: {exc}")
+        return None
 
 # Android KeyEvents
 KEY_UP = 19

@@ -46,7 +46,8 @@
     "plugins": [
       "expo-router",
       "expo-asset",
-      "./plugins/with-jiotv"
+      "./plugins/with-jiotv",
+      "./plugins/with-tv-memory"
     ],
     "experiments": {
       "typedRoutes": true
