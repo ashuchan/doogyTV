@@ -231,7 +231,7 @@ describe("Store Tests", () => {
         removePlaylist: jest.fn(),
         resetToDefaultPlaylist: jest.fn(),
         fetchPlaylists: jest.fn(),
-      }) as { playlists: Array<{ id: string; channels: unknown[]; lastUpdated: number }> };
+      } as any) as { playlists: Array<{ id: string; channels: unknown[]; lastUpdated: number }> };
 
       expect(result.playlists[0]).toEqual({
         id: "remote",

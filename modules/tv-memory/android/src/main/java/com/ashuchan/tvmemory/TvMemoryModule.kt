@@ -168,6 +168,24 @@ class TvMemoryModule : Module() {
       )
     }
 
+    Function("catalogGetChannel") { channelId: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+        ?: return@Function null
+      getDb(context).getChannel(channelId)
+    }
+
+    Function("catalogGetChannelsByIds") { channelIds: List<String> ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+        ?: return@Function emptyList<Map<String, Any?>>()
+      getDb(context).getChannelsByIds(channelIds)
+    }
+
+    Function("catalogGetCategories") { playlistId: String? ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+        ?: return@Function emptyList<String>()
+      getDb(context).getCategories(playlistId)
+    }
+
     // --- On-Demand Stream URL Decryption ---
 
     Function("catalogGetDecryptedStreamUrl") { channelId: String ->

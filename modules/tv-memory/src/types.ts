@@ -211,6 +211,9 @@ export interface TvMemoryAdapter {
   catalogDeletePlaylist(playlistId: string): Promise<boolean>;
 
   catalogGetChannelsPaged(options?: CatalogPagedOptions): Promise<CatalogPage<CatalogChannelSummary>>;
+  catalogGetChannel(channelId: string): Promise<CatalogChannelSummary | null>;
+  catalogGetChannelsByIds(channelIds: string[]): Promise<CatalogChannelSummary[]>;
+  catalogGetCategories(playlistId?: string): Promise<string[]>;
   catalogSearchChannels(query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]>;
   catalogGetDecryptedStreamUrl(channelId: string): Promise<string | null>;
 
@@ -249,6 +252,9 @@ export interface TvMemoryNativeBinding {
   catalogDeletePlaylist?(playlistId: string): boolean;
 
   catalogGetChannelsPaged?(playlistId: string | null, category: string | null, cursorSortOrder: number | null, cursorId: string | null, limit: number | null): CatalogPage<CatalogChannelSummary>;
+  catalogGetChannel?(channelId: string): CatalogChannelSummary | null;
+  catalogGetChannelsByIds?(channelIds: string[]): CatalogChannelSummary[];
+  catalogGetCategories?(playlistId: string | null): string[];
   catalogSearchChannels?(query: string, limit: number | null, offset: number | null): CatalogChannelSummary[];
   catalogGetDecryptedStreamUrl?(channelId: string): string | null;
 

@@ -1,48 +1,59 @@
 import { create } from "zustand";
-import { persist, createJSONStorage } from "zustand/middleware";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { catalogDb } from "@/services/catalog-db";
+import type { CatalogRecentlyWatchedItem } from "@/modules/tv-memory";
 
-interface RecentlyWatchedState {
+export interface RecentlyWatchedState {
   recentlyWatched: string[];
-  addToRecentlyWatched: (channelId: string) => void;
+  recentItems: CatalogRecentlyWatchedItem[];
+  addToRecentlyWatched: (
+    channelId: string,
+    metadata?: { name?: string; logo?: string | null; source?: "iptv" | "jiotv" }
+  ) => void;
   clearRecentlyWatched: () => void;
+  syncFromDb: () => Promise<void>;
 }
 
 const MAX_RECENT_ITEMS = 10;
 
-export const useRecentlyWatchedStore = create<RecentlyWatchedState>()(
-  persist(
-    (set) => ({
-      recentlyWatched: [],
-      
-      addToRecentlyWatched: (channelId) => {
-        set((state) => {
-          // Remove the channel if it already exists in the list
-          const filtered = state.recentlyWatched.filter((id) => id !== channelId);
-          
-          // Add the channel to the beginning of the list
-          const updated = [channelId, ...filtered];
-          
-          // Limit the list to MAX_RECENT_ITEMS
-          if (updated.length > MAX_RECENT_ITEMS) {
-            return {
-              recentlyWatched: updated.slice(0, MAX_RECENT_ITEMS),
-            };
-          }
-          
-          return {
-            recentlyWatched: updated,
-          };
-        });
-      },
-      
-      clearRecentlyWatched: () => {
-        set({ recentlyWatched: [] });
-      },
-    }),
-    {
-      name: "doggytv-recently-watched",
-      storage: createJSONStorage(() => AsyncStorage),
+export const useRecentlyWatchedStore = create<RecentlyWatchedState>()((set, get) => ({
+  recentlyWatched: [],
+  recentItems: [],
+
+  addToRecentlyWatched: (channelId, metadata) => {
+    set((state) => {
+      // Remove channel if it already exists
+      const filtered = state.recentlyWatched.filter((id) => id !== channelId);
+      const updated = [channelId, ...filtered].slice(0, MAX_RECENT_ITEMS);
+      return { recentlyWatched: updated };
+    });
+
+    const source = metadata?.source ?? (channelId.startsWith("jiotv:") ? "jiotv" : "iptv");
+    catalogDb
+      .recordRecentlyWatched(channelId, source, metadata?.name ?? channelId, metadata?.logo ?? null)
+      .catch((err) => console.error("[RecentlyWatched] Failed to record:", err));
+  },
+
+  clearRecentlyWatched: () => {
+    set({ recentlyWatched: [], recentItems: [] });
+    catalogDb.clearRecentlyWatched().catch((err) =>
+      console.error("[RecentlyWatched] Failed to clear:", err)
+    );
+  },
+
+  syncFromDb: async () => {
+    try {
+      const items = await catalogDb.getRecentlyWatched(MAX_RECENT_ITEMS);
+      set({
+        recentItems: items,
+        recentlyWatched: items.map((i) => i.channelId),
+      });
+    } catch (e) {
+      console.error("[RecentlyWatched] Failed to sync from DB:", e);
     }
-  )
-);
+  },
+}));
+
+// Auto-sync on catalogDb hydration
+catalogDb.onHydrated(() => {
+  useRecentlyWatchedStore.getState().syncFromDb().catch(console.error);
+});

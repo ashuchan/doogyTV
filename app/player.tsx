@@ -21,6 +21,8 @@ import {
 import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
 import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
 import { parseChannelCategories } from "@/utils/category-utils";
+import { catalogDb } from "@/services/catalog-db";
+import { Channel } from "@/types/channel";
 import {
   ArrowLeft,
   FolderPlus,
@@ -171,13 +173,74 @@ export default function PlayerScreen() {
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
   const playlistIndex = useMemo(() => getPlaylistIndex(safePlaylists), [safePlaylists]);
 
+  const [dbChannel, setDbChannel] = useState<Channel | null>(null);
+  const [decryptedStreamUrl, setDecryptedStreamUrl] = useState<string | null>(null);
+  const [dbCategoryChannels, setDbCategoryChannels] = useState<Channel[]>([]);
+
+  useEffect(() => {
+    if (!currentChannelId || isJioTV) {
+      setDbChannel(null);
+      setDecryptedStreamUrl(null);
+      return;
+    }
+    let cancelled = false;
+
+    // Check in-memory channels first
+    const inMem = playlistIndex.channelById.get(currentChannelId);
+    if (inMem) {
+      setDbChannel(inMem);
+      if (inMem.url && inMem.url.length > 0) {
+        setDecryptedStreamUrl(inMem.url);
+      }
+    } else {
+      catalogDb.getChannel(currentChannelId).then((ch) => {
+        if (!cancelled && ch) setDbChannel(ch);
+      }).catch(console.error);
+
+      catalogDb.getDecryptedStreamUrl(currentChannelId).then((url) => {
+        if (!cancelled && url) setDecryptedStreamUrl(url);
+      }).catch(console.error);
+    }
+
+    return () => {
+      cancelled = true;
+      setDecryptedStreamUrl(null); // Wipe immediately on zap or unmount
+    };
+  }, [currentChannelId, isJioTV, playlistIndex]);
+
   const channel = useMemo(() => {
     if (!currentChannelId) return undefined;
     if (isJioTV) {
       return jioChannelById[currentChannelId];
     }
-    return playlistIndex.channelById.get(currentChannelId);
-  }, [isJioTV, jioChannelById, playlistIndex, currentChannelId]);
+    return playlistIndex.channelById.get(currentChannelId) ?? dbChannel ?? undefined;
+  }, [isJioTV, jioChannelById, playlistIndex, currentChannelId, dbChannel]);
+
+  const activeStreamUrl = useMemo(() => {
+    if (isJioTV) return "";
+    return decryptedStreamUrl || channel?.url || "";
+  }, [isJioTV, decryptedStreamUrl, channel?.url]);
+
+  useEffect(() => {
+    if (!channel || isJioTV) return;
+    let cancelled = false;
+    const primaryCategory = parseChannelCategories(channel.category)[0];
+    const inMem = primaryCategory ? playlistIndex.channelsByCategory[primaryCategory] : [];
+    if (inMem && inMem.length > 0) {
+      setDbCategoryChannels(inMem);
+      return;
+    }
+
+    catalogDb.getCachedChannelsPaged({ category: primaryCategory ?? undefined, limit: 60 }).then((res) => {
+      if (!cancelled && res.channels.length > 0) {
+        setDbCategoryChannels(res.channels);
+      }
+    }).catch(console.error);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [channel, isJioTV, playlistIndex]);
 
   const categoryChannels = useMemo(() => {
     if (!channel) return [];
@@ -187,10 +250,13 @@ export default function PlayerScreen() {
     }
     const primaryCategory = parseChannelCategories(channel.category)[0];
     if (!primaryCategory) {
-      return playlistIndex.allChannels.filter((c) => c.category === channel.category);
+      const inMem = playlistIndex.allChannels.filter((c) => c.category === channel.category);
+      return inMem.length > 0 ? inMem : dbCategoryChannels;
     }
-    return playlistIndex.channelsByCategory[primaryCategory] ?? [];
-  }, [isJioTV, jioCatalog, playlistIndex, channel]);
+    const inMem = playlistIndex.channelsByCategory[primaryCategory];
+    if (inMem && inMem.length > 0) return inMem;
+    return dbCategoryChannels;
+  }, [isJioTV, jioCatalog, playlistIndex, channel, dbCategoryChannels]);
 
   const currentIdx = categoryChannels.findIndex((c) => c.id === currentChannelId);
   const isFavorite = useMemo(
@@ -302,7 +368,7 @@ export default function PlayerScreen() {
     } else {
       const video = videoRef.current as any;
       const reload = () =>
-        video?.loadAsync({ uri: channel.url }, {}, true).catch(() => {
+        video?.loadAsync({ uri: activeStreamUrl }, {}, true).catch(() => {
           setError("Failed to load the stream. Please try again later.");
           setLoading(false);
         });
@@ -776,7 +842,11 @@ export default function PlayerScreen() {
 
   useEffect(() => {
     if (currentChannelId) {
-      addToRecentlyWatched(currentChannelId);
+      addToRecentlyWatched(currentChannelId, {
+        name: channel?.name,
+        logo: channel?.logo,
+        source: isJioTV ? "jiotv" : "iptv",
+      });
     }
     return () => {
       if (controlsTimeout.current) {
@@ -786,11 +856,11 @@ export default function PlayerScreen() {
         clearTimeout(guideTimerRef.current);
       }
     };
-  }, [currentChannelId, addToRecentlyWatched]);
+  }, [currentChannelId, channel?.name, channel?.logo, isJioTV, addToRecentlyWatched]);
 
   // HLS & Direct (MP4/HLS) playback setup for Web (never run for jiotv:// sentinel URLs)
   useEffect(() => {
-    if (Platform.OS !== "web" || isJioTV || !channel?.url) return;
+    if (Platform.OS !== "web" || isJioTV || !activeStreamUrl) return;
 
     const video = webVideoRef.current;
     if (!video) return;
@@ -816,7 +886,7 @@ export default function PlayerScreen() {
         });
     };
 
-    const streamUrl = channel.url.replace(/[\r\n]/g, "").trim();
+    const streamUrl = activeStreamUrl.replace(/[\r\n]/g, "").trim();
     const isM3U8 =
       streamUrl.toLowerCase().includes(".m3u8") || streamUrl.toLowerCase().includes("hls");
 
@@ -1234,10 +1304,10 @@ export default function PlayerScreen() {
           <Video
             ref={videoRef}
             style={styles.video}
-            source={{ uri: channel.url }}
+            source={{ uri: activeStreamUrl || channel?.url || "" }}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay={isScreenFocused && isForeground}
-            isLooping={channel.isLive === false}
+            shouldPlay={isScreenFocused && isForeground && Boolean(activeStreamUrl || channel?.url)}
+            isLooping={channel?.isLive === false}
             onPlaybackStatusUpdate={handlePlaybackStatusUpdate}
             onError={handleError}
             isMuted={muted}

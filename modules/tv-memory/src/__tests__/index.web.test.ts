@@ -89,10 +89,22 @@ describe("modules/tv-memory web adapter", () => {
     // Empty search
     expect(await adapter.catalogSearchChannels("")).toEqual([]);
 
-    // Stream URL
+    // Stream URL & Get Channel
     const chId = page1.channels[0].id;
     const streamUrl = await adapter.catalogGetDecryptedStreamUrl(chId);
     expect(streamUrl).toBe("https://example.com/star1.m3u8");
+
+    const singleCh = await adapter.catalogGetChannel(chId);
+    expect(singleCh?.name).toBe("Star Sports 1 HD");
+    expect(await adapter.catalogGetChannel("non-existent")).toBeNull();
+
+    const batchChs = await adapter.catalogGetChannelsByIds([chId, "other"]);
+    expect(batchChs.length).toBe(1);
+    expect(batchChs[0].id).toBe(chId);
+
+    const categories = await adapter.catalogGetCategories("pl-web-1");
+    expect(categories).toContain("Sports");
+    expect(categories).toContain("News");
 
     // Sync playlist
     const syncRes = await adapter.catalogSyncPlaylist("pl-web-1", "https://ex.com/m.m3u");

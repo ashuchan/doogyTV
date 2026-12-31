@@ -4,8 +4,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createDeduplicatingStorage } from "@/utils/deduplicating-storage";
 import { Playlist } from "@/types/playlist";
 import { Channel } from "@/types/channel";
-import { fetchM3uPlaylist } from "@/utils/m3u-parser";
+import { catalogDb } from "@/services/catalog-db";
 import { parseChannelCategories } from "@/utils/category-utils";
+import { fetchM3uPlaylist } from "@/utils/m3u-parser";
 
 export interface PlaylistIndex {
   allChannels: Channel[];
@@ -34,7 +35,7 @@ export function getPlaylistIndex(playlists: Playlist[]): PlaylistIndex {
   const categorySet = new Set<string>();
 
   for (const playlist of playlists) {
-    if (!playlist || !Array.isArray(playlist.channels)) continue;
+    if (!playlist || !Array.isArray(playlist.channels) || playlist.channels.length === 0) continue;
     for (const ch of playlist.channels) {
       if (!ch) continue;
       allChannels.push(ch);
@@ -48,6 +49,10 @@ export function getPlaylistIndex(playlists: Playlist[]): PlaylistIndex {
         channelsByCategory[cat].push(ch);
       }
     }
+  }
+
+  if (allChannels.length === 0) {
+    return EMPTY_INDEX;
   }
 
   const index: PlaylistIndex = {
@@ -135,15 +140,33 @@ export const DEFAULT_DEMO_PLAYLIST: Playlist = {
   ],
 };
 
-interface PlaylistState {
+export interface PlaylistState {
   playlists: Playlist[];
   loading: boolean;
   isBackgroundSyncing: boolean;
   error: string | null;
+  diskCacheHydrated: boolean;
+
+  // Viewport Pagination State (< 1 MB JS RAM, max 120 rows)
+  pagedChannels: Channel[];
+  pagedCursor: string | null;
+  pagedHasMore: boolean;
+  pagedTotalCount: number;
+  activeCategory: string | null;
+  activePlaylistId: string | null;
+  categories: string[];
+
+  // Actions
   addPlaylist: (playlist: Playlist) => void;
   removePlaylist: (id: string) => void;
   resetToDefaultPlaylist: () => void;
-  fetchPlaylists: (playlistId?: string) => Promise<void>;
+  fetchPlaylists: (playlistId?: string, forceRefresh?: boolean) => Promise<void>;
+  hydrateFromDisk: () => Promise<void>;
+
+  // Viewport Actions
+  loadCategoryChannels: (category: string | null, playlistId?: string) => Promise<void>;
+  loadMoreChannels: () => Promise<void>;
+  searchChannels: (query: string) => Promise<Channel[]>;
 }
 
 export const usePlaylistStore = create<PlaylistState>()(
@@ -153,17 +176,30 @@ export const usePlaylistStore = create<PlaylistState>()(
       loading: false,
       isBackgroundSyncing: false,
       error: null,
-      
+      diskCacheHydrated: false,
+
+      pagedChannels: [],
+      pagedCursor: null,
+      pagedHasMore: false,
+      pagedTotalCount: 0,
+      activeCategory: null,
+      activePlaylistId: null,
+      categories: [],
+
       addPlaylist: (playlist) => {
         set((state) => ({
           playlists: [...state.playlists, playlist],
         }));
+        if (playlist.url && !playlist.url.startsWith("local://")) {
+          catalogDb.syncPlaylist(playlist.id, playlist.url, playlist.name, false).catch(console.error);
+        }
       },
-      
+
       removePlaylist: (id) => {
         set((state) => ({
           playlists: state.playlists.filter((playlist) => playlist.id !== id),
         }));
+        catalogDb.deletePlaylist(id).catch(console.error);
       },
 
       resetToDefaultPlaylist: () => {
@@ -172,8 +208,41 @@ export const usePlaylistStore = create<PlaylistState>()(
           error: null,
         });
       },
-      
-      fetchPlaylists: async (playlistId) => {
+
+      hydrateFromDisk: async () => {
+        try {
+          await catalogDb.init();
+          const dbPlaylists = await catalogDb.getPlaylists();
+          const dbCategories = await catalogDb.getCategories();
+
+          if (dbPlaylists.length > 0) {
+            set((state) => ({
+              playlists: dbPlaylists.map((dp) => {
+                const existing = state.playlists.find((p) => p.id === dp.id);
+                return {
+                  id: dp.id,
+                  name: dp.name,
+                  url: existing?.url ?? "",
+                  channels: existing?.url?.startsWith("local://") ? existing.channels : [],
+                  lastUpdated: dp.lastSyncedMs,
+                };
+              }),
+              categories: dbCategories,
+              diskCacheHydrated: true,
+            }));
+          } else {
+            set({
+              categories: dbCategories.length > 0 ? dbCategories : ["Movies & Animation", "News & World", "Sports & Action"],
+              diskCacheHydrated: true,
+            });
+          }
+        } catch (e) {
+          console.error("[PlaylistStore] Error hydrating from disk:", e);
+          set({ diskCacheHydrated: true });
+        }
+      },
+
+      fetchPlaylists: async (playlistId?: string, forceRefresh: boolean = false) => {
         if (!playlistId && inFlightBulkFetch) {
           return inFlightBulkFetch;
         }
@@ -200,6 +269,7 @@ export const usePlaylistStore = create<PlaylistState>()(
           set({ loading: true, error: null });
 
           try {
+            catalogDb.init().catch(console.error);
             const { playlists } = get();
 
             const handlePartialBatch = (targetId: string, partial: Playlist, done: boolean) => {
@@ -243,6 +313,7 @@ export const usePlaylistStore = create<PlaylistState>()(
                   loading: false,
                   isBackgroundSyncing: activeBatchCount > 0,
                 }));
+                catalogDb.syncPlaylist(playlist.id, playlist.url, playlist.name, forceRefresh).catch(console.error);
               } else {
                 releaseBatchActive();
                 set({ loading: false, isBackgroundSyncing: activeBatchCount > 0 });
@@ -268,6 +339,7 @@ export const usePlaylistStore = create<PlaylistState>()(
                       }
                     );
                     succeededById.set(playlist.id, updated);
+                    catalogDb.syncPlaylist(playlist.id, playlist.url, playlist.name, forceRefresh).catch(console.error);
                   } catch (error) {
                     failedCount += 1;
                     console.error(`Failed to update playlist ${playlist.id}:`, error);
@@ -281,10 +353,16 @@ export const usePlaylistStore = create<PlaylistState>()(
                 playlists: state.playlists.map((p) => succeededById.get(p.id) ?? p),
                 loading: false,
                 isBackgroundSyncing: activeBatchCount > 0,
+                diskCacheHydrated: true,
                 error: allRemoteFailed
                   ? "Failed to fetch playlists. Please check your connection and try again."
                   : null,
               }));
+            }
+
+            const dbCategories = await catalogDb.getCategories().catch(() => []);
+            if (dbCategories.length > 0) {
+              set({ categories: dbCategories });
             }
           } catch (error) {
             releaseBatchActive();
@@ -293,6 +371,7 @@ export const usePlaylistStore = create<PlaylistState>()(
               error: "Failed to fetch playlists. Please try again later.",
               loading: false,
               isBackgroundSyncing: activeBatchCount > 0,
+              diskCacheHydrated: true,
             });
           }
         };
@@ -305,11 +384,77 @@ export const usePlaylistStore = create<PlaylistState>()(
         }
         return run();
       },
+
+      loadCategoryChannels: async (category: string | null, playlistId?: string) => {
+        set({ activeCategory: category, activePlaylistId: playlistId ?? null });
+        try {
+          const res = await catalogDb.getCachedChannelsPaged({
+            category: category ?? undefined,
+            playlistId: playlistId ?? undefined,
+            limit: 60,
+          });
+
+          // Fallback to local demo channels if SQLite is empty
+          if (res.channels.length === 0 && (!category || category === "all")) {
+            const demoChannels = get().playlists.flatMap((p) => p.channels);
+            if (demoChannels.length > 0) {
+              set({
+                pagedChannels: demoChannels.slice(0, 60),
+                pagedCursor: null,
+                pagedHasMore: false,
+                pagedTotalCount: demoChannels.length,
+              });
+              return;
+            }
+          }
+
+          set({
+            pagedChannels: res.channels,
+            pagedCursor: res.nextCursor,
+            pagedHasMore: res.hasMore,
+            pagedTotalCount: res.totalCount,
+          });
+        } catch (e: any) {
+          console.error("[PlaylistStore] loadCategoryChannels error:", e);
+          set({ error: e?.message || "Failed to load channels" });
+        }
+      },
+
+      loadMoreChannels: async () => {
+        const { pagedCursor, pagedHasMore, activeCategory, activePlaylistId, pagedChannels, loading } = get();
+        if (!pagedHasMore || !pagedCursor || loading) return;
+
+        try {
+          const res = await catalogDb.getCachedChannelsPaged({
+            category: activeCategory ?? undefined,
+            playlistId: activePlaylistId ?? undefined,
+            cursor: pagedCursor,
+            limit: 60,
+          });
+
+          // Clamp maximum in-memory channels to <= 120
+          const combined = [...pagedChannels, ...res.channels];
+          const bounded = combined.length > 120 ? combined.slice(combined.length - 120) : combined;
+
+          set({
+            pagedChannels: bounded,
+            pagedCursor: res.nextCursor,
+            pagedHasMore: res.hasMore,
+          });
+        } catch (e) {
+          console.error("[PlaylistStore] loadMoreChannels error:", e);
+        }
+      },
+
+      searchChannels: async (query: string) => {
+        const trimmed = query.trim();
+        if (!trimmed) return [];
+        return catalogDb.searchChannels(trimmed, 120, 0);
+      },
     }),
     {
       name: "doggytv-playlists",
       storage: createJSONStorage(() => createDeduplicatingStorage(AsyncStorage)),
-      // Persist metadata only for remote playlists to avoid Android SQLite ~2MB CursorWindow limits
       partialize: (state) => ({
         playlists: state.playlists
           .filter((p) => Boolean(p) && typeof p.url === "string")
@@ -318,10 +463,9 @@ export const usePlaylistStore = create<PlaylistState>()(
             name: p.name,
             url: p.url,
             lastUpdated: p.lastUpdated,
-            channels: p.url.startsWith("local://") ? p.channels : [],
+            channels: p.url.startsWith("local://") ? p.channels : [], // Strip remote channels
           })),
       }),
-      // Normalize & validate before Zustand notifies subscribers
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<PlaylistState> | undefined;
         const raw = persisted?.playlists;
@@ -345,3 +489,6 @@ export const usePlaylistStore = create<PlaylistState>()(
     }
   )
 );
+
+// Trigger initial hydration from disk
+usePlaylistStore.getState().hydrateFromDisk().catch(console.error);

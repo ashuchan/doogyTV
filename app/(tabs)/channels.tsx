@@ -37,6 +37,7 @@ import { AddToGroupModal } from "@/components/AddToGroupModal";
 import { JioTVLanguagePickerModal } from "@/components/JioTVLanguagePickerModal";
 import { JioTVChannelJumpModal } from "@/components/JioTVChannelJumpModal";
 import { formatChannelCategories } from "@/utils/category-utils";
+import { catalogDb } from "@/services/catalog-db";
 
 const CATEGORY_ITEM_HEIGHT = 38;
 const CHANNEL_ITEM_HEIGHT = 50;
@@ -64,6 +65,11 @@ export default function ChannelsScreen() {
   const { theme, colors } = useTheme();
   const playlists = usePlaylistStore((s) => s.playlists);
   const loading = usePlaylistStore((s) => s.loading);
+  const pagedChannels = usePlaylistStore((s) => s.pagedChannels);
+  const pagedHasMore = usePlaylistStore((s) => s.pagedHasMore);
+  const storeCategories = usePlaylistStore((s) => s.categories);
+  const loadCategoryChannels = usePlaylistStore((s) => s.loadCategoryChannels);
+  const loadMoreChannels = usePlaylistStore((s) => s.loadMoreChannels);
   const groups = useCustomGroupStore((s) => s.groups);
   const selectedGroupId = useCustomGroupStore((s) => s.selectedGroupId);
   const setSelectedGroupId = useCustomGroupStore((s) => s.setSelectedGroupId);
@@ -128,6 +134,7 @@ export default function ChannelsScreen() {
   // Tivimate focused channel for metadata (0ms) and dwell-gated live preview (1000ms)
   const [focusedChannel, setFocusedChannel] = useState<Channel | null>(null);
   const [previewReadyChannelId, setPreviewReadyChannelId] = useState<string | null>(null);
+  const [previewDecryptedUrl, setPreviewDecryptedUrl] = useState<string | null>(null);
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const previewDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewVideoRef = useRef<Video>(null);
@@ -144,17 +151,69 @@ export default function ChannelsScreen() {
     ? groups.find((g) => g.id === selectedGroupId)
     : null;
 
+  const [customGroupChannels, setCustomGroupChannels] = useState<Channel[]>([]);
+
+  useEffect(() => {
+    if (!activeCustomGroup || activeCustomGroup.channelIds.length === 0) {
+      setCustomGroupChannels([]);
+      return;
+    }
+    let cancelled = false;
+    const inMem = activeCustomGroup.channelIds
+      .map((id) => playlistIndex.channelById.get(id))
+      .filter((ch): ch is Channel => Boolean(ch));
+    if (inMem.length === activeCustomGroup.channelIds.length) {
+      setCustomGroupChannels(inMem);
+      return;
+    }
+    catalogDb
+      .getChannelsByIds(activeCustomGroup.channelIds)
+      .then((channels) => {
+        if (!cancelled) {
+          setCustomGroupChannels(channels);
+        }
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCustomGroup, playlistIndex]);
+
+  useEffect(() => {
+    if (isJioTVMode || activeCustomGroup) return;
+    loadCategoryChannels(selectedCategory).catch(console.error);
+  }, [selectedCategory, activeCustomGroup, isJioTVMode, loadCategoryChannels]);
+
   const filteredChannels = useMemo(() => {
+    if (safePlaylists.length === 0) {
+      return [];
+    }
     if (activeCustomGroup) {
+      if (customGroupChannels.length > 0) return customGroupChannels;
       return activeCustomGroup.channelIds
         .map((id) => playlistIndex.channelById.get(id))
         .filter((ch): ch is Channel => Boolean(ch));
     }
-    if (selectedCategory) {
-      return playlistIndex.channelsByCategory[selectedCategory] ?? [];
+    if (allChannels.length > 0) {
+      if (selectedCategory) {
+        return playlistIndex.channelsByCategory[selectedCategory] ?? [];
+      }
+      return allChannels;
     }
-    return allChannels;
-  }, [allChannels, playlistIndex, activeCustomGroup, selectedCategory]);
+    // SQLite-backed viewport pagination (< 1 MB RAM)
+    if (pagedChannels.length > 0) {
+      return pagedChannels;
+    }
+    return [];
+  }, [
+    safePlaylists.length,
+    allChannels,
+    playlistIndex,
+    activeCustomGroup,
+    customGroupChannels,
+    pagedChannels,
+    selectedCategory,
+  ]);
 
   interface FilterItem {
     id: string | null;
@@ -163,6 +222,11 @@ export default function ChannelsScreen() {
     icon?: string;
     count?: number;
   }
+
+  const allCategories = useMemo(() => {
+    if (categories.length > 0) return categories;
+    return storeCategories;
+  }, [categories, storeCategories]);
 
   const allCategoriesList: FilterItem[] = useMemo(
     () => [
@@ -173,13 +237,13 @@ export default function ChannelsScreen() {
         label: `${g.icon || "📁"} ${g.name} (${g.channelIds.length})`,
         count: g.channelIds.length,
       })),
-      ...categories.map((c) => ({
+      ...allCategories.map((c) => ({
         id: c,
         type: "category" as const,
         label: c,
       })),
     ],
-    [groups, categories]
+    [groups, allCategories]
   );
 
   const [activeColumn, setActiveColumn] = useState<number>(0); // 0 = categories, 1 = channels
@@ -269,6 +333,7 @@ export default function ChannelsScreen() {
       previewDwellTimerRef.current = null;
     }
     setPreviewReadyChannelId(null);
+    setPreviewDecryptedUrl(null);
     const video = previewVideoRef.current as any;
     if (video && typeof video.unloadAsync === "function") {
       video.unloadAsync().catch(() => {});
@@ -287,16 +352,31 @@ export default function ChannelsScreen() {
       return undefined;
     }
 
-    previewDwellTimerRef.current = setTimeout(() => {
+    let cancelled = false;
+    previewDwellTimerRef.current = setTimeout(async () => {
       previewDwellTimerRef.current = null;
-      setPreviewReadyChannelId(targetId);
+      let url = focusedChannel?.url || "";
+      if (!url && targetId) {
+        try {
+          url = (await catalogDb.getDecryptedStreamUrl(targetId)) || "";
+        } catch {
+          url = "";
+        }
+      }
+      if (!cancelled && url) {
+        setPreviewDecryptedUrl(url);
+        setPreviewReadyChannelId(targetId);
+      }
     }, IPTV_PREVIEW_DWELL_MS);
 
     return () => {
+      cancelled = true;
       if (previewDwellTimerRef.current) {
         clearTimeout(previewDwellTimerRef.current);
         previewDwellTimerRef.current = null;
       }
+      setPreviewDecryptedUrl(null);
+      setPreviewReadyChannelId(null);
       const mountedVideo = previewVideoRef.current as any;
       if (mountedVideo && typeof mountedVideo.unloadAsync === "function") {
         mountedVideo.unloadAsync().catch(() => {});
@@ -306,6 +386,7 @@ export default function ChannelsScreen() {
     isJioTVMode,
     isTivimateLayout,
     focusedChannel?.id,
+    focusedChannel?.url,
     isScreenFocused,
     isForeground,
     isAnyModalOpen,
@@ -1207,7 +1288,8 @@ export default function ChannelsScreen() {
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const video = previewWebVideoRef.current;
-    if (!focusedChannel?.url || !shouldBufferPreview) {
+    const targetUrl = previewDecryptedUrl || focusedChannel?.url || "";
+    if (!targetUrl || !shouldBufferPreview) {
       if (video && typeof video.pause === "function") {
         video.pause();
       }
@@ -1225,14 +1307,14 @@ export default function ChannelsScreen() {
 
     video.muted = true;
     const isM3U8 =
-      focusedChannel.url.toLowerCase().includes(".m3u8") ||
-      focusedChannel.url.toLowerCase().includes("hls");
+      targetUrl.toLowerCase().includes(".m3u8") ||
+      targetUrl.toLowerCase().includes("hls");
 
     if (!isM3U8) {
-      video.src = focusedChannel.url;
+      video.src = targetUrl;
       video.play().catch(() => {});
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = focusedChannel.url;
+      video.src = targetUrl;
       video.play().catch(() => {});
     } else {
       try {
@@ -1249,7 +1331,7 @@ export default function ChannelsScreen() {
             maxBufferLength: 10,
           });
           previewHlsRef.current = hls;
-          hls.loadSource(focusedChannel.url);
+          hls.loadSource(targetUrl);
           hls.attachMedia(video);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             video.play().catch(() => {});
@@ -1273,7 +1355,7 @@ export default function ChannelsScreen() {
         previewHlsRef.current = null;
       }
     };
-  }, [focusedChannel?.url, shouldBufferPreview]);
+  }, [focusedChannel?.url, previewDecryptedUrl, shouldBufferPreview]);
 
   const renderMobileCategoryItem = useCallback(
     ({ item, index }: { item: FilterItem; index: number }) => {
@@ -1362,6 +1444,16 @@ export default function ChannelsScreen() {
 
   // Avoid unused warning for responsive resize state
   void dimensions;
+
+  const categoriesExtraData = useMemo(
+    () => `${focusedCategoryIdx}:${selectedCategory ?? ""}:${selectedGroupId ?? ""}:${activeColumn}:${activeZone}`,
+    [focusedCategoryIdx, selectedCategory, selectedGroupId, activeColumn, activeZone]
+  );
+
+  const channelsExtraData = useMemo(
+    () => `${focusedChannelIdx}:${focusedChannel?.id ?? ""}:${activeColumn}:${activeZone}`,
+    [focusedChannelIdx, focusedChannel?.id, activeColumn, activeZone]
+  );
 
   if (!isJioTVMode && loading && !allChannels.length) {
     return (
@@ -1646,16 +1738,6 @@ export default function ChannelsScreen() {
     );
   }
 
-  const categoriesExtraData = useMemo(
-    () => `${focusedCategoryIdx}:${selectedCategory ?? ""}:${selectedGroupId ?? ""}:${activeColumn}:${activeZone}`,
-    [focusedCategoryIdx, selectedCategory, selectedGroupId, activeColumn, activeZone]
-  );
-
-  const channelsExtraData = useMemo(
-    () => `${focusedChannelIdx}:${focusedChannel?.id ?? ""}:${activeColumn}:${activeZone}`,
-    [focusedChannelIdx, focusedChannel?.id, activeColumn, activeZone]
-  );
-
   // TIVIMATE SPLIT LAYOUT FOR TV/LANDSCAPE (Proportional for Fire TV 960x540 dp)
   if (isTivimateLayout) {
     return (
@@ -1715,7 +1797,7 @@ export default function ChannelsScreen() {
                     ) : shouldBufferPreview ? (
                       <Video
                         ref={previewVideoRef}
-                        source={{ uri: focusedChannel.url }}
+                        source={{ uri: previewDecryptedUrl || focusedChannel.url || "" }}
                         style={styles.previewVideo}
                         resizeMode={ResizeMode.CONTAIN}
                         shouldPlay
@@ -1813,6 +1895,12 @@ export default function ChannelsScreen() {
                   offset: CHANNEL_ITEM_HEIGHT * index,
                   index,
                 })}
+                onEndReached={() => {
+                  if (!activeCustomGroup && pagedHasMore) {
+                    loadMoreChannels().catch(console.error);
+                  }
+                }}
+                onEndReachedThreshold={0.5}
                 onScrollToIndexFailed={({ index }) => {
                   channelsFlatListRef.current?.scrollToOffset({
                     offset: Math.max(0, index * CHANNEL_ITEM_HEIGHT - 80),
@@ -1863,6 +1951,12 @@ export default function ChannelsScreen() {
         data={filteredChannels}
         keyExtractor={(item) => item.id}
         renderItem={renderMobileChannelItem}
+        onEndReached={() => {
+          if (!activeCustomGroup && pagedHasMore) {
+            loadMoreChannels().catch(console.error);
+          }
+        }}
+        onEndReachedThreshold={0.5}
         ListEmptyComponent={
           <View style={styles.emptyListContainer}>
             <Text style={[styles.emptyListText, { color: colors.textSecondary }]}>

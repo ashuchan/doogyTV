@@ -128,6 +128,9 @@ describe("modules/tv-memory native adapter", () => {
         hasMore: true,
         totalCount: 100,
       }),
+      catalogGetChannel: jest.fn().mockReturnValue({ id: "c1", name: "C1" }),
+      catalogGetChannelsByIds: jest.fn().mockReturnValue([{ id: "c1", name: "C1" }]),
+      catalogGetCategories: jest.fn().mockReturnValue(["News", "Sports"]),
       catalogSearchChannels: jest.fn().mockReturnValue([{ id: "c1", name: "C1" }]),
       catalogGetDecryptedStreamUrl: jest.fn().mockReturnValue("https://stream.com/live.m3u8"),
       catalogGetFavorites: jest.fn().mockReturnValue([{ channelId: "c1", source: "iptv" }]),
@@ -181,6 +184,10 @@ describe("modules/tv-memory native adapter", () => {
     // Search clamp
     await adapter.catalogSearchChannels("query", 200);
     expect(mockBinding.catalogSearchChannels).toHaveBeenCalledWith("query", 120, 0);
+
+    expect(await adapter.catalogGetChannel("c1")).toEqual({ id: "c1", name: "C1" });
+    expect(await adapter.catalogGetChannelsByIds(["c1"])).toEqual([{ id: "c1", name: "C1" }]);
+    expect(await adapter.catalogGetCategories("p1")).toEqual(["News", "Sports"]);
 
     expect(await adapter.catalogGetDecryptedStreamUrl("c1")).toBe("https://stream.com/live.m3u8");
     expect(await adapter.catalogGetFavorites()).toEqual([{ channelId: "c1", source: "iptv" }]);

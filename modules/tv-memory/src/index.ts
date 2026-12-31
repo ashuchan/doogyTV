@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from "expo";
+import { requireOptionalNativeModule } from "expo-modules-core";
 import budgetConfig from "../../../config/memory-budget.json";
 import type {
   CatalogChannelSummary,
@@ -87,6 +87,9 @@ export function createTvMemoryAdapter(
         hasMore: false,
         totalCount: 0,
       }),
+      catalogGetChannel: async () => null,
+      catalogGetChannelsByIds: async () => [],
+      catalogGetCategories: async () => [],
       catalogSearchChannels: async () => [],
       catalogGetDecryptedStreamUrl: async () => null,
 
@@ -182,6 +185,21 @@ export function createTvMemoryAdapter(
         cursorId ?? null,
         safeLimit
       );
+    },
+
+    catalogGetChannel: async (channelId: string): Promise<CatalogChannelSummary | null> => {
+      if (!nativeBinding.catalogGetChannel) return null;
+      return nativeBinding.catalogGetChannel(channelId);
+    },
+
+    catalogGetChannelsByIds: async (channelIds: string[]): Promise<CatalogChannelSummary[]> => {
+      if (!nativeBinding.catalogGetChannelsByIds) return [];
+      return nativeBinding.catalogGetChannelsByIds(channelIds);
+    },
+
+    catalogGetCategories: async (playlistId?: string): Promise<string[]> => {
+      if (!nativeBinding.catalogGetCategories) return [];
+      return nativeBinding.catalogGetCategories(playlistId ?? null);
     },
 
     catalogSearchChannels: async (query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]> => {

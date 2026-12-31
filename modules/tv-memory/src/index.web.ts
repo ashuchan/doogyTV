@@ -289,6 +289,70 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
       };
     },
 
+    catalogGetChannel: async (channelId: string): Promise<CatalogChannelSummary | null> => {
+      for (const chList of state.channels.values()) {
+        const found = chList.find((c) => c.id === channelId);
+        if (found) {
+          return {
+            id: found.id,
+            playlistId: found.playlistId,
+            name: found.name,
+            groupTitle: found.groupTitle,
+            categories: found.categories,
+            logoUrl: found.logoUrl,
+            tvgId: found.tvgId,
+            channelNumber: found.channelNumber,
+            sortOrder: found.sortOrder,
+          };
+        }
+      }
+      return null;
+    },
+
+    catalogGetChannelsByIds: async (channelIds: string[]): Promise<CatalogChannelSummary[]> => {
+      const idSet = new Set(channelIds);
+      const out: CatalogChannelSummary[] = [];
+      for (const chList of state.channels.values()) {
+        for (const c of chList) {
+          if (idSet.has(c.id)) {
+            out.push({
+              id: c.id,
+              playlistId: c.playlistId,
+              name: c.name,
+              groupTitle: c.groupTitle,
+              categories: c.categories,
+              logoUrl: c.logoUrl,
+              tvgId: c.tvgId,
+              channelNumber: c.channelNumber,
+              sortOrder: c.sortOrder,
+            });
+            if (out.length >= 120) break;
+          }
+        }
+        if (out.length >= 120) break;
+      }
+      return out;
+    },
+
+    catalogGetCategories: async (playlistId?: string): Promise<string[]> => {
+      const cats = new Set<string>();
+      let list: WebStoredChannel[] = [];
+      if (playlistId) {
+        list = state.channels.get(playlistId) ?? [];
+      } else {
+        for (const chList of state.channels.values()) {
+          list.push(...chList);
+        }
+      }
+      for (const c of list) {
+        if (c.groupTitle) cats.add(c.groupTitle);
+        for (const cat of c.categories) {
+          if (cat) cats.add(cat);
+        }
+      }
+      return Array.from(cats).sort();
+    },
+
     catalogSearchChannels: async (query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]> => {
       const q = query.trim().toLowerCase();
       if (!q) return [];
