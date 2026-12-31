@@ -1,5 +1,13 @@
 import budgetConfig from "../../../config/memory-budget.json";
 import type {
+  CatalogChannelSummary,
+  CatalogCustomGroup,
+  CatalogFavoriteItem,
+  CatalogPage,
+  CatalogPagedOptions,
+  CatalogPlaylist,
+  CatalogRecentlyWatchedItem,
+  CatalogSyncResult,
   MemoryBudget,
   MemoryTrimLevel,
   TvMemoryAdapter,
@@ -24,7 +32,30 @@ function resolveWebDeviceCapabilities(): TvMemoryCapabilities {
   };
 }
 
-export function createTvMemoryAdapter(): TvMemoryAdapter {
+interface WebStoredChannel {
+  id: string;
+  playlistId: string;
+  name: string;
+  nameNorm: string;
+  groupTitle: string;
+  categories: string[];
+  categoriesNorm: string;
+  logoUrl?: string | null;
+  streamUrl: string;
+  tvgId?: string | null;
+  channelNumber?: number | null;
+  sortOrder: number;
+}
+
+export class WebCatalogState {
+  playlists = new Map<string, CatalogPlaylist>();
+  channels = new Map<string, WebStoredChannel[]>(); // playlistId -> channels
+  favorites = new Map<string, CatalogFavoriteItem>();
+  recentlyWatched: CatalogRecentlyWatchedItem[] = []; // capped to 10
+  customGroups = new Map<string, CatalogCustomGroup>();
+}
+
+export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAdapter {
   const capabilities = resolveWebDeviceCapabilities();
   const listeners = new Set<(level: MemoryTrimLevel) => void>();
 
@@ -76,6 +107,327 @@ export function createTvMemoryAdapter(): TvMemoryAdapter {
         },
       };
     },
+
+    // --- Stage 2A Web Catalog API ---
+
+    catalogSyncPlaylist: async (playlistId, url, name, forceRefresh): Promise<CatalogSyncResult> => {
+      const now = Date.now();
+      const existing = state.playlists.get(playlistId);
+      const playlistName = name || existing?.name || "Web Playlist";
+
+      if (!forceRefresh && existing && existing.channelCount > 0 && existing.etag) {
+        existing.lastAccessedMs = now;
+        return {
+          status: "not_modified",
+          channelCount: existing.channelCount,
+          etag: existing.etag,
+        };
+      }
+
+      state.playlists.set(playlistId, {
+        id: playlistId,
+        name: playlistName,
+        etag: "web-etag-" + now,
+        channelCount: existing?.channelCount ?? 0,
+        lastSyncedMs: now,
+        lastAccessedMs: now,
+      });
+
+      return {
+        status: "synced",
+        channelCount: existing?.channelCount ?? 0,
+        etag: "web-etag-" + now,
+      };
+    },
+
+    catalogIngestM3uContent: async (playlistId, name, url, content): Promise<CatalogSyncResult> => {
+      const lines = content.split("\n");
+      const parsedChannels: WebStoredChannel[] = [];
+      let currentName: string | null = null;
+      let currentGroup = "General";
+      let currentLogo: string | null = null;
+      let sortOrder = 0;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("#EXTINF:")) {
+          const commaIdx = line.lastIndexOf(",");
+          if (commaIdx !== -1) {
+            currentName = line.substring(commaIdx + 1).trim();
+          }
+          const logoMatch = /tvg-logo="([^"]*)"/i.exec(line);
+          if (logoMatch) currentLogo = logoMatch[1];
+          const grpMatch = /group-title="([^"]*)"/i.exec(line);
+          if (grpMatch) currentGroup = grpMatch[1].trim() || "General";
+        } else if (line.startsWith("#EXTGRP:")) {
+          currentGroup = line.substring(8).trim() || "General";
+        } else if (!line.startsWith("#") && line.length > 0 && currentName) {
+          const streamUrl = line;
+          const id = `web-ch-${playlistId}-${sortOrder}`;
+          const cats = currentGroup.split(";").map((c) => c.trim().toLowerCase()).filter(Boolean);
+          parsedChannels.push({
+            id,
+            playlistId,
+            name: currentName,
+            nameNorm: currentName.toLowerCase(),
+            groupTitle: currentGroup,
+            categories: cats.length > 0 ? cats : ["general"],
+            categoriesNorm: cats.join(";"),
+            logoUrl: currentLogo,
+            streamUrl,
+            tvgId: null,
+            channelNumber: null,
+            sortOrder,
+          });
+          sortOrder++;
+          currentName = null;
+          currentGroup = "General";
+          currentLogo = null;
+        }
+      }
+
+      state.channels.set(playlistId, parsedChannels);
+      const now = Date.now();
+      state.playlists.set(playlistId, {
+        id: playlistId,
+        name: name || "Web Playlist",
+        etag: "web-content-" + now,
+        channelCount: parsedChannels.length,
+        lastSyncedMs: now,
+        lastAccessedMs: now,
+      });
+
+      return {
+        status: "synced",
+        channelCount: parsedChannels.length,
+        etag: "web-content-" + now,
+      };
+    },
+
+    catalogGetPlaylists: async (): Promise<CatalogPlaylist[]> => {
+      return Array.from(state.playlists.values()).sort(
+        (a, b) => b.lastAccessedMs - a.lastAccessedMs
+      );
+    },
+
+    catalogGetPlaylist: async (playlistId: string): Promise<CatalogPlaylist | null> => {
+      return state.playlists.get(playlistId) ?? null;
+    },
+
+    catalogDeletePlaylist: async (playlistId: string): Promise<boolean> => {
+      state.playlists.delete(playlistId);
+      state.channels.delete(playlistId);
+      return true;
+    },
+
+    catalogGetChannelsPaged: async (options?: CatalogPagedOptions): Promise<CatalogPage<CatalogChannelSummary>> => {
+      let list: WebStoredChannel[] = [];
+      if (options?.playlistId) {
+        list = state.channels.get(options.playlistId) ?? [];
+      } else {
+        for (const chList of state.channels.values()) {
+          list.push(...chList);
+        }
+      }
+
+      if (options?.category) {
+        const catNorm = options.category.trim().toLowerCase();
+        list = list.filter((c) => c.categories.includes(catNorm));
+      }
+
+      // Sort by sortOrder ASC, id ASC
+      list.sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.id.localeCompare(b.id);
+      });
+
+      let cursorSortOrder = options?.cursorSortOrder;
+      let cursorId = options?.cursorId;
+
+      if (options?.cursor && (cursorSortOrder == null || cursorId == null)) {
+        const parts = options.cursor.split(":");
+        if (parts.length >= 2) {
+          const parsedOrder = parseInt(parts[0], 10);
+          if (!isNaN(parsedOrder)) {
+            cursorSortOrder = parsedOrder;
+            cursorId = parts.slice(1).join(":");
+          }
+        }
+      }
+
+      let startIndex = 0;
+      if (cursorSortOrder != null && cursorId != null) {
+        startIndex = list.findIndex(
+          (c) => c.sortOrder > cursorSortOrder! || (c.sortOrder === cursorSortOrder && c.id > cursorId!)
+        );
+        if (startIndex === -1) startIndex = list.length;
+      }
+
+      const safeLimit = Math.min(Math.max(1, options?.limit ?? 60), 120);
+      const slice = list.slice(startIndex, startIndex + safeLimit);
+      const hasMore = startIndex + safeLimit < list.length;
+      const lastItem = slice[slice.length - 1];
+      const nextCursor = hasMore && lastItem ? `${lastItem.sortOrder}:${lastItem.id}` : null;
+
+      const channels: CatalogChannelSummary[] = slice.map((c) => ({
+        id: c.id,
+        playlistId: c.playlistId,
+        name: c.name,
+        groupTitle: c.groupTitle,
+        categories: c.categories,
+        logoUrl: c.logoUrl,
+        tvgId: c.tvgId,
+        channelNumber: c.channelNumber,
+        sortOrder: c.sortOrder,
+      }));
+
+      return {
+        channels,
+        nextCursor,
+        hasMore,
+        totalCount: list.length,
+      };
+    },
+
+    catalogSearchChannels: async (query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]> => {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+
+      const all: WebStoredChannel[] = [];
+      for (const chList of state.channels.values()) {
+        all.push(...chList);
+      }
+
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const matches = all.map((c) => {
+        let score = 0;
+        for (const token of tokens) {
+          if (c.nameNorm.includes(token)) score += 10;
+          if (c.groupTitle.toLowerCase().includes(token)) score += 2;
+          if (c.categoriesNorm.includes(token)) score += 1;
+        }
+        return { channel: c, score };
+      }).filter((m) => m.score > 0);
+
+      matches.sort((a, b) => b.score - a.score);
+
+      const safeLimit = Math.min(Math.max(1, limit ?? 50), 120);
+      const safeOffset = Math.max(0, offset ?? 0);
+      const paged = matches.slice(safeOffset, safeOffset + safeLimit);
+
+      return paged.map((m) => ({
+        id: m.channel.id,
+        playlistId: m.channel.playlistId,
+        name: m.channel.name,
+        groupTitle: m.channel.groupTitle,
+        categories: m.channel.categories,
+        logoUrl: m.channel.logoUrl,
+        tvgId: m.channel.tvgId,
+        channelNumber: m.channel.channelNumber,
+        sortOrder: m.channel.sortOrder,
+      }));
+    },
+
+    catalogGetDecryptedStreamUrl: async (channelId: string): Promise<string | null> => {
+      for (const chList of state.channels.values()) {
+        const found = chList.find((c) => c.id === channelId);
+        if (found) return found.streamUrl;
+      }
+      return null;
+    },
+
+    catalogGetFavorites: async (): Promise<CatalogFavoriteItem[]> => {
+      return Array.from(state.favorites.values()).sort((a, b) => b.addedAtMs - a.addedAtMs);
+    },
+
+    catalogSetFavorite: async (channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean> => {
+      if (isFavorite) {
+        state.favorites.set(channelId, {
+          channelId,
+          source: source ?? "iptv",
+          addedAtMs: Date.now(),
+        });
+      } else {
+        state.favorites.delete(channelId);
+      }
+      return true;
+    },
+
+    catalogGetRecentlyWatched: async (limit?: number): Promise<CatalogRecentlyWatchedItem[]> => {
+      const safeLimit = Math.min(Math.max(1, limit ?? 10), 10);
+      return state.recentlyWatched.slice(0, safeLimit);
+    },
+
+    catalogRecordRecentlyWatched: async (
+      channelId: string,
+      source?: "iptv" | "jiotv",
+      name?: string,
+      logo?: string | null
+    ): Promise<boolean> => {
+      state.recentlyWatched = state.recentlyWatched.filter((r) => r.channelId !== channelId);
+      state.recentlyWatched.unshift({
+        channelId,
+        source: source ?? "iptv",
+        lastWatchedMs: Date.now(),
+        name: name ?? channelId,
+        logoUrl: logo ?? null,
+      });
+      if (state.recentlyWatched.length > 10) {
+        state.recentlyWatched = state.recentlyWatched.slice(0, 10);
+      }
+      return true;
+    },
+
+    catalogClearRecentlyWatched: async (): Promise<boolean> => {
+      state.recentlyWatched = [];
+      return true;
+    },
+
+    catalogGetCustomGroups: async (): Promise<CatalogCustomGroup[]> => {
+      return Array.from(state.customGroups.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+    },
+
+    catalogCreateCustomGroup: async (id: string, name: string): Promise<CatalogCustomGroup> => {
+      const group: CatalogCustomGroup = {
+        id,
+        name,
+        sortOrder: state.customGroups.size + 1,
+        createdAtMs: Date.now(),
+        channelIds: [],
+      };
+      state.customGroups.set(id, group);
+      return group;
+    },
+
+    catalogRenameCustomGroup: async (id: string, name: string): Promise<boolean> => {
+      const existing = state.customGroups.get(id);
+      if (!existing) return false;
+      existing.name = name;
+      return true;
+    },
+
+    catalogDeleteCustomGroup: async (id: string): Promise<boolean> => {
+      return state.customGroups.delete(id);
+    },
+
+    catalogAddChannelToCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      const existing = state.customGroups.get(groupId);
+      if (!existing) return false;
+      if (!existing.channelIds.includes(channelId)) {
+        existing.channelIds.push(channelId);
+      }
+      return true;
+    },
+
+    catalogRemoveChannelFromCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      const existing = state.customGroups.get(groupId);
+      if (!existing) return false;
+      existing.channelIds = existing.channelIds.filter((id) => id !== channelId);
+      return true;
+    },
+
+    catalogPrune: async (): Promise<number> => 0,
+    catalogGetDatabaseSize: async (): Promise<number> => 0,
   };
 }
 

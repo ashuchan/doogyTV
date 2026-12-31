@@ -1,26 +1,23 @@
 import { requireOptionalNativeModule } from "expo";
 import budgetConfig from "../../../config/memory-budget.json";
 import type {
+  CatalogChannelSummary,
+  CatalogCustomGroup,
+  CatalogFavoriteItem,
+  CatalogPage,
+  CatalogPagedOptions,
+  CatalogPlaylist,
+  CatalogRecentlyWatchedItem,
+  CatalogSyncResult,
   MemoryBudget,
   MemoryTrimLevel,
   TvMemoryAdapter,
   TvMemoryCapabilities,
+  TvMemoryNativeBinding,
   TvMemoryStatus,
 } from "./types";
 
 export * from "./types";
-
-export interface TvMemoryNativeBinding {
-  getCapabilities(): TvMemoryCapabilities;
-  getStatus(): TvMemoryStatus;
-  getBudget(): MemoryBudget;
-  clearGlideCaches(): Promise<{ cleared: boolean; bytesFreed: number }>;
-  trimMemory(level: number): Promise<boolean>;
-  addListener(
-    eventName: "onMemoryTrim",
-    listener: (payload: { level: number }) => void
-  ): { remove(): void };
-}
 
 function getOptionalNativeBinding(): TvMemoryNativeBinding | null {
   try {
@@ -69,6 +66,52 @@ export function createTvMemoryAdapter(
       clearGlideCaches: async () => ({ cleared: false, bytesFreed: 0 }),
       trimMemory: async () => false,
       addTrimListener: () => ({ remove: () => {} }),
+
+      catalogSyncPlaylist: async () => ({
+        status: "error",
+        channelCount: 0,
+        error: "Native module not available",
+      }),
+      catalogIngestM3uContent: async () => ({
+        status: "error",
+        channelCount: 0,
+        error: "Native module not available",
+      }),
+      catalogGetPlaylists: async () => [],
+      catalogGetPlaylist: async () => null,
+      catalogDeletePlaylist: async () => false,
+
+      catalogGetChannelsPaged: async () => ({
+        channels: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 0,
+      }),
+      catalogSearchChannels: async () => [],
+      catalogGetDecryptedStreamUrl: async () => null,
+
+      catalogGetFavorites: async () => [],
+      catalogSetFavorite: async () => false,
+
+      catalogGetRecentlyWatched: async () => [],
+      catalogRecordRecentlyWatched: async () => false,
+      catalogClearRecentlyWatched: async () => false,
+
+      catalogGetCustomGroups: async () => [],
+      catalogCreateCustomGroup: async (id, name) => ({
+        id,
+        name,
+        sortOrder: 0,
+        createdAtMs: 0,
+        channelIds: [],
+      }),
+      catalogRenameCustomGroup: async () => false,
+      catalogDeleteCustomGroup: async () => false,
+      catalogAddChannelToCustomGroup: async () => false,
+      catalogRemoveChannelFromCustomGroup: async () => false,
+
+      catalogPrune: async () => 0,
+      catalogGetDatabaseSize: async () => 0,
     };
   }
 
@@ -81,6 +124,154 @@ export function createTvMemoryAdapter(
     trimMemory: (level) => nativeBinding.trimMemory(level),
     addTrimListener: (listener) =>
       nativeBinding.addListener("onMemoryTrim", (payload) => listener(payload.level)),
+
+    // Stage 2A Catalog methods
+    catalogSyncPlaylist: async (playlistId, url, name, forceRefresh) => {
+      if (!nativeBinding.catalogSyncPlaylist) {
+        return { status: "error", channelCount: 0, error: "Method not implemented" };
+      }
+      return nativeBinding.catalogSyncPlaylist(playlistId, url, name ?? null, forceRefresh ?? null);
+    },
+
+    catalogIngestM3uContent: async (playlistId, name, url, content) => {
+      if (!nativeBinding.catalogIngestM3uContent) {
+        return { status: "error", channelCount: 0, error: "Method not implemented" };
+      }
+      return nativeBinding.catalogIngestM3uContent(playlistId, name, url, content);
+    },
+
+    catalogGetPlaylists: async (): Promise<CatalogPlaylist[]> => {
+      if (!nativeBinding.catalogGetPlaylists) return [];
+      return nativeBinding.catalogGetPlaylists();
+    },
+
+    catalogGetPlaylist: async (playlistId: string): Promise<CatalogPlaylist | null> => {
+      if (!nativeBinding.catalogGetPlaylist) return null;
+      return nativeBinding.catalogGetPlaylist(playlistId);
+    },
+
+    catalogDeletePlaylist: async (playlistId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogDeletePlaylist) return false;
+      return nativeBinding.catalogDeletePlaylist(playlistId);
+    },
+
+    catalogGetChannelsPaged: async (options?: CatalogPagedOptions): Promise<CatalogPage<CatalogChannelSummary>> => {
+      if (!nativeBinding.catalogGetChannelsPaged) {
+        return { channels: [], nextCursor: null, hasMore: false, totalCount: 0 };
+      }
+
+      let cursorSortOrder = options?.cursorSortOrder;
+      let cursorId = options?.cursorId;
+
+      if (options?.cursor && (cursorSortOrder == null || cursorId == null)) {
+        const parts = options.cursor.split(":");
+        if (parts.length >= 2) {
+          const parsedOrder = parseInt(parts[0], 10);
+          if (!isNaN(parsedOrder)) {
+            cursorSortOrder = parsedOrder;
+            cursorId = parts.slice(1).join(":");
+          }
+        }
+      }
+
+      const safeLimit = Math.min(Math.max(1, options?.limit ?? 60), 120);
+      return nativeBinding.catalogGetChannelsPaged(
+        options?.playlistId ?? null,
+        options?.category ?? null,
+        cursorSortOrder ?? null,
+        cursorId ?? null,
+        safeLimit
+      );
+    },
+
+    catalogSearchChannels: async (query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]> => {
+      if (!nativeBinding.catalogSearchChannels) return [];
+      const safeLimit = Math.min(Math.max(1, limit ?? 50), 120);
+      return nativeBinding.catalogSearchChannels(query, safeLimit, Math.max(0, offset ?? 0));
+    },
+
+    catalogGetDecryptedStreamUrl: async (channelId: string): Promise<string | null> => {
+      if (!nativeBinding.catalogGetDecryptedStreamUrl) return null;
+      return nativeBinding.catalogGetDecryptedStreamUrl(channelId);
+    },
+
+    catalogGetFavorites: async (): Promise<CatalogFavoriteItem[]> => {
+      if (!nativeBinding.catalogGetFavorites) return [];
+      return nativeBinding.catalogGetFavorites();
+    },
+
+    catalogSetFavorite: async (channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean> => {
+      if (!nativeBinding.catalogSetFavorite) return false;
+      return nativeBinding.catalogSetFavorite(channelId, isFavorite, source ?? "iptv");
+    },
+
+    catalogGetRecentlyWatched: async (limit?: number): Promise<CatalogRecentlyWatchedItem[]> => {
+      if (!nativeBinding.catalogGetRecentlyWatched) return [];
+      const safeLimit = Math.min(Math.max(1, limit ?? 10), 10);
+      return nativeBinding.catalogGetRecentlyWatched(safeLimit);
+    },
+
+    catalogRecordRecentlyWatched: async (
+      channelId: string,
+      source?: "iptv" | "jiotv",
+      name?: string,
+      logo?: string | null
+    ): Promise<boolean> => {
+      if (!nativeBinding.catalogRecordRecentlyWatched) return false;
+      return nativeBinding.catalogRecordRecentlyWatched(
+        channelId,
+        source ?? "iptv",
+        name ?? channelId,
+        logo ?? null
+      );
+    },
+
+    catalogClearRecentlyWatched: async (): Promise<boolean> => {
+      if (!nativeBinding.catalogClearRecentlyWatched) return false;
+      return nativeBinding.catalogClearRecentlyWatched();
+    },
+
+    catalogGetCustomGroups: async (): Promise<CatalogCustomGroup[]> => {
+      if (!nativeBinding.catalogGetCustomGroups) return [];
+      return nativeBinding.catalogGetCustomGroups();
+    },
+
+    catalogCreateCustomGroup: async (id: string, name: string): Promise<CatalogCustomGroup> => {
+      if (!nativeBinding.catalogCreateCustomGroup) {
+        return { id, name, sortOrder: 0, createdAtMs: Date.now(), channelIds: [] };
+      }
+      return nativeBinding.catalogCreateCustomGroup(id, name);
+    },
+
+    catalogRenameCustomGroup: async (id: string, name: string): Promise<boolean> => {
+      if (!nativeBinding.catalogRenameCustomGroup) return false;
+      return nativeBinding.catalogRenameCustomGroup(id, name);
+    },
+
+    catalogDeleteCustomGroup: async (id: string): Promise<boolean> => {
+      if (!nativeBinding.catalogDeleteCustomGroup) return false;
+      return nativeBinding.catalogDeleteCustomGroup(id);
+    },
+
+    catalogAddChannelToCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogAddChannelToCustomGroup) return false;
+      return nativeBinding.catalogAddChannelToCustomGroup(groupId, channelId);
+    },
+
+    catalogRemoveChannelFromCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogRemoveChannelFromCustomGroup) return false;
+      return nativeBinding.catalogRemoveChannelFromCustomGroup(groupId, channelId);
+    },
+
+    catalogPrune: async (maxBytes?: number): Promise<number> => {
+      if (!nativeBinding.catalogPrune) return 0;
+      return nativeBinding.catalogPrune(maxBytes ?? null);
+    },
+
+    catalogGetDatabaseSize: async (): Promise<number> => {
+      if (!nativeBinding.catalogGetDatabaseSize) return 0;
+      return nativeBinding.catalogGetDatabaseSize();
+    },
   };
 }
 
