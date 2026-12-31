@@ -173,6 +173,8 @@ object TvMemoryGovernor {
       }
     }
 
+    Log.i(TAG, "onTrimMemory: level=$level summary=$summary")
+
     recordEvent(
       context = context,
       eventType = GovernorEventType.TRIM_MEMORY,
@@ -201,6 +203,8 @@ object TvMemoryGovernor {
         "Enforced onLowMemory (CRITICAL) across all trimmers & Glide"
       }
     }
+
+    Log.i(TAG, "onLowMemory: summary=$summary")
 
     recordEvent(
       context = context,

@@ -44,14 +44,24 @@ REMOTE_UI_DUMP = "/sdcard/doggytv_e2e.xml"
 MEMORY_BUDGET_PATH = Path("config/memory-budget.json")
 
 
-def load_memory_budget(path: Path = MEMORY_BUDGET_PATH) -> dict[str, Any] | None:
+def load_memory_budget(path: Path | None = None) -> dict[str, Any] | None:
     """Loads memory and performance budget contract if present."""
-    if not path.is_file():
-        return None
+    if path is not None:
+        if not path.is_file():
+            return None
+        candidate = path
+    else:
+        candidate = MEMORY_BUDGET_PATH
+        if not candidate.is_file():
+            repo_candidate = Path(__file__).resolve().parent.parent / MEMORY_BUDGET_PATH
+            if repo_candidate.is_file():
+                candidate = repo_candidate
+            else:
+                return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(candidate.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        print(f"[WARN] Failed to load memory budget from {path}: {exc}")
+        print(f"[WARN] Failed to load memory budget from {candidate}: {exc}")
         return None
 
 # Android KeyEvents
@@ -669,6 +679,38 @@ def audit_manifest(
                 else "EX_DEV_CLIENT_NETWORK_INSPECTOR must be false by default",
             )
         )
+        proguard_enabled = bool(
+            re.search(
+                r"^android\.enableProguardInReleaseBuilds\s*=\s*true\s*$",
+                props_text,
+                re.MULTILINE | re.IGNORECASE,
+            )
+        )
+        results.append(
+            CheckResult(
+                phase=0,
+                name="release-proguard-enabled",
+                passed=proguard_enabled,
+                detail="OK (android.enableProguardInReleaseBuilds=true)"
+                if proguard_enabled
+                else "android.enableProguardInReleaseBuilds must be true in release builds",
+            )
+        )
+
+    proguard_rules = manifest_path.parent.parent.parent / "proguard-rules.pro"
+    if proguard_rules.is_file():
+        rules_text = proguard_rules.read_text(encoding="utf-8", errors="replace")
+        has_reanimated = "reanimated" in rules_text.lower()
+        results.append(
+            CheckResult(
+                phase=0,
+                name="release-proguard-no-reanimated",
+                passed=not has_reanimated,
+                detail="OK (stale reanimated keep rules removed)"
+                if not has_reanimated
+                else "android/app/proguard-rules.pro contains stale reanimated keep rules",
+            )
+        )
 
     app_gradle = manifest_path.parent.parent.parent / "build.gradle"
     if app_gradle.is_file():
@@ -791,17 +833,202 @@ def analyze_logcat(text: str) -> list[str]:
 
 
 def parse_gfxinfo(text: str) -> dict[str, Any]:
-    """Parses `dumpsys gfxinfo` total/janky frame summary."""
+    """Parses `dumpsys gfxinfo` total/janky frame summary and p95 frame latency."""
     total_match = re.search(r"Total frames rendered:\s*(\d+)", text)
     janky_match = re.search(r"Janky frames:\s*(\d+)\s*\(([\d.]+)%\)", text)
     total = int(total_match.group(1)) if total_match else None
     janky = int(janky_match.group(1)) if janky_match else None
     janky_pct = float(janky_match.group(2)) if janky_match else None
+
+    p95_ms: float | None = None
+
+    # Tier 1: Explicit 95th percentile output
+    p95_match = re.search(r"95th percentile:\s*([\d.]+)ms", text, re.IGNORECASE)
+    if p95_match:
+        try:
+            p95_ms = float(p95_match.group(1))
+        except ValueError:
+            p95_ms = None
+
+    # Tier 2: HISTOGRAM section
+    if p95_ms is None:
+        hist_match = re.search(r"HISTOGRAM:\s*([^\n]+)", text)
+        if hist_match:
+            bins = re.findall(r"(\d+)ms=(\d+)", hist_match.group(1))
+            if bins:
+                total_hist_frames = sum(int(count) for _, count in bins)
+                if total_hist_frames > 0:
+                    target = 0.95 * total_hist_frames
+                    acc = 0
+                    for bin_ms_str, count_str in bins:
+                        acc += int(count_str)
+                        if acc >= target:
+                            p95_ms = float(bin_ms_str)
+                            break
+
+    # Tier 3: ---PROFILEDATA--- CSV rows
+    if p95_ms is None and "---PROFILEDATA---" in text:
+        profile_section = text.split("---PROFILEDATA---")[1]
+        lines = [line.strip() for line in profile_section.splitlines() if line.strip()]
+        header_idx = -1
+        for idx, line in enumerate(lines):
+            if "IntendedVsync" in line and "FrameCompleted" in line:
+                header_idx = idx
+                break
+        if header_idx != -1 and header_idx + 1 < len(lines):
+            headers = [h.strip() for h in lines[header_idx].split(",")]
+            try:
+                flags_idx = headers.index("Flags") if "Flags" in headers else -1
+                intended_idx = headers.index("IntendedVsync")
+                completed_idx = headers.index("FrameCompleted")
+
+                frame_times: list[float] = []
+                for row_line in lines[header_idx + 1 :]:
+                    if "---" in row_line:
+                        break
+                    cols = [c.strip() for c in row_line.split(",")]
+                    if len(cols) <= max(intended_idx, completed_idx):
+                        continue
+                    if flags_idx != -1 and cols[flags_idx] != "0":
+                        continue
+                    try:
+                        intended = int(cols[intended_idx])
+                        completed = int(cols[completed_idx])
+                        if completed > intended:
+                            frame_times.append((completed - intended) / 1_000_000.0)
+                    except ValueError:
+                        continue
+                if frame_times:
+                    frame_times.sort()
+                    p95_index = min(int(len(frame_times) * 0.95), len(frame_times) - 1)
+                    p95_ms = round(frame_times[p95_index], 2)
+            except (ValueError, IndexError):
+                pass
+
     return {
         "total_frames": total,
         "janky_frames": janky,
         "janky_percent": janky_pct,
+        "p95_ms": p95_ms,
     }
+
+
+def parse_meminfo(text: str) -> dict[str, float]:
+    """Parses `dumpsys meminfo` output, specifically the App Summary section.
+
+    Calculates Total PSS, Anon+Swap (Java Heap + Native Heap + Private Other + Total Swap PSS),
+    and Graphics memory ceilings in MB.
+    """
+    if not text:
+        return {
+            "total_pss_mb": 0.0,
+            "anon_swap_mb": 0.0,
+            "graphics_mb": 0.0,
+            "java_heap_mb": 0.0,
+            "native_heap_mb": 0.0,
+            "code_mb": 0.0,
+            "stack_mb": 0.0,
+            "private_other_mb": 0.0,
+            "system_mb": 0.0,
+            "total_swap_pss_mb": 0.0,
+        }
+
+    summary_match = re.search(
+        r"App Summary\s*\n(.*?)(?=\n\s*(?:Objects|SQL|DATABASES|Asset Allocations|MEMINFO)\b|\Z)",
+        text,
+        re.DOTALL | re.IGNORECASE,
+    )
+    search_text = summary_match.group(1) if summary_match else text
+
+    def _extract_kb(pattern: str) -> float:
+        m = re.search(pattern, search_text, re.MULTILINE | re.IGNORECASE)
+        if not m:
+            return 0.0
+        try:
+            return float(m.group(1).replace(",", "").strip())
+        except ValueError:
+            return 0.0
+
+    java_heap = _extract_kb(r"^\s*Java Heap:\s*([-\d,]+)")
+    native_heap = _extract_kb(r"^\s*Native Heap:\s*([-\d,]+)")
+    code = _extract_kb(r"^\s*Code:\s*([-\d,]+)")
+    stack = _extract_kb(r"^\s*Stack:\s*([-\d,]+)")
+    graphics = _extract_kb(r"^\s*Graphics:\s*([-\d,]+)")
+    private_other = _extract_kb(r"^\s*Private Other:\s*([-\d,]+)")
+    system = _extract_kb(r"^\s*System:\s*([-\d,]+)")
+
+    total_pss = _extract_kb(r"\bTOTAL(?:\s+PSS)?:\s*([-\d,]+)")
+    if total_pss == 0.0 and not summary_match:
+        fallback_m = re.search(r"\bTOTAL(?:\s+PSS)?:\s*([-\d,]+)", text, re.IGNORECASE)
+        if fallback_m:
+            try:
+                total_pss = float(fallback_m.group(1).replace(",", "").strip())
+            except ValueError:
+                total_pss = 0.0
+
+    swap = _extract_kb(r"TOTAL\s+SWAP(?:\s*(?:PSS|\(KB\)))?:\s*([-\d,]+)")
+
+    anon_swap_kb = java_heap + native_heap + private_other + swap
+
+    return {
+        "total_pss_mb": round(total_pss / 1024.0, 2),
+        "anon_swap_mb": round(anon_swap_kb / 1024.0, 2),
+        "graphics_mb": round(graphics / 1024.0, 2),
+        "java_heap_mb": round(java_heap / 1024.0, 2),
+        "native_heap_mb": round(native_heap / 1024.0, 2),
+        "code_mb": round(code / 1024.0, 2),
+        "stack_mb": round(stack / 1024.0, 2),
+        "private_other_mb": round(private_other / 1024.0, 2),
+        "system_mb": round(system / 1024.0, 2),
+        "total_swap_pss_mb": round(swap / 1024.0, 2),
+    }
+
+
+def detect_ram_tier(client: AdbClient, budget: dict[str, Any] | None = None) -> str:
+    """Detects RAM tier ('lowRam' or 'standard') using environment, getprop, or meminfo."""
+    env_tier = os.environ.get("DOGGYTV_RAM_TIER", "").strip()
+    if env_tier in ("lowRam", "standard"):
+        return env_tier
+
+    if client.dry_run:
+        return "lowRam"
+
+    # Check ro.config.low_ram
+    try:
+        prop = client.shell("getprop", "ro.config.low_ram", timeout=5).strip()
+        if prop.lower() == "true":
+            return "lowRam"
+    except Exception:
+        pass
+
+    # Check /proc/meminfo
+    try:
+        meminfo_out = client.shell("cat", "/proc/meminfo", timeout=5)
+        m = re.search(r"MemTotal:\s*(\d+)\s*kB", meminfo_out, re.IGNORECASE)
+        if m:
+            mem_kb = int(m.group(1))
+            ceiling_mb = 1600
+            if budget and "thresholds" in budget:
+                ceiling_mb = budget["thresholds"].get("lowRamTotalMemMbCeiling", 1600)
+            if (mem_kb / 1024.0) <= ceiling_mb:
+                return "lowRam"
+            return "standard"
+    except Exception:
+        pass
+
+    return "lowRam"
+
+
+def run_dpad_burst(
+    client: AdbClient,
+    count: int = 50,
+    keys: tuple[int, ...] = (KEY_RIGHT, KEY_DOWN, KEY_LEFT, KEY_UP),
+    wait_s: float = 0.08,
+) -> None:
+    """Dispatches a rapid burst of D-pad keys to exercise navigation and layout cache."""
+    for i in range(count):
+        k = keys[i % len(keys)]
+        client.key(k, wait_s=wait_s)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,8 +1518,15 @@ def run_phase_1(client: AdbClient, results: list[CheckResult]) -> None:
     )
 
 
-def run_phase_2(client: AdbClient, results: list[CheckResult]) -> None:
-    """Home D-pad navigation, visual focus movement, sidebar expand & Back collapse."""
+def run_phase_2(
+    client: AdbClient,
+    results: list[CheckResult],
+    budget: dict[str, Any] | None = None,
+) -> None:
+    """Home D-pad navigation, visual focus movement, sidebar expand/collapse & jank burst."""
+    if budget is None:
+        budget = load_memory_budget()
+
     before_path, img_before = client.capture_screen("p2_home_before")
     client.key(KEY_RIGHT)
     client.key(KEY_RIGHT)
@@ -1341,6 +1575,49 @@ def run_phase_2(client: AdbClient, results: list[CheckResult]) -> None:
         closed_path,
         client.dry_run,
     )
+
+    # 50-key D-pad navigation burst and frame budget gates
+    tier = detect_ram_tier(client, budget)
+    perf_cfg = (
+        budget.get("subsystems", {}).get("performanceTargets", {}).get(tier, {})
+        if budget
+        else {}
+    )
+    max_jank_pct = perf_cfg.get("maxJankPercent", 15.0 if tier == "lowRam" else 10.0)
+    max_p95_ms = perf_cfg.get("p95FrameTimeMs", 24.0 if tier == "lowRam" else 16.6)
+
+    if client.dry_run:
+        _record(results, 2, "home-dpad-burst-jank", True, "[dry-run]")
+        _record(results, 2, "home-dpad-burst-p95", True, "[dry-run]")
+    else:
+        client.shell("dumpsys", "gfxinfo", APP_PACKAGE, "reset", timeout=15)
+        run_dpad_burst(client, count=50)
+        burst_gfx_text = client.shell("dumpsys", "gfxinfo", APP_PACKAGE, timeout=20)
+        burst_stats = parse_gfxinfo(burst_gfx_text)
+        janky_pct = burst_stats.get("janky_percent")
+        p95 = burst_stats.get("p95_ms")
+
+        jank_pass = janky_pct is not None and janky_pct <= max_jank_pct
+        _record(
+            results,
+            2,
+            "home-dpad-burst-jank",
+            jank_pass,
+            f"janky_percent={janky_pct}% (max {max_jank_pct}%) [{tier}]"
+            if janky_pct is not None
+            else "Failed to parse janky_percent",
+        )
+
+        p95_pass = p95 is not None and p95 <= max_p95_ms
+        _record(
+            results,
+            2,
+            "home-dpad-burst-p95",
+            p95_pass,
+            f"p95_ms={p95}ms (max {max_p95_ms}ms) [{tier}]"
+            if p95 is not None
+            else "Failed to parse p95_ms",
+        )
 
 
 def _open_sidebar_tab(client: AdbClient, steps_down: int) -> None:
@@ -1557,8 +1834,15 @@ def run_phase_6(client: AdbClient, results: list[CheckResult]) -> None:
     )
 
 
-def run_phase_7(client: AdbClient, results: list[CheckResult]) -> None:
-    """Favorites, Settings subscreens, logcat stability audit, and gfxinfo frame stats."""
+def run_phase_7(
+    client: AdbClient,
+    results: list[CheckResult],
+    budget: dict[str, Any] | None = None,
+) -> None:
+    """Favorites, Settings, meminfo ceilings, trim-memory dual-gate, and logcat audit."""
+    if budget is None:
+        budget = load_memory_budget()
+
     _open_sidebar_tab(client, steps_down=3)  # Favorites
     fav_path, _ = client.capture_screen("p7_favorites", decode=False)
     fav_texts = client.dump_texts()
@@ -1587,17 +1871,116 @@ def run_phase_7(client: AdbClient, results: list[CheckResult]) -> None:
     client.key(KEY_CENTER, wait_s=0.5)
     client.key(KEY_CENTER, wait_s=0.4)
 
-    # Logcat & gfxinfo collection
+    tier = detect_ram_tier(client, budget)
+    subsystems = budget.get("subsystems", {}) if budget else {}
+    pss_cfg = subsystems.get("processPss", {}).get(tier, {})
+    anon_cfg = subsystems.get("anonSwap", {}).get(tier, {})
+    gfx_cfg = subsystems.get("graphicsMemory", {}).get(tier, {})
+
+    max_pss_ceiling = pss_cfg.get("maxCeilingMb", 260.0 if tier == "lowRam" else 360.0)
+    target_pss_mb = pss_cfg.get("targetMb", 210.0 if tier == "lowRam" else 300.0)
+    max_anon_ceiling = anon_cfg.get("maxCeilingMb", 160.0 if tier == "lowRam" else 220.0)
+    max_gfx_ceiling = gfx_cfg.get("maxCeilingMb", 40.0 if tier == "lowRam" else 64.0)
+
     if client.dry_run:
+        _record(results, 7, "meminfo-total-pss-ceiling", True, "[dry-run]")
+        _record(results, 7, "meminfo-anon-swap-ceiling", True, "[dry-run]")
+        _record(results, 7, "meminfo-graphics-ceiling", True, "[dry-run]")
+        _record(results, 7, "trim-memory-target", True, "[dry-run]")
+        _record(results, 7, "trim-memory-reclaim", True, "[dry-run]")
+        _record(results, 7, "trim-memory-governor-logcat", True, "[dry-run]")
         _record(results, 7, "logcat-no-crashes-or-js-errors", True, "[dry-run]")
         _record(results, 7, "gfxinfo-frame-stats", True, "[dry-run]")
         return
 
     client.out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Pre-trim meminfo check
+    pre_mem_text = client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20)
+    pre_stats = parse_meminfo(pre_mem_text)
+    pre_pss = pre_stats["total_pss_mb"]
+    pre_anon = pre_stats["anon_swap_mb"]
+    pre_gfx = pre_stats["graphics_mb"]
+
+    pre_pss_pass = pre_pss > 0.0 and pre_pss <= max_pss_ceiling
+    _record(
+        results,
+        7,
+        "meminfo-total-pss-ceiling",
+        pre_pss_pass,
+        f"total_pss={pre_pss}MB <= ceiling={max_pss_ceiling}MB [{tier}]"
+        if pre_pss > 0.0
+        else f"Failed to parse positive total_pss (got {pre_pss}MB) [{tier}]",
+    )
+    pre_anon_pass = pre_anon > 0.0 and pre_anon <= max_anon_ceiling
+    _record(
+        results,
+        7,
+        "meminfo-anon-swap-ceiling",
+        pre_anon_pass,
+        f"anon_swap={pre_anon}MB <= ceiling={max_anon_ceiling}MB [{tier}]"
+        if pre_anon > 0.0
+        else f"Failed to parse positive anon_swap (got {pre_anon}MB) [{tier}]",
+    )
+    pre_gfx_pass = pre_gfx >= 0.0 and pre_gfx <= max_gfx_ceiling
+    _record(
+        results,
+        7,
+        "meminfo-graphics-ceiling",
+        pre_gfx_pass,
+        f"graphics={pre_gfx}MB <= ceiling={max_gfx_ceiling}MB [{tier}]",
+    )
+
+    # am send-trim-memory RUNNING_CRITICAL
+    client.shell("am", "send-trim-memory", APP_PACKAGE, "RUNNING_CRITICAL", timeout=15)
+    time.sleep(1.8)
+
+    # Post-trim meminfo check (Dual-gate contract)
+    post_mem_text = client.shell("dumpsys", "meminfo", APP_PACKAGE, timeout=20)
+    post_stats = parse_meminfo(post_mem_text)
+    post_pss = post_stats["total_pss_mb"]
+
+    target_pass = post_pss > 0.0 and post_pss <= target_pss_mb
+    reclaimed_mb = round(pre_pss - post_pss, 2)
+    reclaim_pass = pre_pss > 0.0 and post_pss > 0.0 and post_pss <= pre_pss
+
+    _record(
+        results,
+        7,
+        "trim-memory-target",
+        target_pass,
+        f"post_trim_pss={post_pss}MB <= target={target_pss_mb}MB [{tier}]"
+        if post_pss > 0.0
+        else f"Failed to parse positive post_trim_pss (got {post_pss}MB) [{tier}]",
+    )
+    _record(
+        results,
+        7,
+        "trim-memory-reclaim",
+        reclaim_pass,
+        f"reclaimed={reclaimed_mb}MB (pre={pre_pss}MB -> post={post_pss}MB) [{tier}]"
+        if (pre_pss > 0.0 and post_pss > 0.0)
+        else f"Invalid PSS values for reclaim calculation (pre={pre_pss}MB, post={post_pss}MB) [{tier}]",
+    )
+
+    # Logcat collection & TvMemoryGovernor check
     log_res = client.adb("logcat", "-d", "-v", "time", timeout=25)
     log_text = log_res.stdout or ""
     log_file = client.out_dir / "logcat.txt"
     log_file.write_text(log_text, encoding="utf-8", errors="replace")
+
+    gov_logged = "TvMemoryGovernor" in log_text and "onTrimMemory" in log_text
+    _record(
+        results,
+        7,
+        "trim-memory-governor-logcat",
+        gov_logged,
+        "TvMemoryGovernor onTrimMemory observed in logcat"
+        if gov_logged
+        else "TvMemoryGovernor onTrimMemory not found in logcat",
+        artifact=log_file,
+    )
+
     issues = analyze_logcat(log_text)
     _record(
         results,
@@ -1608,6 +1991,7 @@ def run_phase_7(client: AdbClient, results: list[CheckResult]) -> None:
         artifact=log_file,
     )
 
+    # Existing gfxinfo frame stats
     gfx_text = client.shell("dumpsys", "gfxinfo", APP_PACKAGE, timeout=20)
     gfx_file = client.out_dir / "gfxinfo.txt"
     gfx_file.write_text(gfx_text, encoding="utf-8", errors="replace")
@@ -1761,14 +2145,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Reports written: {json_path} | {md_path}")
             return 1
 
+    budget = load_memory_budget()
+
     phase_runners = {
         1: run_phase_1,
-        2: run_phase_2,
+        2: lambda c, r: run_phase_2(c, r, budget=budget),
         3: run_phase_3,
         4: run_phase_4,
         5: run_phase_5,
         6: run_phase_6,
-        7: run_phase_7,
+        7: lambda c, r: run_phase_7(c, r, budget=budget),
     }
     for phase in phases:
         if phase in phase_runners:
