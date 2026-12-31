@@ -15,6 +15,11 @@ import type {
   TvMemoryCapabilities,
   TvMemoryNativeBinding,
   TvMemoryStatus,
+  GovernorMode,
+  PressureTier,
+  TvMemoryDiagnostics,
+  ProcessMemoryStats,
+  PurgeResult,
 } from "./types";
 
 export * from "./types";
@@ -66,6 +71,32 @@ export function createTvMemoryAdapter(
       clearGlideCaches: async () => ({ cleared: false, bytesFreed: 0 }),
       trimMemory: async () => false,
       addTrimListener: () => ({ remove: () => {} }),
+
+      getGovernorMode: async (): Promise<GovernorMode> => "enforce",
+      setGovernorMode: async (): Promise<boolean> => false,
+      getPressureTier: async (): Promise<PressureTier> => "normal",
+      getDiagnostics: async (): Promise<TvMemoryDiagnostics> => ({
+        events: [],
+        governorMode: "enforce",
+        activePressureTier: "normal",
+        registeredTrimmers: [],
+      }),
+      clearDiagnostics: async (): Promise<boolean> => false,
+      getProcessMemoryStats: async (): Promise<ProcessMemoryStats> => ({
+        processPssBytes: 150 * 1024 * 1024,
+        anonSwapBytes: 80 * 1024 * 1024,
+        graphicsBytes: 25 * 1024 * 1024,
+        catalogDbBytes: 4 * 1024 * 1024,
+        jioDbBytes: 12 * 1024 * 1024,
+        glideDiskBytes: 20 * 1024 * 1024,
+        asyncStorageBytes: 10 * 1024,
+        activePressureTier: "normal",
+        governorMode: "enforce",
+      }),
+      purgeAllCaches: async (): Promise<PurgeResult> => ({
+        cleared: true,
+        bytesFreed: 0,
+      }),
 
       catalogSyncPlaylist: async () => ({
         status: "error",
@@ -289,6 +320,68 @@ export function createTvMemoryAdapter(
     catalogGetDatabaseSize: async (): Promise<number> => {
       if (!nativeBinding.catalogGetDatabaseSize) return 0;
       return nativeBinding.catalogGetDatabaseSize();
+    },
+
+    getGovernorMode: async (): Promise<GovernorMode> => {
+      const mode = nativeBinding.getGovernorMode ? nativeBinding.getGovernorMode() : "enforce";
+      return (mode as GovernorMode) || "enforce";
+    },
+
+    setGovernorMode: async (mode: GovernorMode): Promise<boolean> => {
+      if (!nativeBinding.setGovernorMode) return false;
+      return nativeBinding.setGovernorMode(mode);
+    },
+
+    getPressureTier: async (): Promise<PressureTier> => {
+      const tier = nativeBinding.getPressureTier ? nativeBinding.getPressureTier() : "normal";
+      return (tier as PressureTier) || "normal";
+    },
+
+    getDiagnostics: async (): Promise<TvMemoryDiagnostics> => {
+      if (!nativeBinding.getDiagnostics) {
+        return {
+          events: [],
+          governorMode: "enforce",
+          activePressureTier: "normal",
+          registeredTrimmers: [],
+        };
+      }
+      const raw = nativeBinding.getDiagnostics();
+      return {
+        events: raw.events || [],
+        governorMode: (raw.governorMode as GovernorMode) || "enforce",
+        activePressureTier: (raw.activePressureTier as PressureTier) || "normal",
+        registeredTrimmers: raw.registeredTrimmers || [],
+      };
+    },
+
+    clearDiagnostics: async (): Promise<boolean> => {
+      if (!nativeBinding.clearDiagnostics) return false;
+      return nativeBinding.clearDiagnostics();
+    },
+
+    getProcessMemoryStats: async (): Promise<ProcessMemoryStats> => {
+      if (!nativeBinding.getProcessMemoryStats) {
+        return {
+          processPssBytes: 0,
+          anonSwapBytes: 0,
+          graphicsBytes: 0,
+          catalogDbBytes: 0,
+          jioDbBytes: 0,
+          glideDiskBytes: 0,
+          asyncStorageBytes: 0,
+          activePressureTier: "normal",
+          governorMode: "enforce",
+        };
+      }
+      return nativeBinding.getProcessMemoryStats();
+    },
+
+    purgeAllCaches: async (): Promise<PurgeResult> => {
+      if (!nativeBinding.purgeAllCaches) {
+        return { cleared: false, bytesFreed: 0 };
+      }
+      return nativeBinding.purgeAllCaches();
     },
   };
 }

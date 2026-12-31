@@ -547,6 +547,21 @@ object JioTVPlaybackController {
     return true
   }
 
+  fun stopPreviewPlayback(): Boolean {
+    val stopGen = synchronized(playbackOwnerLock) {
+      if (currentPlaybackOwner != "preview") return@synchronized null
+      val gen = currentPlaybackGen
+      currentPlaybackOwner = null
+      pendingChannelId = null
+      currentPlaybackGen = gen + 1L
+      gen + 1L
+    } ?: return false
+    runOnMain {
+      stopPlaybackOnMain(expectedGen = stopGen)
+    }
+    return true
+  }
+
   internal fun tuneIfCurrent(
     context: Context,
     channelId: String,

@@ -47,6 +47,15 @@ class TvMemoryModuleTest {
     assertNotNull(def.syncFunctions["catalogRemoveChannelFromCustomGroup"])
     assertNotNull(def.syncFunctions["catalogPrune"])
     assertNotNull(def.syncFunctions["catalogGetDatabaseSize"])
+
+    // Stage 2C Governor & Diagnostics functions
+    assertNotNull(def.syncFunctions["getGovernorMode"])
+    assertNotNull(def.syncFunctions["setGovernorMode"])
+    assertNotNull(def.syncFunctions["getPressureTier"])
+    assertNotNull(def.syncFunctions["getDiagnostics"])
+    assertNotNull(def.syncFunctions["clearDiagnostics"])
+    assertNotNull(def.asyncFunctions["getProcessMemoryStats"])
+    assertNotNull(def.asyncFunctions["purgeAllCaches"])
   }
 
   @Test
@@ -148,5 +157,28 @@ class TvMemoryModuleTest {
     TvMemoryRegistry.onLowMemory()
 
     testDb.close()
+  }
+
+  @Test
+  fun testStage2CGovernorAndDiagnostics() {
+    val module = TvMemoryModule()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // Stats with context and null
+    val stats = module.getProcessMemoryStatsMap(context)
+    assertNotNull(stats["processPssBytes"])
+    assertNotNull(stats["activePressureTier"])
+    assertNotNull(stats["governorMode"])
+
+    val nullStats = module.getProcessMemoryStatsMap(null)
+    assertNotNull(nullStats["processPssBytes"])
+
+    // Purge caches with context and null
+    val purge = module.purgeAllCachesInternal(context)
+    assertEquals(true, purge["cleared"])
+    assertNotNull(purge["bytesFreed"])
+
+    val nullPurge = module.purgeAllCachesInternal(null)
+    assertEquals(true, nullPurge["cleared"])
   }
 }

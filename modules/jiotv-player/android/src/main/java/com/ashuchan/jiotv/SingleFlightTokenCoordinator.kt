@@ -104,9 +104,76 @@ class SingleFlightTokenCoordinator(
   private val zapGeneration = AtomicLong(0L)
   private val refreshLock = Any()
   private val otpLock = Any()
+  private val streamCacheLock = Any()
   private var otpSendInFlight: Boolean = false
 
   fun currentZapGeneration(): Long = zapGeneration.get()
+  fun cachedStreamCount(): Int = streamCache.size
+
+  fun putStreamDescriptorBounded(channelId: String, descriptor: JioStreamDescriptor) {
+    val now = elapsedRealtimeMs()
+    synchronized(streamCacheLock) {
+      if (streamCache.size >= MAX_CACHE_ENTRIES && !streamCache.containsKey(channelId)) {
+        val iterator = streamCache.entries.iterator()
+        while (iterator.hasNext()) {
+          val entry = iterator.next()
+          if (entry.value.expiresAtElapsedMs <= now) {
+            iterator.remove()
+          }
+        }
+      }
+      if (streamCache.size >= MAX_CACHE_ENTRIES && !streamCache.containsKey(channelId)) {
+        val inFlightChannelIds = inFlight.keys.map { it.channelId }.toSet()
+        val evictTarget = streamCache.entries
+          .filter { it.key !in inFlightChannelIds }
+          .minByOrNull { it.value.expiresAtElapsedMs }
+        if (evictTarget != null) {
+          streamCache.remove(evictTarget.key)
+        } else {
+          val fallbackTarget = streamCache.entries.minByOrNull { it.value.expiresAtElapsedMs }
+          if (fallbackTarget != null) {
+            streamCache.remove(fallbackTarget.key)
+          }
+        }
+      }
+      streamCache[channelId] = descriptor
+
+      if (authRefreshWindowByChannel.size > MAX_CACHE_ENTRIES) {
+        val excess = authRefreshWindowByChannel.size - MAX_CACHE_ENTRIES
+        val toRemove = authRefreshWindowByChannel.keys.take(excess)
+        toRemove.forEach { authRefreshWindowByChannel.remove(it) }
+      }
+    }
+  }
+
+  fun trimCaches(critical: Boolean) {
+    synchronized(streamCacheLock) {
+      if (critical) {
+        val inFlightChannelIds = inFlight.keys.map { it.channelId }.toSet()
+        val toRemove = streamCache.keys.filter { it !in inFlightChannelIds }
+        toRemove.forEach { streamCache.remove(it) }
+        authRefreshWindowByChannel.clear()
+      } else {
+        val now = elapsedRealtimeMs()
+        val it = streamCache.entries.iterator()
+        while (it.hasNext()) {
+          if (it.next().value.expiresAtElapsedMs <= now) {
+            it.remove()
+          }
+        }
+        if (streamCache.size > MAX_CACHE_ENTRIES / 2) {
+          val inFlightChannelIds = inFlight.keys.map { it.channelId }.toSet()
+          val excess = streamCache.size - (MAX_CACHE_ENTRIES / 2)
+          val toEvict = streamCache.entries
+            .filter { it.key !in inFlightChannelIds }
+            .sortedBy { it.value.expiresAtElapsedMs }
+            .take(excess)
+            .map { it.key }
+          toEvict.forEach { streamCache.remove(it) }
+        }
+      }
+    }
+  }
 
   fun advanceZapGeneration(): Long {
     val next = zapGeneration.incrementAndGet()
@@ -134,8 +201,10 @@ class SingleFlightTokenCoordinator(
 
   fun clearAllStreams() {
     advanceZapGeneration()
-    streamCache.clear()
-    authRefreshWindowByChannel.clear()
+    synchronized(streamCacheLock) {
+      streamCache.clear()
+      authRefreshWindowByChannel.clear()
+    }
   }
 
   fun invalidateChannel(channelId: String) {
@@ -281,7 +350,7 @@ class SingleFlightTokenCoordinator(
   ): JioStreamDescriptor {
     if (vault.currentEpoch() == startEpoch) {
       val anchored = fresh.copy(sessionEpoch = startEpoch)
-      streamCache[channelId] = anchored
+      putStreamDescriptorBounded(channelId, anchored)
       return anchored
     }
     throw JioCodedException(JioErrorCode.JIO_REAUTH_REQUIRED)
@@ -464,6 +533,7 @@ class SingleFlightTokenCoordinator(
   }
 
   companion object {
+    const val MAX_CACHE_ENTRIES = 64
     const val DEFAULT_BUDGET_MS = 12_000L
     const val REFRESH_LEAD_MS = 25_000L
     const val MIN_TTL_MS = 30_000L

@@ -3,8 +3,12 @@ package com.ashuchan.tvmemory
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Debug
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import java.io.File
 
 class TvMemoryModule : Module() {
 
@@ -21,7 +25,7 @@ class TvMemoryModule : Module() {
     return dbInstance ?: synchronized(this) {
       dbInstance ?: CatalogCacheDb(context).also {
         dbInstance = it
-        registerCatalogTrimmer(it, context)
+        registerCatalogTrimmer(context)
       }
     }
   }
@@ -50,19 +54,21 @@ class TvMemoryModule : Module() {
     coordinatorInstance = coordinator
   }
 
-  private fun registerCatalogTrimmer(db: CatalogCacheDb, context: Context) {
+  private fun registerCatalogTrimmer(context: Context) {
     val tier = MemoryBudgetContract.getTier(context)
     val hardCap = MemoryBudgetContract.getBudget(tier).iptvSqliteCatalog.maxMb * 1024L * 1024L
     TvMemoryRegistry.registerTrimmer(object : TvMemoryRegistry.MemoryTrimmer {
       override val name: String = "CatalogCacheDb"
       override val threadPolicy: TvMemoryRegistry.ThreadPolicy = TvMemoryRegistry.ThreadPolicy.IO
       override fun onTrim(level: Int) {
+        val currentDb = dbInstance ?: return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-          db.pruneAndEnforceSizeCap(hardCap)
+          currentDb.pruneAndEnforceSizeCap(hardCap)
         }
       }
       override fun onLowMemory() {
-        db.pruneAndEnforceSizeCap(hardCap)
+        val currentDb = dbInstance ?: return
+        currentDb.pruneAndEnforceSizeCap(hardCap)
       }
     })
   }
@@ -97,13 +103,68 @@ class TvMemoryModule : Module() {
       trimMemoryInternal(level, context)
     }
 
+    // --- Stage 2C Governor & Live Diagnostics ---
+
+    Function("getGovernorMode") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      if (context != null) TvMemoryGovernor.init(context)
+      TvMemoryGovernor.getMode().key
+    }
+
+    Function("setGovernorMode") { modeStr: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      if (context != null) {
+        TvMemoryGovernor.setMode(context, GovernorMode.fromKey(modeStr))
+        true
+      } else false
+    }
+
+    Function("getPressureTier") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      if (context != null) TvMemoryGovernor.init(context)
+      TvMemoryGovernor.getActivePressureTier().key
+    }
+
+    Function("getDiagnostics") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      if (context != null) TvMemoryGovernor.init(context)
+      mapOf(
+        "events" to TvMemoryGovernor.getEventSnapshot(),
+        "governorMode" to TvMemoryGovernor.getMode().key,
+        "activePressureTier" to TvMemoryGovernor.getActivePressureTier().key,
+        "registeredTrimmers" to TvMemoryRegistry.getRegisteredTrimmerNames()
+      )
+    }
+
+    Function("clearDiagnostics") {
+      TvMemoryGovernor.clearEventLog()
+      true
+    }
+
+    AsyncFunction("getProcessMemoryStats") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      runBlocking(Dispatchers.IO) {
+        getProcessMemoryStatsMap(context)
+      }
+    }
+
+    AsyncFunction("purgeAllCaches") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      runBlocking(Dispatchers.IO) {
+        purgeAllCachesInternal(context)
+      }
+    }
+
+    OnActivityEntersForeground {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+      context?.let { TvMemoryGovernor.onAppResume(it) }
+    }
+
     // --- Stage 2A Catalog Ingestion & Sync ---
-    // Note: runBlocking(Dispatchers.IO) guarantees background thread offloading while remaining
-    // fully compatible with Expo Module DSL overloads across React Native versions and Robolectric.
     AsyncFunction("catalogSyncPlaylist") { playlistId: String, url: String, name: String?, forceRefresh: Boolean? ->
       val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
         ?: return@AsyncFunction mapOf("status" to "error", "channelCount" to 0, "error" to "Context not available")
-      kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+      runBlocking(Dispatchers.IO) {
         getCoordinator(context).syncPlaylist(
           playlistId = playlistId,
           url = url,
@@ -116,7 +177,7 @@ class TvMemoryModule : Module() {
     AsyncFunction("catalogIngestM3uContent") { playlistId: String, name: String, url: String, content: String ->
       val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
         ?: return@AsyncFunction mapOf("status" to "error", "channelCount" to 0, "error" to "Context not available")
-      kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+      runBlocking(Dispatchers.IO) {
         getCoordinator(context).ingestM3uContent(
           playlistId = playlistId,
           name = name,
@@ -418,9 +479,10 @@ class TvMemoryModule : Module() {
   }
 
   internal fun trimMemoryInternal(level: Int, context: Context?): Boolean {
-    TvMemoryRegistry.onTrimMemory(level)
     if (context != null) {
-      TvMemoryRegistry.performLazyGlideTrim(context, level)
+      TvMemoryGovernor.onTrimMemory(context, level)
+    } else {
+      TvMemoryRegistry.onTrimMemory(level)
     }
     try {
       sendEvent("onMemoryTrim", mapOf("level" to level))
@@ -428,5 +490,98 @@ class TvMemoryModule : Module() {
       // Expected in standalone unit tests without JS event dispatcher
     }
     return true
+  }
+
+  internal fun getProcessMemoryStatsMap(context: Context?): Map<String, Any> {
+    if (context != null) {
+      TvMemoryGovernor.init(context)
+      TvMemoryGovernor.deescalateTierIfHealthy(context, reason = "getProcessMemoryStats")
+    }
+
+    var pssKb = Debug.getPss()
+    var anonSwapKb = 0L
+    var graphicsKb = 0L
+
+    try {
+      val memInfo = Debug.MemoryInfo()
+      Debug.getMemoryInfo(memInfo)
+      if (memInfo.totalPss > 0) {
+        pssKb = memInfo.totalPss.toLong()
+      }
+      val anonRss = memInfo.getMemoryStat("summary.anon-rss")?.toLongOrNull() ?: 0L
+      val swap = memInfo.getMemoryStat("summary.total-swap")?.toLongOrNull() ?: 0L
+      anonSwapKb = anonRss + swap
+      graphicsKb = memInfo.getMemoryStat("summary.graphics")?.toLongOrNull() ?: (pssKb / 8L)
+    } catch (_: Throwable) {}
+
+    val catalogDbBytes = if (context != null) {
+      val f = File(context.noBackupFilesDir, "doggytv_catalog.db")
+      val wal = File(context.noBackupFilesDir, "doggytv_catalog.db-wal")
+      val shm = File(context.noBackupFilesDir, "doggytv_catalog.db-shm")
+      (if (f.exists()) f.length() else 0L) +
+      (if (wal.exists()) wal.length() else 0L) +
+      (if (shm.exists()) shm.length() else 0L)
+    } else 0L
+
+    val jioDbBytes = if (context != null) {
+      val f = File(context.noBackupFilesDir, "doggytv_jiotv.db")
+      val wal = File(context.noBackupFilesDir, "doggytv_jiotv.db-wal")
+      val shm = File(context.noBackupFilesDir, "doggytv_jiotv.db-shm")
+      (if (f.exists()) f.length() else 0L) +
+      (if (wal.exists()) wal.length() else 0L) +
+      (if (shm.exists()) shm.length() else 0L)
+    } else 0L
+
+    val glideDiskBytes = if (context != null) {
+      val dir = File(context.cacheDir, "image_manager_disk_cache")
+      if (dir.exists() && dir.isDirectory) {
+        dir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+      } else 0L
+    } else 0L
+
+    val asyncStorageBytes = if (context != null) {
+      val dir = File(context.filesDir, "RKStorage")
+      if (dir.exists() && dir.isDirectory) {
+        dir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+      } else {
+        val db = File(context.filesDir, "RKStorage.db")
+        if (db.exists()) db.length() else 0L
+      }
+    } else 0L
+
+    return mapOf(
+      "processPssBytes" to (pssKb * 1024L).coerceAtLeast(0L),
+      "anonSwapBytes" to (anonSwapKb * 1024L).coerceAtLeast(0L),
+      "graphicsBytes" to (graphicsKb * 1024L).coerceAtLeast(0L),
+      "catalogDbBytes" to catalogDbBytes,
+      "jioDbBytes" to jioDbBytes,
+      "glideDiskBytes" to glideDiskBytes,
+      "asyncStorageBytes" to asyncStorageBytes,
+      "activePressureTier" to TvMemoryGovernor.getActivePressureTier().key,
+      "governorMode" to TvMemoryGovernor.getMode().key
+    )
+  }
+
+  internal fun purgeAllCachesInternal(context: Context?): Map<String, Any> {
+    var bytesFreed = 0L
+    if (context != null) {
+      TvMemoryRegistry.performLazyGlideTrim(context, ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+      TvMemoryRegistry.onLowMemory()
+
+      val db = dbInstance
+      if (db != null) {
+        val initialSize = db.getDatabaseSize()
+        db.pruneAndEnforceSizeCap(0L)
+        val finalSize = db.getDatabaseSize()
+        bytesFreed += (initialSize - finalSize).coerceAtLeast(0L)
+      }
+
+      TvMemoryGovernor.onPostPurge(context, bytesFreed)
+    }
+
+    return mapOf(
+      "cleared" to true,
+      "bytesFreed" to bytesFreed
+    )
   }
 }

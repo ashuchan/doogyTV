@@ -32,14 +32,25 @@ object TvMemoryRegistry {
   private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   fun registerTrimmer(trimmer: MemoryTrimmer) {
-    if (!trimmers.contains(trimmer)) {
+    synchronized(this) {
+      trimmers.removeAll { it.name == trimmer.name }
       trimmers.add(trimmer)
     }
   }
 
   fun unregisterTrimmer(trimmer: MemoryTrimmer) {
-    trimmers.remove(trimmer)
+    synchronized(this) {
+      trimmers.removeAll { it.name == trimmer.name }
+    }
   }
+
+  fun unregisterTrimmerByName(name: String) {
+    synchronized(this) {
+      trimmers.removeAll { it.name == name }
+    }
+  }
+
+  fun getRegisteredTrimmerNames(): List<String> = trimmers.map { it.name }
 
   fun onTrimMemory(level: Int) {
     for (trimmer in trimmers) {

@@ -57,13 +57,11 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    com.ashuchan.tvmemory.TvMemoryRegistry.onTrimMemory(level)
-    com.ashuchan.tvmemory.TvMemoryRegistry.performLazyGlideTrim(this, level)
+    com.ashuchan.tvmemory.TvMemoryGovernor.onTrimMemory(this, level)
   }
 
   override fun onLowMemory() {
     super.onLowMemory()
-    com.ashuchan.tvmemory.TvMemoryRegistry.onLowMemory()
-    com.ashuchan.tvmemory.TvMemoryRegistry.performLazyGlideTrim(this, android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    com.ashuchan.tvmemory.TvMemoryGovernor.onLowMemory(this)
   }
 }

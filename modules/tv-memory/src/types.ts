@@ -112,6 +112,46 @@ export interface TvMemoryStatus {
 
 export type MemoryTrimLevel = number;
 
+export type GovernorMode = "enforce" | "observe" | "off";
+export type PressureTier = "normal" | "tight" | "critical";
+
+export interface TvMemoryEventLog {
+  timestampMs: number;
+  eventType: string;
+  source: string;
+  level: number;
+  governorMode: GovernorMode;
+  pressureTier: PressureTier;
+  availableMemBytes: number;
+  totalMemBytes: number;
+  lowMemory: boolean;
+  actionSummary: string;
+}
+
+export interface TvMemoryDiagnostics {
+  events: TvMemoryEventLog[];
+  governorMode: GovernorMode;
+  activePressureTier: PressureTier;
+  registeredTrimmers: string[];
+}
+
+export interface ProcessMemoryStats {
+  processPssBytes: number;
+  anonSwapBytes: number;
+  graphicsBytes: number;
+  catalogDbBytes: number;
+  jioDbBytes: number;
+  glideDiskBytes: number;
+  asyncStorageBytes: number;
+  activePressureTier: PressureTier;
+  governorMode: GovernorMode;
+}
+
+export interface PurgeResult {
+  cleared: boolean;
+  bytesFreed: number;
+}
+
 // --- Stage 2A Catalog Types ---
 
 export interface CatalogPlaylist {
@@ -233,6 +273,15 @@ export interface TvMemoryAdapter {
 
   catalogPrune(maxBytes?: number): Promise<number>;
   catalogGetDatabaseSize(): Promise<number>;
+
+  // Stage 2C Governor & Diagnostics APIs
+  getGovernorMode(): Promise<GovernorMode>;
+  setGovernorMode(mode: GovernorMode): Promise<boolean>;
+  getPressureTier(): Promise<PressureTier>;
+  getDiagnostics(): Promise<TvMemoryDiagnostics>;
+  clearDiagnostics(): Promise<boolean>;
+  getProcessMemoryStats(): Promise<ProcessMemoryStats>;
+  purgeAllCaches(): Promise<PurgeResult>;
 }
 
 export interface TvMemoryNativeBinding {
@@ -274,4 +323,17 @@ export interface TvMemoryNativeBinding {
 
   catalogPrune?(maxBytes: number | null): number;
   catalogGetDatabaseSize?(): number;
+
+  getGovernorMode?(): string;
+  setGovernorMode?(mode: string): boolean;
+  getPressureTier?(): string;
+  getDiagnostics?(): {
+    events: TvMemoryEventLog[];
+    governorMode: string;
+    activePressureTier: string;
+    registeredTrimmers: string[];
+  };
+  clearDiagnostics?(): boolean;
+  getProcessMemoryStats?(): Promise<ProcessMemoryStats>;
+  purgeAllCaches?(): Promise<PurgeResult>;
 }

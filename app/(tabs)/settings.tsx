@@ -99,6 +99,7 @@ export default function SettingsScreen() {
   const handleAddPlaylist = () => router.push("/settings/add-playlist");
   const handleAbout = () => router.push("/settings/about");
   const handleUpdateSettings = () => router.push("/settings/update-settings");
+  const handleMemoryInspector = () => router.push("/settings/memory-inspector");
 
   const handleRestoreDefaultPlaylist = () => {
     resetToDefaultPlaylist();
@@ -151,8 +152,9 @@ export default function SettingsScreen() {
     }
     rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
     rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
+    rows.push({ actions: [{ id: "memory-inspector", onPress: handleMemoryInspector }] });
 
-    // Append JioTV Mode rows strictly AFTER About so existing row indices stay intact
+    // Append JioTV Mode rows strictly AFTER About & Memory Inspector so existing row indices stay intact
     rows.push({ actions: [{ id: "jiotv-toggle", onPress: handleToggleJioTV }] });
     if (jioEnabled) {
       rows.push({
@@ -746,6 +748,13 @@ export default function SettingsScreen() {
             <Info size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
             "About",
             handleAbout
+          )}
+
+          {renderMenuButton(
+            "memory-inspector",
+            <Activity size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
+            "Memory & Cache Inspector",
+            handleMemoryInspector
           )}
 
           {/* JioTV Mode Section (placed after About to preserve existing D-pad row indices) */}
