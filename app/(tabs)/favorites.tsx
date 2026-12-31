@@ -18,6 +18,7 @@ import { CuteEmptyState } from "@/components/CuteEmptyState";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
 import { Channel } from "@/types/channel";
+import { catalogDb } from "@/services/catalog-db";
 
 export default function FavoritesScreen() {
   const router = useRouter();
@@ -43,11 +44,48 @@ export default function FavoritesScreen() {
   const [groupModalVisible, setGroupModalVisible] = useState(false);
   const isAnyModalOpen = menuModalVisible || groupModalVisible;
 
+  const [dbFavoriteChannels, setDbFavoriteChannels] = useState<Channel[]>([]);
+
+  useEffect(() => {
+    useFavoritesStore.getState().syncFromDb().catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const iptvIds = favorites.filter((id) => !id.startsWith("jiotv:"));
+    if (iptvIds.length === 0) {
+      setDbFavoriteChannels([]);
+      return;
+    }
+    catalogDb
+      .getChannelsByIds(iptvIds)
+      .then((channels) => {
+        if (!cancelled) {
+          setDbFavoriteChannels(channels);
+        }
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+  }, [favorites]);
+
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
   const m3uById = useMemo(() => getPlaylistIndex(safePlaylists).channelById, [safePlaylists]);
+
+  const combinedM3uById = useMemo(() => {
+    const map = new Map(m3uById);
+    for (const ch of dbFavoriteChannels) {
+      if (!map.has(ch.id)) {
+        map.set(ch.id, ch);
+      }
+    }
+    return map;
+  }, [m3uById, dbFavoriteChannels]);
+
   const favoriteChannels = useMemo(
-    () => resolveUnifiedChannelsByIds(favorites, m3uById, jioChannelById),
-    [favorites, m3uById, jioChannelById]
+    () => resolveUnifiedChannelsByIds(favorites, combinedM3uById, jioChannelById),
+    [favorites, combinedM3uById, jioChannelById]
   );
 
   useEffect(() => {

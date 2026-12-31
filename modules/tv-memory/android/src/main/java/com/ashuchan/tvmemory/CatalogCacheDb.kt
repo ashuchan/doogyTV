@@ -678,6 +678,95 @@ class CatalogCacheDb(
     return out
   }
 
+  // --- Channel Metadata & Batch Resolution (Stage 2B) ---
+
+  fun getChannel(id: String): Map<String, Any?>? {
+    val sql = """
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      FROM channels WHERE id = ?
+    """.trimIndent()
+    readableDatabase.rawQuery(sql, arrayOf(id)).use { c ->
+      if (c.moveToFirst()) {
+        return mapOf(
+          "id" to c.getString(0),
+          "playlistId" to c.getString(1),
+          "name" to c.getString(2),
+          "groupTitle" to c.getString(3),
+          "categories" to c.getString(4).split(";").filter { it.isNotEmpty() },
+          "logoUrl" to c.getString(5),
+          "tvgId" to c.getString(6),
+          "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
+          "sortOrder" to c.getInt(8)
+        )
+      }
+    }
+    return null
+  }
+
+  fun getChannelsByIds(ids: List<String>): List<Map<String, Any?>> {
+    if (ids.isEmpty()) return emptyList()
+    val distinctIds = ids.distinct().take(120)
+    val placeholders = distinctIds.joinToString(",") { "?" }
+    val sql = """
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      FROM channels WHERE id IN ($placeholders)
+      ORDER BY sort_order ASC, id ASC
+    """.trimIndent()
+
+    val out = ArrayList<Map<String, Any?>>(distinctIds.size)
+    readableDatabase.rawQuery(sql, distinctIds.toTypedArray()).use { c ->
+      while (c.moveToNext()) {
+        out.add(
+          mapOf(
+            "id" to c.getString(0),
+            "playlistId" to c.getString(1),
+            "name" to c.getString(2),
+            "groupTitle" to c.getString(3),
+            "categories" to c.getString(4).split(";").filter { it.isNotEmpty() },
+            "logoUrl" to c.getString(5),
+            "tvgId" to c.getString(6),
+            "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
+            "sortOrder" to c.getInt(8)
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  fun getCategories(playlistId: String? = null): List<String> {
+    val (sql, args) = if (!playlistId.isNullOrBlank()) {
+      Pair("SELECT DISTINCT group_title, categories_norm FROM channels WHERE playlist_id = ?", arrayOf(playlistId))
+    } else {
+      Pair("SELECT DISTINCT group_title, categories_norm FROM channels", emptyArray<String>())
+    }
+
+    val categories = LinkedHashSet<String>()
+    readableDatabase.rawQuery(sql, args).use { c ->
+      while (c.moveToNext()) {
+        val group = c.getString(0)
+        if (!group.isNullOrBlank()) {
+          group.split(";").forEach { g ->
+            val trimmed = g.trim()
+            if (trimmed.isNotEmpty()) {
+              categories.add(trimmed)
+            }
+          }
+        }
+        val catsNorm = c.getString(1)
+        if (!catsNorm.isNullOrBlank()) {
+          catsNorm.split(";").forEach { cat ->
+            val trimmed = cat.trim()
+            if (trimmed.isNotEmpty()) {
+              categories.add(trimmed)
+            }
+          }
+        }
+      }
+    }
+    return categories.sorted()
+  }
+
   // --- Decrypted Stream URL On-Demand ---
 
   fun getDecryptedStreamUrl(channelId: String, vault: CatalogUrlVault): String? {

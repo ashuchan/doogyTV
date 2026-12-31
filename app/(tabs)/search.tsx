@@ -20,6 +20,7 @@ import { ResponsiveLayout } from "@/components/ResponsiveLayout";
 import { CuteEmptyState } from "@/components/CuteEmptyState";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
+import { catalogDb } from "@/services/catalog-db";
 
 export const MAX_SEARCH_RESULTS = 200;
 
@@ -94,19 +95,47 @@ export default function SearchScreen() {
 
       const m3uTimer = setTimeout(() => {
         if (reqId !== jioSearchReqIdRef.current) return;
-        const results: Channel[] = [];
+        let results: Channel[] = [];
         let matches = 0;
-        for (const channel of allChannels) {
-          if (
-            (channel.name ?? "").toLowerCase().includes(lowered) ||
-            (channel.category ?? "").toLowerCase().includes(lowered)
-          ) {
-            matches += 1;
-            if (results.length < MAX_SEARCH_RESULTS) {
-              results.push(channel);
+
+        if (allChannels.length > 0) {
+          for (const channel of allChannels) {
+            if (
+              (channel.name ?? "").toLowerCase().includes(lowered) ||
+              (channel.category ?? "").toLowerCase().includes(lowered)
+            ) {
+              matches += 1;
+              if (results.length < MAX_SEARCH_RESULTS) {
+                results.push(channel);
+              }
             }
           }
         }
+
+        if (results.length === 0 && allChannels.length === 0) {
+          catalogDb
+            .searchChannels(trimmed, MAX_SEARCH_RESULTS)
+            .then((dbResults) => {
+              if (reqId !== jioSearchReqIdRef.current) return;
+              latestM3uMatchesRef.current = dbResults;
+              latestM3uTotalRef.current = dbResults.length;
+              pendingM3u = false;
+              const merged = mergeSearchResults(
+                dbResults,
+                latestJioMatchesRef.current,
+                MAX_SEARCH_RESULTS
+              );
+              setSearchResults(merged);
+              setTotalMatches(dbResults.length + latestJioMatchesRef.current.length);
+              settleIfDone();
+            })
+            .catch(() => {
+              pendingM3u = false;
+              settleIfDone();
+            });
+          return;
+        }
+
         latestM3uMatchesRef.current = results;
         latestM3uTotalRef.current = matches;
         pendingM3u = false;

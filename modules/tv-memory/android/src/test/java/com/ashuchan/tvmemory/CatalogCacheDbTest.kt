@@ -402,4 +402,46 @@ class CatalogCacheDbTest {
     helper.close()
     if (legacyFile.exists()) legacyFile.delete()
   }
+
+  @Test
+  fun testGetChannelAndBatchResolutionAndCategories() {
+    val plId = "pl-batch-test"
+    db.upsertPlaylist(plId, "Batch Playlist", vault.encryptPlaylistUrl("https://ex.com/b.m3u", plId))
+
+    val channels = listOf(
+      ParsedChannel("ch-meta-1", "Channel One", "channel one", "Entertainment", "entertainment", "https://ex.com/logo1.png", "https://ex.com/1", "tvg-1", 101, 1),
+      ParsedChannel("ch-meta-2", "Channel Two", "channel two", "News;Live", "news;live", null, "https://ex.com/2", null, null, 2),
+      ParsedChannel("ch-meta-3", "Channel Three", "channel three", "Sports", "sports", null, "https://ex.com/3", null, null, 3)
+    )
+    db.insertStagingChannels(plId, channels, vault)
+    db.swapStagingChannels(plId, "etag", 1)
+
+    // Test getChannel single lookup
+    val ch1 = db.getChannel("ch-meta-1")
+    assertNotNull(ch1)
+    assertEquals("ch-meta-1", ch1!!["id"])
+    assertEquals("Channel One", ch1["name"])
+    assertEquals("Entertainment", ch1["groupTitle"])
+    assertEquals(listOf("entertainment"), ch1["categories"])
+    assertEquals("https://ex.com/logo1.png", ch1["logoUrl"])
+    assertEquals("tvg-1", ch1["tvgId"])
+    assertEquals(101, ch1["channelNumber"])
+    assertEquals(1, ch1["sortOrder"])
+
+    assertNull(db.getChannel("non-existent-ch"))
+
+    // Test getChannelsByIds batch lookup
+    val batch = db.getChannelsByIds(listOf("ch-meta-1", "ch-meta-3", "unknown"))
+    assertEquals(2, batch.size)
+    assertEquals("ch-meta-1", batch[0]["id"])
+    assertEquals("ch-meta-3", batch[1]["id"])
+    assertEquals(emptyList<Map<String, Any?>>(), db.getChannelsByIds(emptyList()))
+
+    // Test getCategories
+    val categories = db.getCategories(plId)
+    assertTrue(categories.contains("Entertainment"))
+    assertTrue(categories.contains("News"))
+    assertTrue(categories.contains("Sports"))
+    assertTrue(categories.contains("live"))
+  }
 }
