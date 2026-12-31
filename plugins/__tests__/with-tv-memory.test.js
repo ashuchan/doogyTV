@@ -26,10 +26,12 @@ describe("plugins/with-tv-memory", () => {
     const gif = out.find((p) => p.key === "expo.gif.enabled");
     const webp = out.find((p) => p.key === "expo.webp.enabled");
     const androidx = out.find((p) => p.key === "android.useAndroidX");
+    const proguard = out.find((p) => p.key === "android.enableProguardInReleaseBuilds");
 
     expect(gif).toEqual({ type: "property", key: "expo.gif.enabled", value: "false" });
     expect(webp).toEqual({ type: "property", key: "expo.webp.enabled", value: "false" });
     expect(androidx).toEqual({ type: "property", key: "android.useAndroidX", value: "true" });
+    expect(proguard).toEqual({ type: "property", key: "android.enableProguardInReleaseBuilds", value: "true" });
 
     // Idempotency
     const out2 = applyGradlePropertiesMod(out);

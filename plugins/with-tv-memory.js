@@ -57,17 +57,32 @@ function upsertTvMemoryProguardBlock(existingContent) {
 }
 
 function applyExcludeAppGlideModule(projectBuildGradle) {
-  if (projectBuildGradle.includes("excludeAppGlideModule = true")) {
-    return projectBuildGradle;
+  let content = projectBuildGradle;
+  if (!content.includes("excludeAppGlideModule = true")) {
+    const extMatch = content.match(/buildscript\s*\{\s*ext\s*\{/m);
+    if (extMatch) {
+      content = content.replace(
+        /buildscript\s*\{\s*ext\s*\{/m,
+        "buildscript {\n    ext {\n        excludeAppGlideModule = true"
+      );
+    } else {
+      content = `buildscript {\n    ext.excludeAppGlideModule = true\n}\n${content}`;
+    }
   }
-  const extMatch = projectBuildGradle.match(/buildscript\s*\{\s*ext\s*\{/m);
-  if (extMatch) {
-    return projectBuildGradle.replace(
-      /buildscript\s*\{\s*ext\s*\{/m,
-      "buildscript {\n    ext {\n        excludeAppGlideModule = true"
-    );
+  if (!content.includes("ext.excludeAppGlideModule = true") && !/^ext\s*\{[^}]*excludeAppGlideModule/m.test(content)) {
+    content = `ext {\n    excludeAppGlideModule = true\n}\n\n${content}`;
   }
-  return `buildscript {\n    ext.excludeAppGlideModule = true\n}\n${projectBuildGradle}`;
+  const subprojectBlock = `subprojects { subproject ->
+    if (subproject.name == 'expo-image') {
+        subproject.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+            exclude("**/ExpoImageAppGlideModule.kt")
+        }
+    }
+}`;
+  if (!content.includes("subproject.name == 'expo-image'")) {
+    content = `${content.replace(/\s+$/, "")}\n\n${subprojectBlock}\n`;
+  }
+  return content;
 }
 
 function applyAppGlideCompiler(appBuildGradle) {
@@ -133,11 +148,15 @@ function applyMainApplicationHooks(content) {
 
 function applyGradlePropertiesMod(properties) {
   const filtered = properties.filter(
-    (item) => item.key !== "expo.gif.enabled" && item.key !== "expo.webp.enabled"
+    (item) =>
+      item.key !== "expo.gif.enabled" &&
+      item.key !== "expo.webp.enabled" &&
+      item.key !== "android.enableProguardInReleaseBuilds"
   );
   filtered.push(
     { type: "property", key: "expo.gif.enabled", value: "false" },
-    { type: "property", key: "expo.webp.enabled", value: "false" }
+    { type: "property", key: "expo.webp.enabled", value: "false" },
+    { type: "property", key: "android.enableProguardInReleaseBuilds", value: "true" }
   );
   return filtered;
 }
