@@ -3,7 +3,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Platform, View, Text, StyleSheet, Pressable, AppState } from "react-native";
 import { Image } from "expo-image";
-import { Video, ResizeMode } from "expo-av";
+import { Audio, InterruptionModeAndroid, InterruptionModeIOS, Video, ResizeMode } from "expo-av";
 import { ErrorBoundary } from "./error-boundary";
 import { ThemeProvider } from "@/context/theme-context";
 import { setupBackgroundFetch, stopBackgroundFetch } from "@/utils/background-fetch";
@@ -86,6 +86,15 @@ export default function RootLayout() {
     setupBackgroundFetch();
     if (Platform.OS !== "web") {
       SplashScreen.hideAsync().catch(() => {});
+      Audio?.setAudioModeAsync?.({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        interruptionModeIOS: InterruptionModeIOS?.DoNotMix ?? 1,
+        interruptionModeAndroid: InterruptionModeAndroid?.DoNotMix ?? 1,
+        shouldDuckAndroid: false,
+        playThroughEarpieceAndroid: false,
+      })?.catch?.(() => {});
       try {
         useJioTVStore.getState().refreshStatus();
       } catch {

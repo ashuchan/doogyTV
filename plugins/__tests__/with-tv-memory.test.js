@@ -100,6 +100,7 @@ dependencies {
     const twice = upsertTvMemoryProguardBlock(once);
 
     expect(once).toContain(PROGUARD_TV_MEMORY_BLOCK);
+    expect(PROGUARD_TV_MEMORY_BLOCK).toContain("-keep class com.facebook.react.fabric.Binding { *; }");
     expect(once).toContain("# BEGIN JIOTV_KEEP");
     expect(twice).toBe(once);
     expect(twice.match(/# BEGIN TV_MEMORY_KEEP/g)).toHaveLength(1);

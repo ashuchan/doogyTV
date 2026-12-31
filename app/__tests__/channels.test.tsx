@@ -1,7 +1,8 @@
 import React from "react";
 import { DeviceEventEmitter, Platform } from "react-native";
 import { render, act } from "@testing-library/react-native";
-import ChannelsScreen from "../(tabs)/channels";
+import ChannelsScreen, { CATEGORY_COMMIT_DEBOUNCE_MS, IPTV_PREVIEW_DWELL_MS } from "../(tabs)/channels";
+import { tvMemory } from "@/modules/tv-memory";
 import { usePlaylistStore } from "@/store/playlist-store";
 import { useCustomGroupStore } from "@/store/custom-group-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
@@ -164,21 +165,23 @@ describe("ChannelsScreen integration tests", () => {
     expect(queryByTestId("preview-video")).toBeNull();
     expect(getByTestId("preview-waiting-placeholder")).toBeTruthy();
     act(() => {
-      jest.advanceTimersByTime(950);
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS - 50);
     });
     expect(queryByTestId("preview-video")).toBeNull();
 
-    // At >=1000ms dwell: preview Video mounts for Alpha News
+    // At >=1000ms dwell: preview Video mounts for Alpha News (unmuted with explicit volume)
     act(() => {
       jest.advanceTimersByTime(100);
     });
     expect(getByTestId("preview-video").props.source).toEqual({
       uri: "http://example.com/1.m3u8",
     });
+    expect(getByTestId("preview-video").props.isMuted).toBe(false);
+    expect(getByTestId("preview-video").props.volume).toBe(1.0);
 
-    // Move Down twice in Column 0 -> Sports (Beta Sports): metadata updates at 0ms, Video unmounts immediately
+    // Move Right into Column 1, then Down to Beta Sports: metadata updates at 0ms, Video unmounts immediately
     act(() => {
-      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
     });
     act(() => {
       DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
@@ -188,7 +191,7 @@ describe("ChannelsScreen integration tests", () => {
 
     // Wait 950ms: still waiting
     act(() => {
-      jest.advanceTimersByTime(950);
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS - 50);
     });
     expect(queryByTestId("preview-video")).toBeNull();
 
@@ -203,23 +206,156 @@ describe("ChannelsScreen integration tests", () => {
     jest.useRealTimers();
   });
 
-  it("should disable IPTV preview Video buffering on low-RAM devices", () => {
+  it("should debounce Column 0 category commits, unmount active preview at 0ms, and flush on Right", () => {
     jest.useFakeTimers();
     jest.replaceProperty(Platform, "OS", "android");
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
     jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+
+    const { getByTestId, queryByTestId, queryByText, getAllByText } = render(<ChannelsScreen />);
+
+    // Dwell on All Channels (Alpha News) so preview mounts
+    act(() => {
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS + 50);
+    });
+    expect(getByTestId("preview-video").props.source).toEqual({
+      uri: "http://example.com/1.m3u8",
+    });
+
+    // Rapid Down twice in Column 0 (All -> News -> Sports)
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+
+    // Before debounce expires, Alpha News is still rendered in Column 1 (category not committed yet)
+    act(() => {
+      jest.advanceTimersByTime(CATEGORY_COMMIT_DEBOUNCE_MS - 50);
+    });
+    expect(getAllByText("Alpha News").length).toBeGreaterThanOrEqual(1);
+
+    // Pressing Right flushes pending Sports commit immediately and enters Column 1
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    expect(queryByText("Alpha News")).toBeNull();
+    expect(getAllByText("Beta Sports").length).toBeGreaterThanOrEqual(1);
+
+    // Select plays Beta Sports directly (we are now in Column 1)
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c2");
+
+    jest.useRealTimers();
+  });
+
+  it("should enable 1s dwell IPTV preview on low-RAM devices and yield to critical trim, error, and Select", () => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+
+    let trimListener: ((level: number) => void) | null = null;
+    const trimSpy = jest.spyOn(tvMemory, "addTrimListener").mockImplementation((cb) => {
+      trimListener = cb;
+      return { remove: jest.fn() };
+    });
+
     const { useJioTVStore } = require("@/store/jio-tv-store");
     useJioTVStore.setState({ isLowRamDevice: true });
     useTVNavigationStore.setState({ activeZone: "content", sidebarIndex: 0, focusScopeStack: [] });
     useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
 
-    const { getByText, queryByTestId } = render(<ChannelsScreen />);
+    const { getByText, getByTestId, queryByTestId } = render(<ChannelsScreen />);
+    expect(getByText("Preview starts in a moment...")).toBeTruthy();
+    expect(queryByTestId("preview-video")).toBeNull();
+
+    // Even on low-RAM device, IPTV preview mounts after 1000ms dwell
     act(() => {
-      jest.advanceTimersByTime(2000);
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS + 50);
+    });
+    expect(getByTestId("preview-video").props.source).toEqual({
+      uri: "http://example.com/1.m3u8",
+    });
+
+    // UI_HIDDEN (20) / BACKGROUND (40) must NOT falsely suspend preview with low-memory copy
+    act(() => {
+      trimListener?.(20);
+      trimListener?.(40);
+    });
+    expect(getByTestId("preview-video").props.source).toEqual({
+      uri: "http://example.com/1.m3u8",
+    });
+
+    // Critical memory trim (level 15) immediately unmounts preview and shows paused message
+    act(() => {
+      trimListener?.(15);
     });
     expect(queryByTestId("preview-video")).toBeNull();
-    expect(getByText("Press OK to watch")).toBeTruthy();
+    expect(getByText("Preview paused (low memory) • Press OK")).toBeTruthy();
+
+    // Moving focus to another channel re-enables 1s dwell preview
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS + 50);
+    });
+    expect(getByTestId("preview-video").props.source).toEqual({
+      uri: "http://example.com/2.m3u8",
+    });
+
+    // TRIM_MEMORY_COMPLETE (80) also suspends preview immediately
+    act(() => {
+      trimListener?.(80);
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+    expect(getByText("Preview paused (low memory) • Press OK")).toBeTruthy();
+
+    // Return to channel 1 to verify Video onError fallback
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    act(() => {
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS + 50);
+    });
+    expect(getByTestId("preview-video").props.source).toEqual({
+      uri: "http://example.com/1.m3u8",
+    });
+
+    // Video onError falls back cleanly
+    act(() => {
+      getByTestId("preview-video").props.onError?.(new Error("decode error"));
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+    expect(getByText("Preview unavailable • Press OK to watch")).toBeTruthy();
+
+    // Move down to channel 2, dwell to mount preview, then press Select -> unmounts before push
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      jest.advanceTimersByTime(IPTV_PREVIEW_DWELL_MS + 50);
+    });
+    expect(getByTestId("preview-video")).toBeTruthy();
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(queryByTestId("preview-video")).toBeNull();
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c2");
+
+    trimSpy.mockRestore();
     act(() => {
       useJioTVStore.setState({ isLowRamDevice: false });
     });

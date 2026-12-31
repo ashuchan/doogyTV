@@ -19,7 +19,15 @@ import {
   TV_SIDEBAR_COLLAPSED_WIDTH,
 } from "@/utils/tv-utils";
 import { Image } from "expo-image";
-import { Play, Tv2, MoreVertical } from "lucide-react-native";
+import { Tv2, MoreVertical } from "lucide-react-native";
+import {
+  ChannelCategoryRow,
+  JioChannelRow,
+  TivimateChannelRow,
+  computeListScrollTarget,
+  type FilterRowItem,
+} from "@/components/ChannelsListRows";
+import { tvMemory } from "@/modules/tv-memory";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { useIsFocused } from "@react-navigation/native";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
@@ -42,12 +50,16 @@ import { catalogDb } from "@/services/catalog-db";
 const CATEGORY_ITEM_HEIGHT = 38;
 const CHANNEL_ITEM_HEIGHT = 50;
 const JIO_CHANNEL_ITEM_HEIGHT = 54;
+const CATEGORY_LIST_PADDING_TOP = 4;
+const CHANNEL_LIST_PADDING_TOP = 6;
+const RAPID_REPEAT_MS = 450;
 const OVERSCAN_X = TV_OVERSCAN_X ?? 48;
 const OVERSCAN_Y = TV_OVERSCAN_Y ?? 27;
 const SIDEBAR_OFFSET = (TV_SIDEBAR_COLLAPSED_WIDTH ?? 96) + 6;
 const EPG_DWELL_MS = 300;
 const PREVIEW_DWELL_MS = 1200;
 export const IPTV_PREVIEW_DWELL_MS = 1000;
+export const CATEGORY_COMMIT_DEBOUNCE_MS = 450;
 const JUMP_COMMIT_MS = 1500;
 
 function formatProgramTime(epochMs: number): string {
@@ -135,9 +147,41 @@ export default function ChannelsScreen() {
   const [focusedChannel, setFocusedChannel] = useState<Channel | null>(null);
   const [previewReadyChannelId, setPreviewReadyChannelId] = useState<string | null>(null);
   const [previewDecryptedUrl, setPreviewDecryptedUrl] = useState<string | null>(null);
+  const [previewSuspendedForMemory, setPreviewSuspendedForMemory] = useState(false);
+  const [previewErrorChannelId, setPreviewErrorChannelId] = useState<string | null>(null);
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const previewDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewVideoRef = useRef<Video>(null);
+  const hasActivePreviewRef = useRef(false);
+  const lastPreviewChannelIdRef = useRef<string | undefined>(undefined);
+  const categoryCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCategoryIdxRef = useRef<number | null>(null);
+  const categoriesViewportHeightRef = useRef(0);
+  const categoriesScrollOffsetRef = useRef(0);
+  const categoriesLastNavMsRef = useRef(0);
+  const categoriesRapidRepeatRef = useRef(false);
+  const channelsViewportHeightRef = useRef(0);
+  const channelsScrollOffsetRef = useRef(0);
+  const channelsLastNavMsRef = useRef(0);
+  const channelsRapidRepeatRef = useRef(false);
+  const jioCategoriesViewportHeightRef = useRef(0);
+  const jioCategoriesScrollOffsetRef = useRef(0);
+  const jioCategoriesLastNavMsRef = useRef(0);
+  const jioCategoriesRapidRepeatRef = useRef(false);
+  const jioChannelsViewportHeightRef = useRef(0);
+  const jioChannelsScrollOffsetRef = useRef(0);
+  const jioChannelsLastNavMsRef = useRef(0);
+  const jioChannelsRapidRepeatRef = useRef(false);
+  const flatListBudget = useMemo(() => tvMemory.getBudget().flatList, []);
+  const isNativeLowRam = useMemo(
+    () => tvMemory.getCapabilities().isLowRamDevice,
+    []
+  );
+  // Override generic config/memory-budget.json windowSize=5 down to 3 on low-RAM TVs
+  // to reduce mounted off-screen Views & Glide textures (measured 4.37% jank on AFTSS).
+  const effectiveWindowSize = isNativeLowRam
+    ? Math.min(3, flatListBudget.windowSize)
+    : flatListBudget.windowSize;
 
   const isTV = isTVDevice() || isGoogleTV() || isLargeScreen();
   const isTivimateLayout = isTV;
@@ -215,13 +259,7 @@ export default function ChannelsScreen() {
     selectedCategory,
   ]);
 
-  interface FilterItem {
-    id: string | null;
-    type: "all" | "group" | "category";
-    label: string;
-    icon?: string;
-    count?: number;
-  }
+  type FilterItem = FilterRowItem;
 
   const allCategories = useMemo(() => {
     if (categories.length > 0) return categories;
@@ -253,8 +291,20 @@ export default function ChannelsScreen() {
   const categoriesFlatListRef = useRef<FlatList<FilterItem>>(null);
   const channelsFlatListRef = useRef<FlatList<Channel>>(null);
 
-  // Reconcile selected group/category and keep focusedCategoryIdx synced after playlist/group changes
+  // Reconcile selected group/category and keep focusedCategoryIdx synced after external/playlist changes.
+  // Never snap focusedCategoryIdx back while a debounced Column 0 scroll commit is pending.
   useEffect(() => {
+    if (
+      pendingCategoryIdxRef.current !== null &&
+      pendingCategoryIdxRef.current >= allCategoriesList.length
+    ) {
+      if (categoryCommitTimerRef.current) {
+        clearTimeout(categoryCommitTimerRef.current);
+        categoryCommitTimerRef.current = null;
+      }
+      pendingCategoryIdxRef.current = null;
+    }
+
     if (selectedGroupId) {
       const idx = allCategoriesList.findIndex(
         (item) => item.type === "group" && item.id === selectedGroupId
@@ -263,11 +313,16 @@ export default function ChannelsScreen() {
         if (selectedCategory !== null) {
           setSelectedCategory(null);
         }
-        if (focusedCategoryIdx !== idx) {
-          setFocusedCategoryIdx(idx);
+        if (pendingCategoryIdxRef.current === null) {
+          setFocusedCategoryIdx((prev) => (prev === idx ? prev : idx));
           setFocusedChannelIdx(0);
         }
       } else {
+        if (categoryCommitTimerRef.current) {
+          clearTimeout(categoryCommitTimerRef.current);
+          categoryCommitTimerRef.current = null;
+        }
+        pendingCategoryIdxRef.current = null;
         setSelectedGroupId(null);
         setFocusedCategoryIdx(0);
         setFocusedChannelIdx(0);
@@ -277,16 +332,21 @@ export default function ChannelsScreen() {
         (item) => item.type === "category" && item.id === selectedCategory
       );
       if (idx === -1) {
+        if (categoryCommitTimerRef.current) {
+          clearTimeout(categoryCommitTimerRef.current);
+          categoryCommitTimerRef.current = null;
+        }
+        pendingCategoryIdxRef.current = null;
         setSelectedCategory(null);
         setFocusedCategoryIdx(0);
         setFocusedChannelIdx(0);
-      } else if (focusedCategoryIdx !== idx) {
-        setFocusedCategoryIdx(idx);
+      } else if (pendingCategoryIdxRef.current === null) {
+        setFocusedCategoryIdx((prev) => (prev === idx ? prev : idx));
       }
-    } else if (focusedCategoryIdx !== 0) {
-      setFocusedCategoryIdx(0);
+    } else if (pendingCategoryIdxRef.current === null) {
+      setFocusedCategoryIdx((prev) => (prev === 0 ? prev : 0));
     }
-  }, [allCategoriesList, selectedCategory, selectedGroupId, focusedCategoryIdx, setSelectedGroupId]);
+  }, [allCategoriesList, selectedCategory, selectedGroupId, setSelectedGroupId]);
 
   // Never strand Column 1 focus inside an empty channel list
   useEffect(() => {
@@ -325,21 +385,67 @@ export default function ChannelsScreen() {
     }
   }, [filteredChannels]);
 
-  // Gate IPTV live preview buffering behind a 1000ms dwell timer so fast browsing never buffers.
-  // Immediately unload any active preview as soon as focus changes, blurs, or a modal opens.
-  useEffect(() => {
+  const stopPreviewNow = useCallback(() => {
     if (previewDwellTimerRef.current) {
       clearTimeout(previewDwellTimerRef.current);
       previewDwellTimerRef.current = null;
     }
-    setPreviewReadyChannelId(null);
-    setPreviewDecryptedUrl(null);
-    const video = previewVideoRef.current as any;
-    if (video && typeof video.unloadAsync === "function") {
-      video.unloadAsync().catch(() => {});
+    if (hasActivePreviewRef.current) {
+      hasActivePreviewRef.current = false;
+      const video = previewVideoRef.current as any;
+      if (video && typeof video.unloadAsync === "function") {
+        video.unloadAsync().catch(() => {});
+      }
     }
+    setPreviewReadyChannelId((prev) => (prev === null ? prev : null));
+    setPreviewDecryptedUrl((prev) => (prev === null ? prev : null));
+  }, []);
+
+  // Suspend mini-player only under real memory pressure (RUNNING_CRITICAL=15, MODERATE=60, COMPLETE=80).
+  // Ignore UI_HIDDEN (20) / BACKGROUND (40) so routine Home/resume never shows a false low-memory pause.
+  useEffect(() => {
+    const sub = tvMemory.addTrimListener((level) => {
+      if (level === 15 || level >= 60) {
+        stopPreviewNow();
+        setPreviewSuspendedForMemory(true);
+      }
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, [stopPreviewNow]);
+
+  // Cancel any pending debounced category commit on unmount or when switching to JioTV mode
+  useEffect(() => {
+    if (isJioTVMode && categoryCommitTimerRef.current) {
+      clearTimeout(categoryCommitTimerRef.current);
+      categoryCommitTimerRef.current = null;
+      pendingCategoryIdxRef.current = null;
+    }
+    return () => {
+      if (categoryCommitTimerRef.current) {
+        clearTimeout(categoryCommitTimerRef.current);
+        categoryCommitTimerRef.current = null;
+        pendingCategoryIdxRef.current = null;
+      }
+    };
+  }, [isJioTVMode]);
+
+  // Gate IPTV live preview buffering behind a 1000ms dwell timer so fast browsing never buffers.
+  // Immediately unload any active preview as soon as focus changes, blurs, a modal opens, or low memory hits.
+  useEffect(() => {
+    stopPreviewNow();
 
     const targetId = focusedChannel?.id;
+    if (lastPreviewChannelIdRef.current !== targetId) {
+      lastPreviewChannelIdRef.current = targetId;
+      setPreviewSuspendedForMemory((prev) => (prev ? false : prev));
+      setPreviewErrorChannelId((prev) => (prev === null ? prev : null));
+      if (previewSuspendedForMemory || previewErrorChannelId !== null) {
+        return undefined;
+      }
+    }
+
     if (
       isJioTVMode ||
       !isTivimateLayout ||
@@ -347,7 +453,8 @@ export default function ChannelsScreen() {
       !isScreenFocused ||
       !isForeground ||
       isAnyModalOpen ||
-      jioIsLowRam
+      previewSuspendedForMemory ||
+      previewErrorChannelId === targetId
     ) {
       return undefined;
     }
@@ -364,6 +471,7 @@ export default function ChannelsScreen() {
         }
       }
       if (!cancelled && url) {
+        hasActivePreviewRef.current = true;
         setPreviewDecryptedUrl(url);
         setPreviewReadyChannelId(targetId);
       }
@@ -371,16 +479,7 @@ export default function ChannelsScreen() {
 
     return () => {
       cancelled = true;
-      if (previewDwellTimerRef.current) {
-        clearTimeout(previewDwellTimerRef.current);
-        previewDwellTimerRef.current = null;
-      }
-      setPreviewDecryptedUrl(null);
-      setPreviewReadyChannelId(null);
-      const mountedVideo = previewVideoRef.current as any;
-      if (mountedVideo && typeof mountedVideo.unloadAsync === "function") {
-        mountedVideo.unloadAsync().catch(() => {});
-      }
+      stopPreviewNow();
     };
   }, [
     isJioTVMode,
@@ -390,24 +489,27 @@ export default function ChannelsScreen() {
     isScreenFocused,
     isForeground,
     isAnyModalOpen,
-    jioIsLowRam,
+    previewSuspendedForMemory,
+    previewErrorChannelId,
+    stopPreviewNow,
   ]);
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
+      stopPreviewNow();
       if (isJioTVChannelId(channelId)) {
         jioNavigatingToPlayerRef.current = true;
       }
       router.push(`/player?id=${channelId}`);
     },
-    [router]
+    [router, stopPreviewNow]
   );
 
   const handleChannelFocus = useCallback((channel: Channel) => {
-    setFocusedChannel(channel);
+    setFocusedChannel((prev) => (prev?.id === channel.id ? prev : channel));
   }, []);
 
-  // Auto-scroll channels list when focusedChannelIdx changes
+  // Viewport-aware auto-scroll for channels list (skips scroll when visible; instant on rapid repeat)
   useEffect(() => {
     if (
       isTivimateLayout &&
@@ -417,22 +519,26 @@ export default function ChannelsScreen() {
       filteredChannels.length > 0
     ) {
       const idx = Math.min(focusedChannelIdx, filteredChannels.length - 1);
-      try {
-        channelsFlatListRef.current.scrollToIndex({
-          index: idx,
-          animated: true,
-          viewPosition: 0.5,
-        });
-      } catch {
+      const target = computeListScrollTarget({
+        index: idx,
+        itemHeight: CHANNEL_ITEM_HEIGHT,
+        listPaddingTop: CHANNEL_LIST_PADDING_TOP,
+        viewportHeight: channelsViewportHeightRef.current,
+        currentOffset: channelsScrollOffsetRef.current,
+        totalItems: filteredChannels.length,
+        isRapidRepeat: channelsRapidRepeatRef.current,
+      });
+      if (target.shouldScroll) {
+        channelsScrollOffsetRef.current = target.offset;
         channelsFlatListRef.current.scrollToOffset({
-          offset: Math.max(0, idx * CHANNEL_ITEM_HEIGHT - 80),
-          animated: true,
+          offset: target.offset,
+          animated: target.animated,
         });
       }
     }
   }, [focusedChannelIdx, activeColumn, activeZone, isTivimateLayout, filteredChannels.length]);
 
-  // Auto-scroll categories list when focusedCategoryIdx changes
+  // Viewport-aware auto-scroll for categories list (skips scroll when visible; instant on rapid repeat)
   useEffect(() => {
     if (
       isTivimateLayout &&
@@ -442,24 +548,35 @@ export default function ChannelsScreen() {
       allCategoriesList.length > 0
     ) {
       const idx = Math.min(focusedCategoryIdx, allCategoriesList.length - 1);
-      try {
-        categoriesFlatListRef.current.scrollToIndex({
-          index: idx,
-          animated: true,
-          viewPosition: 0.5,
-        });
-      } catch {
+      const target = computeListScrollTarget({
+        index: idx,
+        itemHeight: CATEGORY_ITEM_HEIGHT,
+        listPaddingTop: CATEGORY_LIST_PADDING_TOP,
+        viewportHeight: categoriesViewportHeightRef.current,
+        currentOffset: categoriesScrollOffsetRef.current,
+        totalItems: allCategoriesList.length,
+        isRapidRepeat: categoriesRapidRepeatRef.current,
+      });
+      if (target.shouldScroll) {
+        categoriesScrollOffsetRef.current = target.offset;
         categoriesFlatListRef.current.scrollToOffset({
-          offset: Math.max(0, idx * CATEGORY_ITEM_HEIGHT - 80),
-          animated: true,
+          offset: target.offset,
+          animated: target.animated,
         });
       }
     }
   }, [focusedCategoryIdx, activeColumn, activeZone, isTivimateLayout, allCategoriesList.length]);
 
-  const handleSelectFilterItem = useCallback(
+  const commitFilterItem = useCallback(
     (item: FilterItem, index: number) => {
+      if (categoryCommitTimerRef.current) {
+        clearTimeout(categoryCommitTimerRef.current);
+        categoryCommitTimerRef.current = null;
+      }
+      pendingCategoryIdxRef.current = null;
       setFocusedCategoryIdx(index);
+      channelsScrollOffsetRef.current = 0;
+      channelsFlatListRef.current?.scrollToOffset({ offset: 0, animated: false });
       if (item.type === "group") {
         setSelectedGroupId(item.id);
         setSelectedCategory(null);
@@ -489,14 +606,74 @@ export default function ChannelsScreen() {
     [allChannels, playlistIndex, groups, setSelectedGroupId]
   );
 
+  const scheduleCategoryCommit = useCallback(
+    (item: FilterItem, index: number) => {
+      stopPreviewNow();
+      if (categoryCommitTimerRef.current) {
+        clearTimeout(categoryCommitTimerRef.current);
+      }
+      pendingCategoryIdxRef.current = index;
+      categoryCommitTimerRef.current = setTimeout(() => {
+        categoryCommitTimerRef.current = null;
+        pendingCategoryIdxRef.current = null;
+        commitFilterItem(item, index);
+      }, CATEGORY_COMMIT_DEBOUNCE_MS);
+    },
+    [commitFilterItem, stopPreviewNow]
+  );
+
+  const getFilterItemHasChannels = useCallback(
+    (item: FilterItem | undefined): boolean => {
+      if (!item) return false;
+      if (item.type === "group") {
+        const group = groups.find((g) => g.id === item.id);
+        if (!group) return false;
+        if (allChannels.length > 0) {
+          return group.channelIds.some((id) => playlistIndex.channelById.has(id));
+        }
+        return group.channelIds.length > 0;
+      }
+      if (allChannels.length === 0) {
+        return filteredChannels.length > 0;
+      }
+      if (item.type === "category" && item.id) {
+        return (playlistIndex.channelsByCategory[item.id]?.length ?? 0) > 0;
+      }
+      return allChannels.length > 0;
+    },
+    [groups, allChannels.length, playlistIndex, filteredChannels.length]
+  );
+
+  const flushPendingCategoryCommit = useCallback((): boolean => {
+    const item = allCategoriesList[focusedCategoryIdx];
+    if (categoryCommitTimerRef.current) {
+      clearTimeout(categoryCommitTimerRef.current);
+      categoryCommitTimerRef.current = null;
+      pendingCategoryIdxRef.current = null;
+      if (item) {
+        commitFilterItem(item, focusedCategoryIdx);
+        return getFilterItemHasChannels(item);
+      }
+      return false;
+    }
+    return getFilterItemHasChannels(item);
+  }, [allCategoriesList, focusedCategoryIdx, commitFilterItem, getFilterItemHasChannels]);
+
+  const handleSelectFilterItem = commitFilterItem;
+
   const handleUp = () => {
+    const now = Date.now();
     if (activeColumn === 0) {
+      categoriesRapidRepeatRef.current = now - categoriesLastNavMsRef.current < RAPID_REPEAT_MS;
+      categoriesLastNavMsRef.current = now;
       if (focusedCategoryIdx > 0) {
         const nextIdx = focusedCategoryIdx - 1;
         setFocusedCategoryIdx(nextIdx);
-        handleSelectFilterItem(allCategoriesList[nextIdx], nextIdx);
+        scheduleCategoryCommit(allCategoriesList[nextIdx], nextIdx);
       }
     } else {
+      channelsRapidRepeatRef.current = now - channelsLastNavMsRef.current < RAPID_REPEAT_MS;
+      channelsLastNavMsRef.current = now;
       if (focusedChannelIdx > 0) {
         const nextIdx = focusedChannelIdx - 1;
         setFocusedChannelIdx(nextIdx);
@@ -508,13 +685,18 @@ export default function ChannelsScreen() {
   };
 
   const handleDown = () => {
+    const now = Date.now();
     if (activeColumn === 0) {
+      categoriesRapidRepeatRef.current = now - categoriesLastNavMsRef.current < RAPID_REPEAT_MS;
+      categoriesLastNavMsRef.current = now;
       if (focusedCategoryIdx < allCategoriesList.length - 1) {
         const nextIdx = focusedCategoryIdx + 1;
         setFocusedCategoryIdx(nextIdx);
-        handleSelectFilterItem(allCategoriesList[nextIdx], nextIdx);
+        scheduleCategoryCommit(allCategoriesList[nextIdx], nextIdx);
       }
     } else {
+      channelsRapidRepeatRef.current = now - channelsLastNavMsRef.current < RAPID_REPEAT_MS;
+      channelsLastNavMsRef.current = now;
       if (focusedChannelIdx < filteredChannels.length - 1) {
         const nextIdx = focusedChannelIdx + 1;
         setFocusedChannelIdx(nextIdx);
@@ -529,14 +711,18 @@ export default function ChannelsScreen() {
     if (activeColumn === 1) {
       setActiveColumn(0);
     } else if (activeColumn === 0) {
+      flushPendingCategoryCommit();
       setActiveZone("sidebar");
       setSidebarIndex(1); // Channels tab index
     }
   };
 
   const handleRight = () => {
-    if (activeColumn === 0 && filteredChannels.length > 0) {
-      setActiveColumn(1);
+    if (activeColumn === 0) {
+      const hasChannels = flushPendingCategoryCommit();
+      if (hasChannels) {
+        setActiveColumn(1);
+      }
     }
   };
 
@@ -544,8 +730,8 @@ export default function ChannelsScreen() {
     if (activeColumn === 0) {
       const item = allCategoriesList[focusedCategoryIdx];
       if (item) {
-        handleSelectFilterItem(item, focusedCategoryIdx);
-        if (filteredChannels.length > 0) {
+        commitFilterItem(item, focusedCategoryIdx);
+        if (getFilterItemHasChannels(item)) {
           setActiveColumn(1);
         }
       }
@@ -777,7 +963,7 @@ export default function ChannelsScreen() {
     }
   }, [jioNavActive]);
 
-  // Auto-scroll JioTV Column 0 categories list when jioCol0Idx moves off-screen
+  // Viewport-aware auto-scroll for JioTV Column 0 categories list
   useEffect(() => {
     if (
       isJioTVMode &&
@@ -788,20 +974,54 @@ export default function ChannelsScreen() {
       jioCol0Items.length > 0
     ) {
       const idx = Math.min(jioCol0Idx, jioCol0Items.length - 1);
-      try {
-        jioCategoriesListRef.current.scrollToIndex({
-          index: idx,
-          animated: true,
-          viewPosition: 0.5,
-        });
-      } catch {
+      const target = computeListScrollTarget({
+        index: idx,
+        itemHeight: CATEGORY_ITEM_HEIGHT,
+        listPaddingTop: CATEGORY_LIST_PADDING_TOP + 4,
+        viewportHeight: jioCategoriesViewportHeightRef.current,
+        currentOffset: jioCategoriesScrollOffsetRef.current,
+        totalItems: jioCol0Items.length,
+        isRapidRepeat: jioCategoriesRapidRepeatRef.current,
+      });
+      if (target.shouldScroll) {
+        jioCategoriesScrollOffsetRef.current = target.offset;
         jioCategoriesListRef.current.scrollToOffset({
-          offset: Math.max(0, idx * CATEGORY_ITEM_HEIGHT - 80),
-          animated: true,
+          offset: target.offset,
+          animated: target.animated,
         });
       }
     }
   }, [jioCol0Idx, jioActiveCol, activeZone, isJioTVMode, isTivimateLayout, jioCol0Items.length]);
+
+  // Viewport-aware auto-scroll for JioTV Column 1 channels list
+  useEffect(() => {
+    if (
+      isJioTVMode &&
+      isTivimateLayout &&
+      activeZone === "content" &&
+      jioActiveCol === 1 &&
+      jioChannelsListRef.current &&
+      jioFilteredChannels.length > 0
+    ) {
+      const idx = Math.min(jioCol1Idx, jioFilteredChannels.length - 1);
+      const target = computeListScrollTarget({
+        index: idx,
+        itemHeight: JIO_CHANNEL_ITEM_HEIGHT,
+        listPaddingTop: CHANNEL_LIST_PADDING_TOP,
+        viewportHeight: jioChannelsViewportHeightRef.current,
+        currentOffset: jioChannelsScrollOffsetRef.current,
+        totalItems: jioFilteredChannels.length,
+        isRapidRepeat: jioChannelsRapidRepeatRef.current,
+      });
+      if (target.shouldScroll) {
+        jioChannelsScrollOffsetRef.current = target.offset;
+        jioChannelsListRef.current.scrollToOffset({
+          offset: target.offset,
+          animated: target.animated,
+        });
+      }
+    }
+  }, [jioCol1Idx, jioActiveCol, activeZone, isJioTVMode, isTivimateLayout, jioFilteredChannels.length]);
 
   // Clean up jump timer on unmount or modal open
   useEffect(() => {
@@ -857,6 +1077,19 @@ export default function ChannelsScreen() {
 
   const isJioEmptyFiltered = jioCatalog.length > 0 && jioFilteredChannels.length === 0;
 
+  const handleJioCategoryPress = useCallback(
+    (item: FilterRowItem, index: number) => {
+      setJioCol0Idx(index);
+      handleJioFilterSelect(item as JioFilterItem);
+    },
+    [handleJioFilterSelect]
+  );
+
+  const handleJioChannelFocus = useCallback((index: number) => {
+    setJioActiveCol(1);
+    setJioCol1Idx(index);
+  }, []);
+
   const renderJioCategoryItem = useCallback(
     ({ item, index }: { item: JioFilterItem; index: number }) => {
       const isSelected =
@@ -873,36 +1106,19 @@ export default function ChannelsScreen() {
         jioCol0Idx === index &&
         topScope === undefined;
       return (
-        <TVFocusable
+        <ChannelCategoryRow
           testID={item.type === "language" ? "jiotv-language-pill" : undefined}
+          item={item}
+          index={index}
+          label={item.label}
+          isSelected={isSelected}
           isSpatialFocused={isSpatialFocused}
-          style={[
-            styles.categoryItem,
-            item.type === "language" && styles.jioLangPill,
-            isSelected && { backgroundColor: "rgba(242, 185, 75, 0.18)" },
-          ]}
-          focusedStyle={{ borderColor: colors.primary }}
-          onPress={() => {
-            setJioCol0Idx(index);
-            handleJioFilterSelect(item);
-          }}
-        >
-          <Text
-            style={[
-              styles.categoryItemText,
-              {
-                color:
-                  item.type === "language" || isSelected
-                    ? colors.primary
-                    : colors.text,
-                fontWeight: item.type === "language" || isSelected ? "700" : "500",
-              },
-            ]}
-            numberOfLines={1}
-          >
-            {item.label}
-          </Text>
-        </TVFocusable>
+          isLanguagePill={item.type === "language"}
+          primaryColor={colors.primary}
+          textColor={colors.text}
+          height={CATEGORY_ITEM_HEIGHT - 4}
+          onSelectItem={handleJioCategoryPress}
+        />
       );
     },
     [
@@ -914,7 +1130,7 @@ export default function ChannelsScreen() {
       topScope,
       colors.primary,
       colors.text,
-      handleJioFilterSelect,
+      handleJioCategoryPress,
     ]
   );
 
@@ -926,64 +1142,19 @@ export default function ChannelsScreen() {
         jioActiveCol === 1 &&
         jioCol1Idx === index &&
         topScope === undefined;
-      const combinedLabel = [
-        item.channelNumber ? `Channel ${item.channelNumber}` : "",
-        item.name,
-        item.category ?? "",
-        item.language ?? "",
-      ]
-        .filter(Boolean)
-        .join(", ");
       return (
-        <TVFocusable
-          accessibilityLabel={combinedLabel}
+        <JioChannelRow
+          item={item}
+          index={index}
+          height={JIO_CHANNEL_ITEM_HEIGHT - 4}
+          isFocused={isFocused}
           isSpatialFocused={isSpatialFocused}
-          style={[
-            styles.jioChannelItem,
-            { height: JIO_CHANNEL_ITEM_HEIGHT - 4 },
-            isFocused && { backgroundColor: "rgba(242, 185, 75, 0.12)" },
-          ]}
-          focusedStyle={{ borderColor: colors.primary }}
-          onFocus={() => {
-            setJioActiveCol(1);
-            setJioCol1Idx(index);
-          }}
-          onPress={() => handleChannelPress(item.id)}
-        >
-          <View style={styles.channelRow}>
-            <Text style={[styles.jioChannelNum, { color: colors.textSecondary }]}>
-              {item.channelNumber ?? index + 1}
-            </Text>
-            {item.logo ? (
-              <Image
-                source={{ uri: item.logo }}
-                style={styles.jioChannelLogo}
-                contentFit="contain"
-                transition={0}
-                cachePolicy="memory-disk"
-                recyclingKey={item.id}
-                allowDownscaling={true}
-              />
-            ) : (
-              <View style={styles.jioChannelLogoPlaceholder}>
-                <Tv2 size={18} color={colors.textSecondary} />
-              </View>
-            )}
-            <View style={styles.channelInfoText}>
-              <Text style={[styles.channelName, { color: colors.text }]} numberOfLines={1}>
-                {item.name}
-              </Text>
-              <Text style={[styles.epgShortText, { color: colors.textSecondary }]} numberOfLines={1}>
-                {[item.category, item.language].filter(Boolean).join(" • ") || "Live TV"}
-              </Text>
-            </View>
-            <Play
-              size={16}
-              color={isFocused ? colors.primary : "transparent"}
-              style={styles.playIcon}
-            />
-          </View>
-        </TVFocusable>
+          primaryColor={colors.primary}
+          textColor={colors.text}
+          textSecondaryColor={colors.textSecondary}
+          onFocusChannel={handleJioChannelFocus}
+          onPressChannel={handleChannelPress}
+        />
       );
     },
     [
@@ -992,10 +1163,10 @@ export default function ChannelsScreen() {
       jioActiveCol,
       jioCol1Idx,
       topScope,
-      isTV,
       colors.primary,
       colors.text,
       colors.textSecondary,
+      handleJioChannelFocus,
       handleChannelPress,
     ]
   );
@@ -1003,37 +1174,31 @@ export default function ChannelsScreen() {
   useTVRemoteControl({
     active: jioNavActive,
     onUp: () => {
+      const now = Date.now();
       if (isJioEmptyFiltered) {
         setJioActiveCol(0);
       } else if (jioActiveCol === 0) {
+        jioCategoriesRapidRepeatRef.current = now - jioCategoriesLastNavMsRef.current < RAPID_REPEAT_MS;
+        jioCategoriesLastNavMsRef.current = now;
         setJioCol0Idx((i) => Math.max(0, i - 1));
       } else {
-        setJioCol1Idx((i) => {
-          const next = Math.max(0, i - 1);
-          try {
-            jioChannelsListRef.current?.scrollToIndex({ index: next, animated: true, viewPosition: 0.5 });
-          } catch {
-            // Ignore
-          }
-          return next;
-        });
+        jioChannelsRapidRepeatRef.current = now - jioChannelsLastNavMsRef.current < RAPID_REPEAT_MS;
+        jioChannelsLastNavMsRef.current = now;
+        setJioCol1Idx((i) => Math.max(0, i - 1));
       }
     },
     onDown: () => {
+      const now = Date.now();
       if (isJioEmptyFiltered) {
         return;
       } else if (jioActiveCol === 0) {
+        jioCategoriesRapidRepeatRef.current = now - jioCategoriesLastNavMsRef.current < RAPID_REPEAT_MS;
+        jioCategoriesLastNavMsRef.current = now;
         setJioCol0Idx((i) => Math.min(jioCol0Items.length - 1, i + 1));
       } else {
-        setJioCol1Idx((i) => {
-          const next = Math.min(jioFilteredChannels.length - 1, i + 1);
-          try {
-            jioChannelsListRef.current?.scrollToIndex({ index: next, animated: true, viewPosition: 0.5 });
-          } catch {
-            // Ignore
-          }
-          return next;
-        });
+        jioChannelsRapidRepeatRef.current = now - jioChannelsLastNavMsRef.current < RAPID_REPEAT_MS;
+        jioChannelsLastNavMsRef.current = now;
+        setJioCol1Idx((i) => Math.min(jioFilteredChannels.length - 1, i + 1));
       }
     },
     onLeft: () => {
@@ -1133,6 +1298,20 @@ export default function ChannelsScreen() {
     },
   });
 
+  const handleTivimateChannelFocus = useCallback(
+    (item: Channel, index: number) => {
+      setActiveColumn(1);
+      setFocusedChannelIdx(index);
+      handleChannelFocus(item);
+    },
+    [handleChannelFocus]
+  );
+
+  const handleOpenChannelMenu = useCallback((item: Channel) => {
+    setSelectedMenuChannel(item);
+    setMenuModalVisible(true);
+  }, []);
+
   const renderCategoryItem = useCallback(
     ({ item, index }: { item: FilterItem; index: number }) => {
       const isSelected =
@@ -1150,28 +1329,17 @@ export default function ChannelsScreen() {
         focusScopeStackLength === 0;
 
       return (
-        <TVFocusable
+        <ChannelCategoryRow
+          item={item}
+          index={index}
+          label={item.label}
+          isSelected={isSelected}
           isSpatialFocused={isSpatialFocused}
-          style={[
-            styles.categoryItem,
-            isSelected && { backgroundColor: "rgba(242, 185, 75, 0.16)" },
-          ]}
-          focusedStyle={{ borderColor: colors.primary }}
-          onPress={() => handleSelectFilterItem(item, index)}
-        >
-          <Text
-            style={[
-              styles.categoryItemText,
-              {
-                color: isSelected ? colors.primary : colors.text,
-                fontWeight: isSelected ? "700" : "500",
-              },
-            ]}
-            numberOfLines={1}
-          >
-            {item.label}
-          </Text>
-        </TVFocusable>
+          primaryColor={colors.primary}
+          textColor={colors.text}
+          height={CATEGORY_ITEM_HEIGHT - 4}
+          onSelectItem={handleSelectFilterItem}
+        />
       );
     },
     [
@@ -1199,67 +1367,20 @@ export default function ChannelsScreen() {
         focusScopeStackLength === 0;
 
       return (
-        <TVFocusable
+        <TivimateChannelRow
+          item={item}
+          index={index}
+          height={CHANNEL_ITEM_HEIGHT - 4}
+          isFocused={isFocused}
           isSpatialFocused={isSpatialFocused}
-          style={[
-            styles.tivimateChannelItem,
-            { height: CHANNEL_ITEM_HEIGHT - 4 },
-            isFocused && { backgroundColor: "rgba(242, 185, 75, 0.1)" },
-          ]}
-          focusedStyle={{ borderColor: colors.primary }}
-          onFocus={() => {
-            setActiveColumn(1);
-            setFocusedChannelIdx(index);
-            handleChannelFocus(item);
-          }}
-          onPress={() => handleChannelPress(item.id)}
-        >
-          <View style={styles.channelRow}>
-            {item.logo ? (
-              <Image
-                source={{ uri: item.logo }}
-                style={styles.channelLogo}
-                contentFit="contain"
-                transition={0}
-                cachePolicy="memory-disk"
-                allowDownscaling={true}
-                recyclingKey={item.id}
-              />
-            ) : (
-              <View style={styles.channelLogoPlaceholder}>
-                <Tv2 size={18} color={colors.text} />
-              </View>
-            )}
-            <View style={styles.channelInfoText}>
-              <Text style={[styles.channelName, { color: colors.text }]} numberOfLines={1}>
-                {item.name}
-              </Text>
-              <Text style={[styles.epgShortText, { color: colors.textSecondary }]} numberOfLines={1}>
-                {formatChannelCategories(item.category, "Live Broadcast")}
-              </Text>
-            </View>
-            {Platform.OS === "web" && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Options for ${item.name}`}
-                style={styles.channelItemOptions}
-                onPress={(e) => {
-                  e.stopPropagation();
-                  setSelectedMenuChannel(item);
-                  setMenuModalVisible(true);
-                }}
-                hitSlop={8}
-              >
-                <MoreVertical size={18} color={colors.textSecondary} />
-              </Pressable>
-            )}
-            <Play
-              size={16}
-              color={isFocused ? colors.primary : "transparent"}
-              style={styles.playIcon}
-            />
-          </View>
-        </TVFocusable>
+          primaryColor={colors.primary}
+          textColor={colors.text}
+          textSecondaryColor={colors.textSecondary}
+          showWebOptions={Platform.OS === "web"}
+          onFocusChannel={handleTivimateChannelFocus}
+          onPressChannel={handleChannelPress}
+          onOpenMenu={handleOpenChannelMenu}
+        />
       );
     },
     [
@@ -1269,18 +1390,23 @@ export default function ChannelsScreen() {
       activeColumn,
       focusedChannelIdx,
       focusScopeStackLength,
-      isTV,
       colors.primary,
       colors.text,
       colors.textSecondary,
-      handleChannelFocus,
+      handleTivimateChannelFocus,
       handleChannelPress,
+      handleOpenChannelMenu,
     ]
   );
 
   const previewWebVideoRef = useRef<HTMLVideoElement>(null);
   const previewHlsRef = useRef<any>(null);
-  const canPlayPreview = isScreenFocused && isForeground && !isAnyModalOpen && !jioIsLowRam;
+  const canPlayPreview =
+    isScreenFocused &&
+    isForeground &&
+    !isAnyModalOpen &&
+    !previewSuspendedForMemory &&
+    previewErrorChannelId !== focusedChannel?.id;
   const shouldBufferPreview =
     canPlayPreview && Boolean(focusedChannel) && previewReadyChannelId === focusedChannel?.id;
 
@@ -1507,18 +1633,23 @@ export default function ChannelsScreen() {
               data={jioCol0Items}
               keyExtractor={(item, index) => `${item.type}-${item.id ?? "all"}-${index}`}
               showsVerticalScrollIndicator={false}
-              initialNumToRender={12}
+              initialNumToRender={flatListBudget.initialNumToRender}
+              maxToRenderPerBatch={flatListBudget.maxToRenderPerBatch}
+              windowSize={effectiveWindowSize}
+              updateCellsBatchingPeriod={flatListBudget.updateCellsBatchingPeriod}
+              removeClippedSubviews={flatListBudget.removeClippedSubviews}
+              onLayout={(e) => {
+                jioCategoriesViewportHeightRef.current = e.nativeEvent.layout.height;
+              }}
+              onScroll={(e) => {
+                jioCategoriesScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+              }}
+              scrollEventThrottle={32}
               getItemLayout={(_data, index) => ({
-                length: index === 0 ? CATEGORY_ITEM_HEIGHT + 6 : CATEGORY_ITEM_HEIGHT,
-                offset: index === 0 ? 0 : index * CATEGORY_ITEM_HEIGHT + 6,
+                length: index === 0 ? CATEGORY_ITEM_HEIGHT + 4 : CATEGORY_ITEM_HEIGHT,
+                offset: index === 0 ? 0 : index * CATEGORY_ITEM_HEIGHT + 4,
                 index,
               })}
-              onScrollToIndexFailed={({ index }) => {
-                jioCategoriesListRef.current?.scrollToOffset({
-                  offset: Math.max(0, index * CATEGORY_ITEM_HEIGHT - 80),
-                  animated: true,
-                });
-              }}
               renderItem={renderJioCategoryItem}
               contentContainerStyle={styles.listPadding}
             />
@@ -1678,22 +1809,23 @@ export default function ChannelsScreen() {
                   data={jioFilteredChannels}
                   keyExtractor={(item) => item.id}
                   showsVerticalScrollIndicator={true}
-                  initialNumToRender={10}
-                  maxToRenderPerBatch={8}
-                  windowSize={5}
-                  updateCellsBatchingPeriod={50}
-                  removeClippedSubviews={false}
+                  initialNumToRender={flatListBudget.initialNumToRender}
+                  maxToRenderPerBatch={flatListBudget.maxToRenderPerBatch}
+                  windowSize={effectiveWindowSize}
+                  updateCellsBatchingPeriod={flatListBudget.updateCellsBatchingPeriod}
+                  removeClippedSubviews={flatListBudget.removeClippedSubviews}
+                  onLayout={(e) => {
+                    jioChannelsViewportHeightRef.current = e.nativeEvent.layout.height;
+                  }}
+                  onScroll={(e) => {
+                    jioChannelsScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                  }}
+                  scrollEventThrottle={32}
                   getItemLayout={(_data, index) => ({
                     length: JIO_CHANNEL_ITEM_HEIGHT,
                     offset: JIO_CHANNEL_ITEM_HEIGHT * index,
                     index,
                   })}
-                  onScrollToIndexFailed={({ index }) => {
-                    jioChannelsListRef.current?.scrollToOffset({
-                      offset: Math.max(0, index * JIO_CHANNEL_ITEM_HEIGHT - 80),
-                      animated: true,
-                    });
-                  }}
                   contentContainerStyle={styles.channelListPadding}
                   renderItem={renderJioChannelItem}
                 />
@@ -1755,22 +1887,23 @@ export default function ChannelsScreen() {
               keyExtractor={(item, index) => item.id || `all-${index}`}
               renderItem={renderCategoryItem}
               showsVerticalScrollIndicator={false}
-              removeClippedSubviews={false}
-              initialNumToRender={12}
-              maxToRenderPerBatch={8}
-              windowSize={5}
-              updateCellsBatchingPeriod={50}
+              removeClippedSubviews={flatListBudget.removeClippedSubviews}
+              initialNumToRender={flatListBudget.initialNumToRender}
+              maxToRenderPerBatch={flatListBudget.maxToRenderPerBatch}
+              windowSize={effectiveWindowSize}
+              updateCellsBatchingPeriod={flatListBudget.updateCellsBatchingPeriod}
+              onLayout={(e) => {
+                categoriesViewportHeightRef.current = e.nativeEvent.layout.height;
+              }}
+              onScroll={(e) => {
+                categoriesScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+              }}
+              scrollEventThrottle={32}
               getItemLayout={(_data, index) => ({
                 length: CATEGORY_ITEM_HEIGHT,
                 offset: CATEGORY_ITEM_HEIGHT * index,
                 index,
               })}
-              onScrollToIndexFailed={({ index }) => {
-                categoriesFlatListRef.current?.scrollToOffset({
-                  offset: Math.max(0, index * CATEGORY_ITEM_HEIGHT - 80),
-                  animated: true,
-                });
-              }}
               contentContainerStyle={styles.listPadding}
             />
           </View>
@@ -1801,7 +1934,15 @@ export default function ChannelsScreen() {
                         style={styles.previewVideo}
                         resizeMode={ResizeMode.CONTAIN}
                         shouldPlay
-                        isMuted
+                        isMuted={false}
+                        volume={1.0}
+                        onError={() => {
+                          const activeId = focusedChannel.id;
+                          hasActivePreviewRef.current = false;
+                          setPreviewErrorChannelId(activeId);
+                          setPreviewReadyChannelId(null);
+                          setPreviewDecryptedUrl(null);
+                        }}
                       />
                     ) : (
                       <View
@@ -1825,7 +1966,11 @@ export default function ChannelsScreen() {
                           style={[styles.previewWaitingText, { color: colors.textSecondary }]}
                           numberOfLines={1}
                         >
-                          {jioIsLowRam ? "Press OK to watch" : "Preview starts in a moment..."}
+                          {previewErrorChannelId === focusedChannel.id
+                            ? "Preview unavailable • Press OK to watch"
+                            : previewSuspendedForMemory
+                            ? "Preview paused (low memory) • Press OK"
+                            : "Preview starts in a moment..."}
                         </Text>
                       </View>
                     )}
@@ -1885,11 +2030,18 @@ export default function ChannelsScreen() {
                   </View>
                 }
                 showsVerticalScrollIndicator={true}
-                removeClippedSubviews={false}
-                initialNumToRender={10}
-                maxToRenderPerBatch={8}
-                windowSize={5}
-                updateCellsBatchingPeriod={50}
+                removeClippedSubviews={flatListBudget.removeClippedSubviews}
+                initialNumToRender={flatListBudget.initialNumToRender}
+                maxToRenderPerBatch={flatListBudget.maxToRenderPerBatch}
+                windowSize={effectiveWindowSize}
+                updateCellsBatchingPeriod={flatListBudget.updateCellsBatchingPeriod}
+                onLayout={(e) => {
+                  channelsViewportHeightRef.current = e.nativeEvent.layout.height;
+                }}
+                onScroll={(e) => {
+                  channelsScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                }}
+                scrollEventThrottle={32}
                 getItemLayout={(_data, index) => ({
                   length: CHANNEL_ITEM_HEIGHT,
                   offset: CHANNEL_ITEM_HEIGHT * index,
@@ -1901,12 +2053,6 @@ export default function ChannelsScreen() {
                   }
                 }}
                 onEndReachedThreshold={0.5}
-                onScrollToIndexFailed={({ index }) => {
-                  channelsFlatListRef.current?.scrollToOffset({
-                    offset: Math.max(0, index * CHANNEL_ITEM_HEIGHT - 80),
-                    animated: true,
-                  });
-                }}
                 contentContainerStyle={styles.channelListPadding}
               />
             </View>
@@ -2029,17 +2175,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 12,
   },
-  categoryItem: {
-    height: CATEGORY_ITEM_HEIGHT - 4,
-    justifyContent: "center",
-    paddingHorizontal: 10,
-    marginVertical: 2,
-    borderRadius: 8,
-  },
-  categoryItemText: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
   contentRightColumn: {
     flex: 1,
     height: "100%",
@@ -2137,48 +2272,6 @@ const styles = StyleSheet.create({
     flex: 0.64,
     borderTopWidth: 1,
   },
-  tivimateChannelItem: {
-    paddingHorizontal: 10,
-    marginVertical: 2,
-    justifyContent: "center",
-    borderRadius: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255, 255, 255, 0.03)",
-  },
-  channelRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  channelLogo: {
-    width: 36,
-    height: 28,
-    marginRight: 10,
-    borderRadius: 4,
-    backgroundColor: "rgba(0,0,0,0.2)",
-  },
-  channelLogoPlaceholder: {
-    width: 36,
-    height: 28,
-    marginRight: 10,
-    borderRadius: 4,
-    backgroundColor: "rgba(255,255,255,0.05)",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  channelInfoText: {
-    flex: 1,
-  },
-  channelName: {
-    fontSize: 14,
-    fontWeight: "bold",
-  },
-  epgShortText: {
-    fontSize: 14,
-    marginTop: 1,
-  },
-  playIcon: {
-    marginLeft: 8,
-  },
   mobileCategoryBar: {
     paddingVertical: 10,
     borderBottomWidth: 1,
@@ -2213,10 +2306,6 @@ const styles = StyleSheet.create({
   mobileTextCol: {
     flex: 1,
   },
-  channelItemOptions: {
-    padding: 8,
-    marginRight: 4,
-  },
   mobileOptionsBtn: {
     padding: 8,
   },
@@ -2224,12 +2313,6 @@ const styles = StyleSheet.create({
     width: SIDEBAR_OFFSET + 176,
     height: "100%",
     borderRightWidth: 1,
-  },
-  jioLangPill: {
-    borderWidth: 1,
-    borderColor: "rgba(242, 185, 75, 0.35)",
-    backgroundColor: "rgba(242, 185, 75, 0.08)",
-    marginBottom: 6,
   },
   jioHeroCard: {
     flex: 1,
@@ -2280,38 +2363,6 @@ const styles = StyleSheet.create({
   jioProgressFill: {
     height: "100%",
     borderRadius: 2,
-  },
-  jioChannelItem: {
-    paddingHorizontal: 4,
-    paddingVertical: 3,
-    marginVertical: 2,
-    justifyContent: "center",
-    borderRadius: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255, 255, 255, 0.03)",
-  },
-  jioChannelNum: {
-    width: 38,
-    fontSize: 14,
-    fontWeight: "600",
-    textAlign: "right",
-    marginRight: 8,
-  },
-  jioChannelLogo: {
-    width: 40,
-    height: 30,
-    marginRight: 10,
-    borderRadius: 4,
-    backgroundColor: "rgba(0,0,0,0.2)",
-  },
-  jioChannelLogoPlaceholder: {
-    width: 40,
-    height: 30,
-    marginRight: 10,
-    borderRadius: 4,
-    backgroundColor: "rgba(255,255,255,0.05)",
-    justifyContent: "center",
-    alignItems: "center",
   },
   jioEmptyState: {
     flex: 1,

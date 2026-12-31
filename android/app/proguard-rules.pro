@@ -38,4 +38,7 @@
 # Keep Glide annotations and enum values for DecodeFormat
 -keepattributes *Annotation*
 -keepclassmembers enum com.bumptech.glide.load.DecodeFormat { *; }
+
+# Keep React Native 0.76 Fabric Binding interface referenced via JNI descriptor (FabricUIManager.mBinding)
+-keep class com.facebook.react.fabric.Binding { *; }
 # END TV_MEMORY_KEEP

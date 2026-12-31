@@ -124,4 +124,137 @@ describe("Channels Viewport Memory Budget (< 1 MB JS RAM, max 120 rows)", () => 
     expect(newsState.pagedChannels.every((c) => c.category === "News")).toBe(true);
     expect(newsState.pagedTotalCount).toBe(12500);
   });
+
+  it("ignores stale async loadCategoryChannels and loadMoreChannels responses after rapid category switches", async () => {
+    const mockedGetPaged = catalogDb.getCachedChannelsPaged as jest.Mock;
+    const resolvers: Record<string, (val: any) => void> = {};
+    const origImpl = mockedGetPaged.getMockImplementation();
+
+    mockedGetPaged.mockImplementation(({ category, cursor }: any) => {
+      const key = cursor ? `more:${category}` : `load:${category}`;
+      return new Promise((resolve) => {
+        resolvers[key] = resolve;
+      });
+    });
+
+    try {
+      const { loadCategoryChannels, loadMoreChannels } = usePlaylistStore.getState();
+
+      // Start loading Sports, then immediately switch to News before Sports resolves
+      const sportsPromise = loadCategoryChannels("Sports");
+      const newsPromise = loadCategoryChannels("News");
+
+      // News resolves first
+      resolvers["load:News"]({
+        channels: [{ id: "news-1", name: "News 1", url: "", category: "News" }],
+        nextCursor: "news-1",
+        hasMore: true,
+        totalCount: 100,
+      });
+      await newsPromise;
+
+      // Start paginating News, then switch to Movies before pagination resolves
+      const moreNewsPromise = loadMoreChannels();
+      const moviesPromise = loadCategoryChannels("Movies");
+
+      // Stale Sports resolves last -> must be ignored
+      resolvers["load:Sports"]({
+        channels: [{ id: "sports-1", name: "Sports 1", url: "", category: "Sports" }],
+        nextCursor: "sports-1",
+        hasMore: true,
+        totalCount: 50,
+      });
+      await sportsPromise;
+
+      // Stale News loadMore resolves -> must be ignored
+      resolvers["more:News"]({
+        channels: [{ id: "news-2", name: "News 2", url: "", category: "News" }],
+        nextCursor: "news-2",
+        hasMore: false,
+        totalCount: 100,
+      });
+      await moreNewsPromise;
+
+      // Movies resolves -> must win cleanly
+      resolvers["load:Movies"]({
+        channels: [{ id: "movie-1", name: "Movie 1", url: "", category: "Movies" }],
+        nextCursor: "movie-1",
+        hasMore: false,
+        totalCount: 1,
+      });
+      await moviesPromise;
+
+      const state = usePlaylistStore.getState();
+      expect(state.activeCategory).toBe("Movies");
+      expect(state.pagedChannels).toEqual([
+        { id: "movie-1", name: "Movie 1", url: "", category: "Movies" },
+      ]);
+      expect(state.pagedTotalCount).toBe(1);
+      expect(state.pagedHasMore).toBe(false);
+    } finally {
+      if (origImpl) {
+        mockedGetPaged.mockImplementation(origImpl);
+      }
+    }
+  });
+
+  it("clears pagedCursor and pagedHasMore immediately on category switch so loadMoreChannels cannot mix categories", async () => {
+    const mockedGetPaged = catalogDb.getCachedChannelsPaged as jest.Mock;
+    const origImpl = mockedGetPaged.getMockImplementation();
+    const pending: { resolve?: (val: any) => void } = {};
+
+    try {
+      const { loadCategoryChannels, loadMoreChannels } = usePlaylistStore.getState();
+
+      // Load Sports page 1 so pagedCursor & pagedHasMore are populated
+      await loadCategoryChannels("Sports");
+      expect(usePlaylistStore.getState().pagedHasMore).toBe(true);
+      const sportsCursor = usePlaylistStore.getState().pagedCursor;
+      expect(sportsCursor).toBeTruthy();
+
+      mockedGetPaged.mockClear();
+      mockedGetPaged.mockImplementation(({ category, cursor }: any) => {
+        if (category === "News" && !cursor) {
+          return new Promise((resolve) => {
+            pending.resolve = resolve;
+          });
+        }
+        throw new Error(`Unexpected mid-switch call: category=${category}, cursor=${cursor}`);
+      });
+
+      // Start switching to News (do NOT resolve yet)
+      const newsPromise = loadCategoryChannels("News");
+      expect(usePlaylistStore.getState().pagedCursor).toBeNull();
+      expect(usePlaylistStore.getState().pagedHasMore).toBe(false);
+
+      // Firing loadMoreChannels mid-switch must be a no-op (never reuse Sports cursor!)
+      await loadMoreChannels();
+      expect(mockedGetPaged).toHaveBeenCalledTimes(1);
+      expect(mockedGetPaged).toHaveBeenCalledWith({
+        category: "News",
+        playlistId: undefined,
+        limit: 60,
+      });
+
+      pending.resolve?.({
+        channels: [{ id: "news-only-1", name: "News Only 1", url: "", category: "News" }],
+        nextCursor: "news-only-1",
+        hasMore: true,
+        totalCount: 2,
+      });
+      await newsPromise;
+
+      const state = usePlaylistStore.getState();
+      expect(state.activeCategory).toBe("News");
+      expect(state.pagedChannels).toEqual([
+        { id: "news-only-1", name: "News Only 1", url: "", category: "News" },
+      ]);
+      expect(state.pagedCursor).toBe("news-only-1");
+      expect(state.pagedHasMore).toBe(true);
+    } finally {
+      if (origImpl) {
+        mockedGetPaged.mockImplementation(origImpl);
+      }
+    }
+  });
 });

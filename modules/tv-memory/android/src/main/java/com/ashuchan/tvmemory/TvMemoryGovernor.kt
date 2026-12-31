@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Debug
 import android.util.Log
+import java.util.concurrent.CopyOnWriteArrayList
 
 enum class GovernorMode(val key: String) {
   ENFORCE("enforce"),
@@ -116,6 +117,27 @@ object TvMemoryGovernor {
   @Volatile private var initialized: Boolean = false
 
   private val diagnosticsRing = TvMemoryDiagnosticsRing(TvMemoryDiagnosticsRing.DEFAULT_CAPACITY)
+  private val trimEventListeners = CopyOnWriteArrayList<(Int) -> Unit>()
+
+  fun addTrimEventListener(listener: (Int) -> Unit) {
+    if (!trimEventListeners.contains(listener)) {
+      trimEventListeners.add(listener)
+    }
+  }
+
+  fun removeTrimEventListener(listener: (Int) -> Unit) {
+    trimEventListeners.remove(listener)
+  }
+
+  private fun notifyTrimEventListeners(level: Int) {
+    for (listener in trimEventListeners) {
+      try {
+        listener(level)
+      } catch (t: Throwable) {
+        Log.w(TAG, "Trim event listener failed for level=$level", t)
+      }
+    }
+  }
 
   fun init(context: Context) {
     if (initialized) return
@@ -184,6 +206,10 @@ object TvMemoryGovernor {
       summary = summary
     )
 
+    if (mode == GovernorMode.ENFORCE) {
+      notifyTrimEventListeners(level)
+    }
+
     return mode == GovernorMode.ENFORCE
   }
 
@@ -214,6 +240,10 @@ object TvMemoryGovernor {
       tier = PressureTier.CRITICAL,
       summary = summary
     )
+
+    if (mode == GovernorMode.ENFORCE) {
+      notifyTrimEventListeners(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
 
     return mode == GovernorMode.ENFORCE
   }
@@ -328,5 +358,6 @@ object TvMemoryGovernor {
     activePressureTier = PressureTier.NORMAL
     initialized = false
     diagnosticsRing.clear()
+    trimEventListeners.clear()
   }
 }

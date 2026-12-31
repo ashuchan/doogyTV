@@ -516,10 +516,15 @@ class ManifestAndValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 e2e.sanitize_adb_input_text(bad_text)
 
-        self.assertEqual(e2e.parse_phases("2,0,2,7"), [0, 2, 7])
-        for bad_phase in ("", "9", "abc"):
+        self.assertEqual(e2e.parse_phases("10,2,0,2,8"), [0, 2, 8, 10])
+        for bad_phase in ("", "-1", "11", "abc"):
             with self.assertRaises(ValueError):
                 e2e.parse_phases(bad_phase)
+
+        self.assertEqual(e2e.validate_int_range("--zap-count", 10, 1, 30), 10)
+        for bad_val in (0, 31, -5):
+            with self.assertRaises(ValueError):
+                e2e.validate_int_range("--zap-count", bad_val, 1, 30)
 
     def test_tool_discovery_and_build_helper(self) -> None:
         self.assertEqual(e2e.find_adb(sys.executable), sys.executable)
@@ -798,12 +803,19 @@ class EndToEndRunnerTests(unittest.TestCase):
                 e2e.main(["--ip", "192.168.1.50:abc"])
             self.assertEqual(ctx.exception.code, 2)
             with self.assertRaises(SystemExit) as ctx2:
-                e2e.main(["--ip", "192.168.1.50", "--phases", "9"])
+                e2e.main(["--ip", "192.168.1.50", "--phases", "11"])
             self.assertEqual(ctx2.exception.code, 2)
+            with self.assertRaises(SystemExit) as ctx3:
+                e2e.main(["--ip", "192.168.1.50", "--zap-count", "99"])
+            self.assertEqual(ctx3.exception.code, 2)
+            with self.assertRaises(SystemExit) as ctx4:
+                e2e.main(["--ip", "192.168.1.50", "--scroll-steps", "2"])
+            self.assertEqual(ctx4.exception.code, 2)
 
     def test_mocked_full_live_run_with_distinct_phase_dumps_and_centroid_shift(self) -> None:
         img_pos_a = _gold_box_png(40, 20, 2, 2)
-        img_pos_b = _gold_box_png(40, 20, 26, 10)
+        img_pos_b = _gold_box_png(40, 20, 36, 2)
+        img_pos_c = _gold_box_png(40, 20, 19, 16)
         capture_toggle = {"n": 0}
         cat_idx = {"n": 0}
         phase_dumps = [
@@ -819,6 +831,25 @@ class EndToEndRunnerTests(unittest.TestCase):
             '<node text="Channel Guide"/>',
             '<node text="Favorites"/>',
             '<node text="Appearance"/><node text="Dark Mode"/><node text="Playlists"/>',
+            # Phase 8: cold-restart Home, Channels, Favorites
+            '<node text="Featured"/><node text="Continue Watching"/>',
+            '<node text="All Channels"/><node text="Live"/>',
+            '<node text="OK Play  •  Menu Options  •  ◀ Sidebar"/>',
+            # Phase 10: Settings, Inspector, post-governor, scrolled bars, post-purge
+            '<node text="Appearance"/><node text="50 channels • Last updated: Today"/>',
+            (
+                '<node text="Memory &amp; Cache Inspector"/>'
+                '<node text="NORMAL"/>'
+                '<node text="TvMemoryGovernor Mode"/>'
+                '<node text="Budget vs. Live Usage"/>'
+            ),
+            '<node text="TvMemoryGovernor Mode"/>',
+            (
+                '<node text="Glide Disk Cache"/><node text="10.0 / 40.0 MB (25%)"/>'
+                '<node text="IPTV SQLite Catalog"/><node text="4.2 / 15.0 MB (28%)"/>'
+                '<node text="AsyncStorage Preferences"/><node text="0.2 / 0.5 MB (40%)"/>'
+            ),
+            '<node text="Purged successfully (Freed 10.0 MB)"/>',
         ]
 
         meminfo_calls = {"n": 0}
@@ -829,7 +860,8 @@ class EndToEndRunnerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="connected to 192.168.1.50:5555", stderr="")
             if "screencap" in cmd:
                 capture_toggle["n"] += 1
-                img = img_pos_a if capture_toggle["n"] % 2 == 1 else img_pos_b
+                imgs = (img_pos_a, img_pos_b, img_pos_c)
+                img = imgs[(capture_toggle["n"] - 1) % len(imgs)]
                 return subprocess.CompletedProcess(cmd, 0, stdout=img, stderr=b"")
             if "uiautomator" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="UI hierchary dumped to: /sdcard/doggytv_e2e.xml", stderr="")
@@ -928,6 +960,34 @@ class EndToEndRunnerTests(unittest.TestCase):
         self.assertIn("splash-instant-skip-to-home", check_names)
         splash_text_check = next(r for r in results if r.name == "splash-dump-texts")
         self.assertTrue(splash_text_check.passed)
+
+        # If Home is already visible during splash dump, do NOT press KEY_CENTER (avoids hitting Watch Now)
+        home_client = mock.MagicMock()
+        home_client.dry_run = False
+        home_client.capture_screen.side_effect = [
+            ("p1_splash.png", dark_img),
+            ("p1_after_skip.png", None),
+        ]
+        home_client.dump_texts.return_value = ["Featured Channels", "Watch Now"]
+        home_results: list[e2e.CheckResult] = []
+        e2e.run_phase_1(home_client, home_results)
+        home_client.key.assert_not_called()
+        home_check = next(r for r in home_results if r.name == "splash-instant-skip-to-home")
+        self.assertTrue(home_check.passed)
+
+    def test_adb_client_run_handles_timeout(self) -> None:
+        client = e2e.AdbClient("adb", "192.168.1.100:5555", Path("."))
+        with mock.patch.object(
+            e2e.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["adb"], timeout=5),
+        ):
+            res_text = client.adb("shell", "input", "keyevent", "22", timeout=5)
+            res_bin = client.adb("exec-out", "screencap", "-p", timeout=5, binary=True)
+        self.assertEqual(res_text.returncode, 124)
+        self.assertEqual(res_text.stderr, "timeout")
+        self.assertEqual(res_bin.returncode, 124)
+        self.assertEqual(res_bin.stderr, b"timeout")
 
     def test_load_memory_budget(self) -> None:
         budget = e2e.load_memory_budget()
@@ -1307,6 +1367,490 @@ Flags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,Ani
             self.assertFalse(res_corrupt_map["meminfo-total-pss-ceiling"].passed)
             self.assertFalse(res_corrupt_map["trim-memory-target"].passed)
             self.assertFalse(res_corrupt_map["trim-memory-reclaim"].passed)
+
+
+class MemoryPhases8To10Tests(unittest.TestCase):
+    def _mem(self, pss_kb: int, native_kb: int = 25000, gfx_kb: int = 20000) -> str:
+        return (
+            " App Summary\n"
+            "                       Pss(KB)\n"
+            "           Java Heap:    30000\n"
+            f"         Native Heap:    {native_kb}\n"
+            "                Code:    10000\n"
+            "               Stack:     1024\n"
+            f"            Graphics:    {gfx_kb}\n"
+            "       Private Other:    15000\n"
+            "              System:     5000\n"
+            f"             TOTAL PSS: {pss_kb}\n"
+            "       TOTAL SWAP PSS:     500\n"
+        )
+
+    def test_new_parsing_helpers(self) -> None:
+        self.assertEqual(
+            e2e.parse_am_start_total_time_ms("Status: ok\nTotalTime: 842\nWaitTime: 850\n"),
+            842,
+        )
+        self.assertEqual(e2e.parse_am_start_total_time_ms("WaitTime: 910\n"), 910)
+        self.assertIsNone(e2e.parse_am_start_total_time_ms(""))
+        self.assertIsNone(e2e.parse_am_start_total_time_ms("Status: ok\n"))
+
+        self.assertEqual(e2e.count_settings_playlists([]), 0)
+        self.assertEqual(
+            e2e.count_settings_playlists(
+                [
+                    "Appearance",
+                    "1200 channels • Last updated: 12/31/2026",
+                    "My List",
+                    "55 CHANNELS • last updated: Never",
+                ]
+            ),
+            2,
+        )
+
+        parsed = e2e.parse_memory_inspector_texts(
+            [
+                "Memory & Cache Inspector",
+                "NORMAL",
+                "Process PSS",
+                "120.5 / 210.0 MB (57%)",
+                "Anon + Swap",
+                "80.0 / 120.0 MB (67%)",
+                "Graphics Memory",
+                "18.2 / 35.0 MB (52%)",
+                "Glide Disk Cache",
+                "12.4 / 40.0 MB (31%)",
+                "IPTV SQLite Catalog",
+                "4.8 / 15.0 MB (32%)",
+                "JioTV SQLite Catalog",
+                "0.0 / 25.0 MB (0%)",
+                "AsyncStorage Preferences",
+                "0.1 / 0.5 MB (20%)",
+                "Purged successfully (Freed 12.4 MB)",
+                "Telemetry Ring (3 Events)",
+            ]
+        )
+        self.assertEqual(parsed["pressure_tier"], "NORMAL")
+        self.assertEqual(parsed["telemetry_events"], 3)
+        self.assertEqual(parsed["purge_freed_mb"], 12.4)
+        self.assertEqual(parsed["subsystems"]["IPTV SQLite Catalog"]["used_mb"], 4.8)
+        self.assertEqual(parsed["subsystems"]["AsyncStorage Preferences"]["used_mb"], 0.1)
+        self.assertEqual(parsed["subsystems"]["Glide Disk Cache"]["used_mb"], 12.4)
+
+        empty = e2e.parse_memory_inspector_texts(["Unrelated", "Text"])
+        self.assertEqual(empty["subsystems"], {})
+        self.assertIsNone(empty["pressure_tier"])
+        self.assertIsNone(empty["telemetry_events"])
+        self.assertIsNone(empty["purge_freed_mb"])
+
+        # Tightened float regex rejects malformed multi-dot numbers
+        bad_float = e2e.parse_memory_inspector_texts(
+            [
+                "IPTV SQLite Catalog",
+                "1.2.3 / 15.0 MB (10%)",
+                "Purged successfully (Freed 1.2.3 MB)",
+            ]
+        )
+        self.assertEqual(bad_float["subsystems"], {})
+        self.assertIsNone(bad_float["purge_freed_mb"])
+
+    def test_phase_8_dry_run_pass_and_failures(self) -> None:
+        budget = e2e.load_memory_budget()
+        with tempfile.TemporaryDirectory() as tmp:
+            # Dry run (upgrade_mode=True)
+            dry_client = mock.MagicMock()
+            dry_client.dry_run = True
+            dry_res: list[e2e.CheckResult] = []
+            e2e.run_phase_8(dry_client, dry_res, budget=budget, upgrade_mode=True)
+            self.assertTrue(all(r.passed for r in dry_res))
+            self.assertIn("upgrade-migration-state-preserved", {r.name for r in dry_res})
+
+            # Live pass (upgrade_mode=True)
+            client = mock.MagicMock()
+            client.dry_run = False
+            client.out_dir = Path(tmp)
+            client.foreground_is_app.return_value = True
+            client.capture_screen.return_value = (Path(tmp) / "p8.png", None)
+            client.shell.side_effect = lambda *cmd, **_kw: (
+                self._mem(140000) if "meminfo" in cmd else ""
+            )
+
+            def adb_ok(*args: str, **_kw: object) -> mock.MagicMock:
+                if "start" in args:
+                    return mock.MagicMock(returncode=0, stdout="TotalTime: 650\n", stderr="")
+                if "logcat" in args and "-d" in args:
+                    return mock.MagicMock(returncode=0, stdout="I/TvMemory: ready\n", stderr="")
+                return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+            client.adb.side_effect = adb_ok
+            client.dump_texts.side_effect = [
+                ["Featured", "Continue Watching"],              # Home hydrated
+                ["All Channels", "News"],                       # Channels
+                ["OK Play  •  Menu Options  •  ◀ Sidebar"],     # Favorites (populated)
+            ]
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                results: list[e2e.CheckResult] = []
+                e2e.run_phase_8(client, results, budget=budget, upgrade_mode=True)
+            res_map = {r.name: r for r in results}
+            self.assertTrue(all(r.passed for r in results), msg=str(results))
+            self.assertIn("TotalTime=650ms", res_map["cold-restart-launch-ok"].detail)
+            self.assertTrue((Path(tmp) / "logcat_restart.txt").is_file())
+
+            # Failure paths: unhydrated timeout, bloated PSS, missing channels, crash logcat
+            bad_client = mock.MagicMock()
+            bad_client.dry_run = False
+            bad_client.out_dir = Path(tmp)
+            bad_client.foreground_is_app.return_value = True
+            bad_client.capture_screen.return_value = (Path(tmp) / "p8_bad.png", None)
+            bad_client.shell.side_effect = lambda *cmd, **_kw: (
+                self._mem(300000) if "meminfo" in cmd else ""
+            )
+
+            def adb_crash(*args: str, **_kw: object) -> mock.MagicMock:
+                if "start" in args:
+                    return mock.MagicMock(returncode=0, stdout="Error: boom\n", stderr="")
+                if "logcat" in args and "-d" in args:
+                    return mock.MagicMock(
+                        returncode=0,
+                        stdout="E/AndroidRuntime: FATAL EXCEPTION: main\n",
+                        stderr="",
+                    )
+                return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+            bad_client.adb.side_effect = adb_crash
+            bad_client.dump_texts.return_value = ["Home", "Channels", "No playlists found"]
+            mono_vals = iter([0.0, 1.0, 11.0])
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+                mock.patch.object(e2e.time, "monotonic", side_effect=lambda: next(mono_vals, 12.0)),
+            ):
+                bad_res: list[e2e.CheckResult] = []
+                e2e.run_phase_8(bad_client, bad_res, budget=budget, upgrade_mode=False)
+            bad_map = {r.name: r for r in bad_res}
+            self.assertFalse(bad_map["cold-restart-launch-ok"].passed)
+            self.assertFalse(bad_map["cold-restart-sqlite-hydration"].passed)
+            self.assertFalse(bad_map["cold-restart-pss-ceiling"].passed)
+            self.assertFalse(bad_map["cold-restart-user-state-preserved"].passed)
+            self.assertNotIn("upgrade-migration-state-preserved", bad_map)
+            self.assertFalse(bad_map["cold-restart-no-errors"].passed)
+
+            # Empty favorites must fail in upgrade_mode even when Channels loaded
+            wiped_client = mock.MagicMock()
+            wiped_client.dry_run = False
+            wiped_client.out_dir = Path(tmp)
+            wiped_client.foreground_is_app.return_value = True
+            wiped_client.capture_screen.return_value = (Path(tmp) / "p8_wiped.png", None)
+            wiped_client.shell.side_effect = lambda *cmd, **_kw: (
+                self._mem(140000) if "meminfo" in cmd else ""
+            )
+            wiped_client.adb.return_value = mock.MagicMock(returncode=0, stdout="", stderr="")
+            wiped_client.dump_texts.side_effect = [
+                ["Featured"],
+                ["All Channels"],
+                ["No favorites saved yet!"],
+            ]
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                wiped_res: list[e2e.CheckResult] = []
+                e2e.run_phase_8(wiped_client, wiped_res, budget=budget, upgrade_mode=True)
+            wiped_map = {r.name: r for r in wiped_res}
+            self.assertFalse(wiped_map["cold-restart-user-state-preserved"].passed)
+            self.assertFalse(wiped_map["upgrade-migration-state-preserved"].passed)
+
+            # Fail-closed when meminfo is unparseable (total_pss == 0.0)
+            zero_client = mock.MagicMock()
+            zero_client.dry_run = False
+            zero_client.out_dir = Path(tmp)
+            zero_client.foreground_is_app.return_value = True
+            zero_client.capture_screen.return_value = (Path(tmp) / "p8_zero.png", None)
+            zero_client.shell.return_value = "corrupt meminfo"
+            zero_client.adb.return_value = mock.MagicMock(returncode=0, stdout="", stderr="")
+            zero_client.dump_texts.side_effect = [
+                ["Featured"],
+                ["All Channels"],
+                ["Favorites"],
+            ]
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                zero_res: list[e2e.CheckResult] = []
+                e2e.run_phase_8(zero_client, zero_res, budget=budget, upgrade_mode=False)
+            self.assertFalse({r.name: r for r in zero_res}["cold-restart-pss-ceiling"].passed)
+
+    def test_phase_9_dry_run_pass_and_failures(self) -> None:
+        budget = e2e.load_memory_budget()
+        img_a = e2e.decode_png(_gold_box_png(40, 20, 2, 2))
+        img_b = e2e.decode_png(_gold_box_png(40, 20, 24, 12))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dry_client = mock.MagicMock()
+            dry_client.dry_run = True
+            dry_res: list[e2e.CheckResult] = []
+            e2e.run_phase_9(dry_client, dry_res, budget=budget, scroll_steps=6, zap_count=2)
+            self.assertTrue(all(r.passed for r in dry_res))
+
+            # Live pass
+            client = mock.MagicMock()
+            client.dry_run = False
+            client.out_dir = Path(tmp)
+            client.foreground_is_app.return_value = True
+            client.capture_screen.side_effect = [(Path(tmp) / "a.png", img_a), (Path(tmp) / "b.png", img_b)]
+            mem_seq = iter([
+                self._mem(150000, native_kb=25000, gfx_kb=20000),  # scroll mem
+                self._mem(150000, native_kb=25000, gfx_kb=20000),  # pre soak
+                self._mem(170000, native_kb=35000, gfx_kb=25000),  # post soak (+10MB native <= 40MB)
+            ])
+            client.shell.side_effect = lambda *cmd, **_kw: (
+                "Total frames rendered: 120\nJanky frames: 6 (5.00%)\n95th percentile: 16ms\n"
+                if "gfxinfo" in cmd
+                else (next(mem_seq) if "meminfo" in cmd else "")
+            )
+            client.adb.return_value = mock.MagicMock(returncode=0, stdout="I/Player: ok\n", stderr="")
+
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                results: list[e2e.CheckResult] = []
+                e2e.run_phase_9(client, results, budget=budget, scroll_steps=6, zap_count=3)
+            self.assertTrue(all(r.passed for r in results), msg=str(results))
+            self.assertTrue((Path(tmp) / "logcat_soak.txt").is_file())
+            clear_calls = [
+                c for c in client.adb.call_args_list if c.args[:2] == ("logcat", "-c")
+            ]
+            self.assertEqual(len(clear_calls), 1)
+            zap_keys = [
+                c.args[0] for c in client.key.call_args_list if c.args[0] == e2e.KEY_CHANNEL_UP
+            ]
+            self.assertEqual(len(zap_keys), 3)
+
+            # Live failures: bad jank/p95, foreground drop, native leak, bloated PSS/gfx, crash
+            bad_client = mock.MagicMock()
+            bad_client.dry_run = False
+            bad_client.out_dir = Path(tmp)
+            bad_client.foreground_is_app.side_effect = [True, False]
+            bad_client.capture_screen.side_effect = [(Path(tmp) / "a.png", img_a), (Path(tmp) / "b.png", img_b)]
+            bad_mem = iter([
+                self._mem(150000, native_kb=25000, gfx_kb=50000),  # scroll gfx > 40MB
+                self._mem(150000, native_kb=25000, gfx_kb=20000),  # pre soak
+                self._mem(300000, native_kb=90000, gfx_kb=55000),  # post soak: pss>260, gfx>40, native +65MB
+            ])
+            bad_client.shell.side_effect = lambda *cmd, **_kw: (
+                "Total frames rendered: 100\nJanky frames: 25 (25.00%)\n95th percentile: 32ms\n"
+                if "gfxinfo" in cmd
+                else (next(bad_mem) if "meminfo" in cmd else "")
+            )
+            bad_client.adb.return_value = mock.MagicMock(
+                returncode=0, stdout="E/ReactNativeJS: Unhandled JS Exception: leak\n", stderr=""
+            )
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                bad_res: list[e2e.CheckResult] = []
+                e2e.run_phase_9(bad_client, bad_res, budget=budget, scroll_steps=6, zap_count=4)
+            bad_map = {r.name: r for r in bad_res}
+            self.assertFalse(bad_map["channels-large-scroll-jank"].passed)
+            self.assertFalse(bad_map["channels-large-scroll-p95"].passed)
+            self.assertFalse(bad_map["channels-large-scroll-graphics-ceiling"].passed)
+            self.assertFalse(bad_map["zap-soak-foreground-stable"].passed)
+            self.assertFalse(bad_map["zap-soak-pss-ceiling"].passed)
+            self.assertFalse(bad_map["zap-soak-graphics-ceiling"].passed)
+            self.assertFalse(bad_map["zap-soak-native-heap-growth"].passed)
+            self.assertFalse(bad_map["zap-soak-no-crashes"].passed)
+
+            # Fail-closed when meminfo is unparseable
+            zero_client = mock.MagicMock()
+            zero_client.dry_run = False
+            zero_client.out_dir = Path(tmp)
+            zero_client.foreground_is_app.return_value = True
+            zero_client.capture_screen.side_effect = [(Path(tmp) / "a.png", img_a), (Path(tmp) / "b.png", img_b)]
+            zero_client.shell.side_effect = lambda *cmd, **_kw: (
+                "Total frames rendered: 10\n" if "gfxinfo" in cmd else "garbage meminfo"
+            )
+            zero_client.adb.return_value = mock.MagicMock(returncode=0, stdout="", stderr="")
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                zero_res: list[e2e.CheckResult] = []
+                e2e.run_phase_9(zero_client, zero_res, budget=budget, scroll_steps=5, zap_count=1)
+            zero_map = {r.name: r for r in zero_res}
+            self.assertFalse(zero_map["channels-large-scroll-graphics-ceiling"].passed)
+            self.assertFalse(zero_map["zap-soak-pss-ceiling"].passed)
+            self.assertFalse(zero_map["zap-soak-graphics-ceiling"].passed)
+            self.assertFalse(zero_map["zap-soak-native-heap-growth"].passed)
+
+    def test_phase_10_dry_run_pass_recovery_and_failures(self) -> None:
+        budget = e2e.load_memory_budget()
+        inspector_ok = [
+            "Memory & Cache Inspector",
+            "NORMAL",
+            "TvMemoryGovernor Mode",
+            "Budget vs. Live Usage",
+            "Glide Disk Cache",
+            "10.0 / 40.0 MB (25%)",
+            "IPTV SQLite Catalog",
+            "4.2 / 15.0 MB (28%)",
+            "AsyncStorage Preferences",
+            "0.2 / 0.5 MB (40%)",
+            "Telemetry Ring (2 Events)",
+        ]
+        purge_ok = inspector_ok + ["Purged successfully (Freed 10.0 MB)"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dry_client = mock.MagicMock()
+            dry_client.dry_run = True
+            dry_res: list[e2e.CheckResult] = []
+            e2e.run_phase_10(dry_client, dry_res, budget=budget)
+            self.assertTrue(all(r.passed for r in dry_res))
+
+            # Live pass using async loading poll + 1-row recovery path + visual governor transitions
+            img_enforce = e2e.decode_png(_gold_box_png(40, 20, 2, 2))
+            img_observe = e2e.decode_png(_gold_box_png(40, 20, 16, 2))
+            img_off = e2e.decode_png(_gold_box_png(40, 20, 30, 2))
+            client = mock.MagicMock()
+            client.dry_run = False
+            client.out_dir = Path(tmp)
+            client.foreground_is_app.return_value = True
+            client.capture_screen.side_effect = [
+                (Path(tmp) / "p10_enf.png", img_enforce),
+                (Path(tmp) / "p10_obs.png", img_observe),
+                (Path(tmp) / "p10_off.png", img_off),
+                (Path(tmp) / "p10_purge.png", None),
+            ]
+            client.dump_texts.side_effect = [
+                ["Playlists", "50 channels • Last updated: Today"],           # Settings
+                ["About doggyTv"],                                             # First attempt missed by 1 row
+                ["Memory & Cache Inspector", "Reading memory snapshot..."],    # Recovery hit loading state
+                inspector_ok,                                                  # Recovery finished loading
+                inspector_ok,                                                  # After governor toggle
+                inspector_ok,                                                  # Scrolled bottom bars
+                purge_ok,                                                      # After purge
+            ]
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                results: list[e2e.CheckResult] = []
+                e2e.run_phase_10(client, results, budget=budget)
+            res_map = {r.name: r for r in results}
+            self.assertTrue(all(r.passed for r in results), msg=str(results))
+            self.assertIn("freed_mb=10.0", res_map["inspector-purge-all-caches"].detail)
+
+            # Budget overrun + UI budget mismatch + purge fail + governor screenshot decode fail
+            over_texts = [
+                "Memory & Cache Inspector",
+                "CRITICAL",
+                "Budget vs. Live Usage",
+                "Glide Disk Cache",
+                "55.0 / 80.0 MB (69%)",
+                "IPTV SQLite Catalog",
+                "20.0 / 15.0 MB (100%)",
+                "AsyncStorage Preferences",
+                "0.9 / 0.5 MB (100%)",
+            ]
+            over_client = mock.MagicMock()
+            over_client.dry_run = False
+            over_client.out_dir = Path(tmp)
+            # Stay in foreground through governor toggle & back so budget/purge failure checks execute
+            over_client.foreground_is_app.side_effect = [True, False]
+            over_client.capture_screen.return_value = (Path(tmp) / "p10_over.png", None)
+            over_client.dump_texts.side_effect = [
+                ["Appearance"],  # Settings (0 playlists -> defaults to 1 row)
+                over_texts,      # Inspector opened
+                ["Other"],       # Governor check fails
+                over_texts,      # Scrolled bars
+                ["No toast"],    # Purge failed
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                over_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(over_client, over_res, budget=budget)
+            over_map = {r.name: r for r in over_res}
+            self.assertTrue(over_map["inspector-opened"].passed)
+            self.assertFalse(over_map["inspector-sqlite-catalog-budget"].passed)
+            self.assertFalse(over_map["inspector-asyncstorage-budget"].passed)
+            self.assertFalse(over_map["inspector-glide-disk-budget"].passed)
+            self.assertIn("BUDGET MISMATCH", over_map["inspector-glide-disk-budget"].detail)
+            self.assertFalse(over_map["inspector-governor-mode-toggle"].passed)
+            self.assertFalse(over_map["inspector-purge-all-caches"].passed)
+            self.assertFalse(over_map["inspector-back-to-settings"].passed)
+
+            # Fail-closed when app backgrounds/crashes during governor toggle: ZERO purge keys sent
+            gov_bg_client = mock.MagicMock()
+            gov_bg_client.dry_run = False
+            gov_bg_client.out_dir = Path(tmp)
+            gov_bg_client.foreground_is_app.return_value = False
+            gov_bg_client.capture_screen.return_value = (Path(tmp) / "p10_bg.png", None)
+            gov_bg_client.dump_texts.side_effect = [
+                ["Appearance"],
+                inspector_ok,
+                ["TvMemoryGovernor Mode"],
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                gov_bg_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(gov_bg_client, gov_bg_res, budget=budget)
+            gov_bg_map = {r.name: r for r in gov_bg_res}
+            self.assertFalse(gov_bg_map["inspector-governor-mode-toggle"].passed)
+            self.assertFalse(gov_bg_map["inspector-purge-all-caches"].passed)
+            self.assertIn("no longer in foreground", gov_bg_map["inspector-purge-all-caches"].detail)
+            gov_bg_keys = [c.args[0] for c in gov_bg_client.key.call_args_list]
+            # Last key sent must be the final restore KEY_CENTER — no KEY_DOWN/purge sequence
+            self.assertEqual(gov_bg_keys[-3:], [e2e.KEY_LEFT, e2e.KEY_LEFT, e2e.KEY_CENTER])
+
+            # Cross-dump boundary regression: trailing label in dump 1 must NOT steal dump 2's usage value
+            split_client = mock.MagicMock()
+            split_client.dry_run = False
+            split_client.out_dir = Path(tmp)
+            split_client.foreground_is_app.return_value = True
+            split_client.capture_screen.side_effect = [
+                (Path(tmp) / "p10_s1.png", img_enforce),
+                (Path(tmp) / "p10_s2.png", img_observe),
+                (Path(tmp) / "p10_s3.png", img_off),
+                (Path(tmp) / "p10_s4.png", None),
+            ]
+            split_client.dump_texts.side_effect = [
+                ["Appearance"],
+                ["Memory & Cache Inspector", "Budget vs. Live Usage", "IPTV SQLite Catalog"],
+                ["TvMemoryGovernor Mode"],
+                ["5.0 / 40.0 MB (13%)", "Glide Disk Cache", "5.0 / 40.0 MB (13%)"],
+                purge_ok,
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                split_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(split_client, split_res, budget=budget)
+            split_map = {r.name: r for r in split_res}
+            self.assertFalse(split_map["inspector-sqlite-catalog-budget"].passed)
+            self.assertIn("Missing 'IPTV SQLite Catalog'", split_map["inspector-sqlite-catalog-budget"].detail)
+
+            # Fail-closed when Inspector fails to open: ZERO mutating keys after open/recovery
+            miss_client = mock.MagicMock()
+            miss_client.dry_run = False
+            miss_client.out_dir = Path(tmp)
+            miss_client.foreground_is_app.return_value = True
+            miss_client.capture_screen.return_value = (Path(tmp) / "p10_miss.png", None)
+            miss_client.dump_texts.return_value = ["Nothing here"]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                miss_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(miss_client, miss_res, budget=budget)
+            miss_map = {r.name: r for r in miss_res}
+            self.assertFalse(miss_map["inspector-opened"].passed)
+            self.assertFalse(miss_map["inspector-sqlite-catalog-budget"].passed)
+            self.assertFalse(miss_map["inspector-asyncstorage-budget"].passed)
+            self.assertFalse(miss_map["inspector-glide-disk-budget"].passed)
+            self.assertFalse(miss_map["inspector-governor-mode-toggle"].passed)
+            self.assertFalse(miss_map["inspector-purge-all-caches"].passed)
+            self.assertFalse(miss_map["inspector-back-to-settings"].passed)
+            self.assertIn("refusing to send mutating keys", miss_map["inspector-purge-all-caches"].detail)
+            # Last key sent must be the recovery KEY_CENTER — no subsequent KEY_RIGHT/KEY_DOWN/KEY_CENTER purge sequence
+            dispatched = [c.args[0] for c in miss_client.key.call_args_list]
+            self.assertEqual(dispatched[-3:], [e2e.KEY_BACK, e2e.KEY_DOWN, e2e.KEY_CENTER])
 
 
 if __name__ == "__main__":

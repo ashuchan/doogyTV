@@ -67,6 +67,7 @@ export function getPlaylistIndex(playlists: Playlist[]): PlaylistIndex {
 
 let inFlightBulkFetch: Promise<void> | null = null;
 let activeBatchCount = 0;
+let categoryLoadSeq = 0;
 
 export const DEFAULT_DEMO_PLAYLIST: Playlist = {
   id: "default-iptv-org",
@@ -386,13 +387,20 @@ export const usePlaylistStore = create<PlaylistState>()(
       },
 
       loadCategoryChannels: async (category: string | null, playlistId?: string) => {
-        set({ activeCategory: category, activePlaylistId: playlistId ?? null });
+        const seq = ++categoryLoadSeq;
+        set({
+          activeCategory: category,
+          activePlaylistId: playlistId ?? null,
+          pagedCursor: null,
+          pagedHasMore: false,
+        });
         try {
           const res = await catalogDb.getCachedChannelsPaged({
             category: category ?? undefined,
             playlistId: playlistId ?? undefined,
             limit: 60,
           });
+          if (seq !== categoryLoadSeq) return;
 
           // Fallback to local demo channels if SQLite is empty
           if (res.channels.length === 0 && (!category || category === "all")) {
@@ -415,6 +423,7 @@ export const usePlaylistStore = create<PlaylistState>()(
             pagedTotalCount: res.totalCount,
           });
         } catch (e: any) {
+          if (seq !== categoryLoadSeq) return;
           console.error("[PlaylistStore] loadCategoryChannels error:", e);
           set({ error: e?.message || "Failed to load channels" });
         }
@@ -423,6 +432,7 @@ export const usePlaylistStore = create<PlaylistState>()(
       loadMoreChannels: async () => {
         const { pagedCursor, pagedHasMore, activeCategory, activePlaylistId, pagedChannels, loading } = get();
         if (!pagedHasMore || !pagedCursor || loading) return;
+        const startSeq = categoryLoadSeq;
 
         try {
           const res = await catalogDb.getCachedChannelsPaged({
@@ -431,6 +441,7 @@ export const usePlaylistStore = create<PlaylistState>()(
             cursor: pagedCursor,
             limit: 60,
           });
+          if (startSeq !== categoryLoadSeq) return;
 
           // Clamp maximum in-memory channels to <= 120
           const combined = [...pagedChannels, ...res.channels];
@@ -442,6 +453,7 @@ export const usePlaylistStore = create<PlaylistState>()(
             pagedHasMore: res.hasMore,
           });
         } catch (e) {
+          if (startSeq !== categoryLoadSeq) return;
           console.error("[PlaylistStore] loadMoreChannels error:", e);
         }
       },

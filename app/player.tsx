@@ -1231,6 +1231,7 @@ export default function PlayerScreen() {
       : styles.videoContainer;
 
   const JioNativePlayerView = isJioTV && Platform.OS !== "web" ? getJioTVNativePlayerView() : null;
+  const streamUri = !isJioTV ? activeStreamUrl || channel?.url || "" : "";
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -1300,19 +1301,22 @@ export default function PlayerScreen() {
             playsInline
             muted={muted}
           />
-        ) : (
+        ) : streamUri ? (
           <Video
             ref={videoRef}
             style={styles.video}
-            source={{ uri: activeStreamUrl || channel?.url || "" }}
+            source={{ uri: streamUri }}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay={isScreenFocused && isForeground && Boolean(activeStreamUrl || channel?.url)}
+            shouldPlay={isScreenFocused && isForeground}
             isLooping={channel?.isLive === false}
             onPlaybackStatusUpdate={handlePlaybackStatusUpdate}
             onError={handleError}
             isMuted={muted}
+            volume={1.0}
             useNativeControls={false}
           />
+        ) : (
+          <View style={styles.video} />
         )}
 
         {loading && (

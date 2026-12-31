@@ -256,4 +256,42 @@ class TvMemoryGovernorTest {
     TvMemoryGovernor.clearEventLog()
     assertEquals(0, TvMemoryGovernor.getEventSnapshot().size)
   }
+
+  @Test
+  fun testTrimEventListenersFollowModeAndRemoval() {
+    val received = mutableListOf<Int>()
+    val listener: (Int) -> Unit = { level -> received.add(level) }
+    TvMemoryGovernor.addTrimEventListener(listener)
+    // Duplicate registration must be ignored
+    TvMemoryGovernor.addTrimEventListener(listener)
+
+    TvMemoryGovernor.setMode(context, GovernorMode.ENFORCE)
+    TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    TvMemoryGovernor.onLowMemory(context)
+    assertEquals(
+      listOf(
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+        ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+      ),
+      received
+    )
+
+    // OBSERVE and OFF must not emit trim events to enforcement listeners
+    received.clear()
+    TvMemoryGovernor.setMode(context, GovernorMode.OBSERVE)
+    TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    TvMemoryGovernor.onLowMemory(context)
+    assertTrue(received.isEmpty())
+
+    TvMemoryGovernor.setMode(context, GovernorMode.OFF)
+    TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    TvMemoryGovernor.onLowMemory(context)
+    assertTrue(received.isEmpty())
+
+    // Removed listener must no longer receive events
+    TvMemoryGovernor.setMode(context, GovernorMode.ENFORCE)
+    TvMemoryGovernor.removeTrimEventListener(listener)
+    TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    assertTrue(received.isEmpty())
+  }
 }

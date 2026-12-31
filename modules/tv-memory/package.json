@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Unified memory budget contract, Glide policy, and memory governor registry for doggyTV",
   "main": "src/index.ts",
+  "react-native": "src/index.ts",
   "browser": "src/index.web.ts",
   "types": "src/index.ts",
   "peerDependencies": {
