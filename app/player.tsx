@@ -127,6 +127,7 @@ export default function PlayerScreen() {
   const [currentChannelId, setCurrentChannelId] = useState<string | undefined>(sanitizedRouteId);
   const [focusedGuideIdx, setFocusedGuideIdx] = useState<number>(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [urlRetryNonce, setUrlRetryNonce] = useState(0);
   const [trackDrawerMode, setTrackDrawerMode] = useState<"audio" | "quality" | null>(null);
   const [audioOptions, setAudioOptions] = useState<TrackOption[]>([]);
   const [qualityOptions, setQualityOptions] = useState<TrackOption[]>([]);
@@ -187,26 +188,46 @@ export default function PlayerScreen() {
 
     // Check in-memory channels first
     const inMem = playlistIndex.channelById.get(currentChannelId);
+    const inMemUrl = inMem && typeof inMem.url === "string" ? inMem.url.trim() : "";
     if (inMem) {
       setDbChannel(inMem);
-      if (inMem.url && inMem.url.length > 0) {
-        setDecryptedStreamUrl(inMem.url);
+      if (inMemUrl) {
+        setDecryptedStreamUrl(inMemUrl);
       }
     } else {
       catalogDb.getChannel(currentChannelId).then((ch) => {
         if (!cancelled && ch) setDbChannel(ch);
       }).catch(console.error);
+    }
 
-      catalogDb.getDecryptedStreamUrl(currentChannelId).then((url) => {
-        if (!cancelled && url) setDecryptedStreamUrl(url);
-      }).catch(console.error);
+    if (!inMemUrl) {
+      catalogDb
+        .getDecryptedStreamUrl(currentChannelId)
+        .then((url) => {
+          if (cancelled) return;
+          const resolved = typeof url === "string" ? url.trim() : "";
+          if (resolved) {
+            setDecryptedStreamUrl(resolved);
+          } else {
+            setDecryptedStreamUrl(null);
+            setError("Failed to load the stream. Please try again later.");
+            setLoading(false);
+          }
+        })
+        .catch((err) => {
+          console.error(err);
+          if (cancelled) return;
+          setDecryptedStreamUrl(null);
+          setError("Failed to load the stream. Please try again later.");
+          setLoading(false);
+        });
     }
 
     return () => {
       cancelled = true;
       setDecryptedStreamUrl(null); // Wipe immediately on zap or unmount
     };
-  }, [currentChannelId, isJioTV, playlistIndex]);
+  }, [currentChannelId, isJioTV, playlistIndex, urlRetryNonce]);
 
   const channel = useMemo(() => {
     if (!currentChannelId) return undefined;
@@ -363,16 +384,25 @@ export default function PlayerScreen() {
         });
       return;
     }
+    if (!activeStreamUrl) {
+      setUrlRetryNonce((n) => n + 1);
+      return;
+    }
     if (Platform.OS === "web") {
       setRetryNonce((n) => n + 1);
     } else {
       const video = videoRef.current as any;
+      if (!video || typeof video.loadAsync !== "function") {
+        setError("Failed to load the stream. Please try again later.");
+        setLoading(false);
+        return;
+      }
       const reload = () =>
-        video?.loadAsync({ uri: activeStreamUrl }, {}, true).catch(() => {
+        video.loadAsync({ uri: activeStreamUrl }, {}, true).catch(() => {
           setError("Failed to load the stream. Please try again later.");
           setLoading(false);
         });
-      if (video && typeof video.unloadAsync === "function") {
+      if (typeof video.unloadAsync === "function") {
         video.unloadAsync().catch(() => {}).finally(reload);
       } else {
         reload();
@@ -1009,7 +1039,7 @@ export default function PlayerScreen() {
         hlsRef.current = null;
       }
     };
-  }, [isJioTV, channel?.url, retryNonce]);
+  }, [isJioTV, activeStreamUrl, retryNonce]);
 
   const handlePlaybackStatusUpdate = (playbackStatus: any) => {
     setStatus(playbackStatus);

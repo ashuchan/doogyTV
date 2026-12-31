@@ -1022,4 +1022,138 @@ describe("PlayerScreen", () => {
       mockParams = { id: "c1" };
     }
   });
+
+  it("exits loading into error state when getDecryptedStreamUrl returns empty and recovers on Retry", async () => {
+    const { AppState } = require("react-native");
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    const { catalogDb } = require("@/services/catalog-db");
+    const chSpy = jest.spyOn(catalogDb, "getChannel").mockResolvedValue({
+      id: "sql-empty",
+      name: "SQLite Empty",
+      url: "",
+      category: "Movies",
+    });
+    const urlSpy = jest
+      .spyOn(catalogDb, "getDecryptedStreamUrl")
+      .mockResolvedValueOnce("")
+      .mockResolvedValueOnce("https://example.com/recovered.m3u8");
+
+    mockParams = { id: "sql-empty" };
+    usePlaylistStore.setState({ playlists: [] });
+    try {
+      const { queryByText, getByText, queryByTestId, getByTestId, unmount } = render(<PlayerScreen />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(queryByText("Tuning in to stream...")).toBeNull();
+      expect(getByText("Cat got the signal?")).toBeTruthy();
+      expect(queryByTestId("player-video")).toBeNull();
+
+      await act(async () => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(urlSpy).toHaveBeenCalledTimes(2);
+      expect(getByTestId("player-video").props.source).toEqual({
+        uri: "https://example.com/recovered.m3u8",
+      });
+      unmount();
+    } finally {
+      appStateSpy.mockRestore();
+      chSpy.mockRestore();
+      urlSpy.mockRestore();
+      mockParams = { id: "c1" };
+      usePlaylistStore.setState({
+        playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
+      });
+    }
+  });
+
+  it("exits loading into error state when getDecryptedStreamUrl rejects", async () => {
+    const { AppState } = require("react-native");
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const { catalogDb } = require("@/services/catalog-db");
+    const chSpy = jest.spyOn(catalogDb, "getChannel").mockResolvedValue({
+      id: "sql-reject",
+      name: "SQLite Reject",
+      url: "",
+      category: "Movies",
+    });
+    const urlSpy = jest
+      .spyOn(catalogDb, "getDecryptedStreamUrl")
+      .mockRejectedValue(new Error("keystore unavailable"));
+
+    mockParams = { id: "sql-reject" };
+    usePlaylistStore.setState({ playlists: [] });
+    try {
+      const { queryByText, getByText, queryByTestId, unmount } = render(<PlayerScreen />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(queryByText("Tuning in to stream...")).toBeNull();
+      expect(getByText("Cat got the signal?")).toBeTruthy();
+      expect(queryByTestId("player-video")).toBeNull();
+      unmount();
+    } finally {
+      appStateSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+      chSpy.mockRestore();
+      urlSpy.mockRestore();
+      mockParams = { id: "c1" };
+      usePlaylistStore.setState({
+        playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
+      });
+    }
+  });
+
+  it("falls back to getDecryptedStreamUrl when an in-memory channel has an empty url", async () => {
+    const { AppState } = require("react-native");
+    const appStateSpy = jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() } as any);
+    const { catalogDb } = require("@/services/catalog-db");
+    const urlSpy = jest
+      .spyOn(catalogDb, "getDecryptedStreamUrl")
+      .mockResolvedValue("https://example.com/from-db.m3u8");
+
+    mockParams = { id: "inmem-empty" };
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p1",
+          name: "Main",
+          url: "https://a.com/p.m3u",
+          channels: [{ id: "inmem-empty", name: "In-Mem Empty", url: "", category: "News" }],
+          lastUpdated: 1,
+        },
+      ],
+    });
+    try {
+      const { getByTestId, unmount } = render(<PlayerScreen />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(urlSpy).toHaveBeenCalledWith("inmem-empty");
+      expect(getByTestId("player-video").props.source).toEqual({
+        uri: "https://example.com/from-db.m3u8",
+      });
+      unmount();
+    } finally {
+      appStateSpy.mockRestore();
+      urlSpy.mockRestore();
+      mockParams = { id: "c1" };
+      usePlaylistStore.setState({
+        playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
+      });
+    }
+  });
 });
