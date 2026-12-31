@@ -1,0 +1,989 @@
+package com.ashuchan.tvmemory
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import java.io.File
+
+/**
+ * High-performance OS SQLite WAL catalog cache stored in `noBackupFilesDir`.
+ *
+ * Implements relational DDL, FTS5 external content search with BM25 ranking,
+ * keyset cursor pagination (limit <= 120), atomic staging swaps,
+ * auto_vacuum = INCREMENTAL (2) with out-of-transaction migration,
+ * and zero expo-sqlite dependencies.
+ */
+class CatalogCacheDb(
+  context: Context,
+  val dbFile: File = File(context.noBackupFilesDir, DB_NAME),
+  private val clockMs: () -> Long = System::currentTimeMillis
+) : SQLiteOpenHelper(context, dbFile.absolutePath, null, DB_VERSION) {
+
+  enum class FtsMode {
+    FTS5,
+    FTS4,
+    NONE
+  }
+
+  @Volatile
+  private var ftsMode: FtsMode? = null
+
+  private fun createFtsTable(db: SQLiteDatabase) {
+    try {
+      db.execSQL(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
+          name,
+          group_title,
+          categories_norm,
+          content='channels',
+          content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        )
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_ai AFTER INSERT ON channels BEGIN
+          INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
+          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+        END
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_ad AFTER DELETE ON channels BEGIN
+          INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
+          VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
+        END
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_channels_au AFTER UPDATE ON channels BEGIN
+          INSERT INTO channels_fts(channels_fts, rowid, name, group_title, categories_norm)
+          VALUES ('delete', old.rowid, old.name, old.group_title, old.categories_norm);
+          INSERT INTO channels_fts(rowid, name, group_title, categories_norm)
+          VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+        END
+        """.trimIndent()
+      )
+      ftsMode = FtsMode.FTS5
+    } catch (e: Exception) {
+      Log.w(TAG, "FTS5 not supported in this SQLite runtime, falling back to FTS4: ${e.message}")
+      try {
+        db.execSQL(
+          """
+          CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts4(
+            content='channels',
+            name,
+            group_title,
+            categories_norm
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TRIGGER IF NOT EXISTS trg_channels_ai AFTER INSERT ON channels BEGIN
+            INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+            VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+          END
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TRIGGER IF NOT EXISTS trg_channels_bd BEFORE DELETE ON channels BEGIN
+            DELETE FROM channels_fts WHERE docid = old.rowid;
+          END
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TRIGGER IF NOT EXISTS trg_channels_bu BEFORE UPDATE ON channels BEGIN
+            DELETE FROM channels_fts WHERE docid = old.rowid;
+          END
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TRIGGER IF NOT EXISTS trg_channels_au AFTER UPDATE ON channels BEGIN
+            INSERT INTO channels_fts(docid, name, group_title, categories_norm)
+            VALUES (new.rowid, new.name, new.group_title, new.categories_norm);
+          END
+          """.trimIndent()
+        )
+        ftsMode = FtsMode.FTS4
+      } catch (e4: Exception) {
+        Log.e(TAG, "FTS4 also failed, full text search disabled: ${e4.message}")
+        ftsMode = FtsMode.NONE
+      }
+    }
+  }
+
+  fun getFtsMode(): FtsMode {
+    ftsMode?.let { return it }
+    synchronized(this) {
+      ftsMode?.let { return it }
+      try {
+        readableDatabase.rawQuery(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channels_fts'",
+          null
+        ).use { c ->
+          if (c.moveToFirst()) {
+            val sql = c.getString(0)?.lowercase() ?: ""
+            ftsMode = when {
+              sql.contains("fts5") -> FtsMode.FTS5
+              sql.contains("fts4") -> FtsMode.FTS4
+              else -> FtsMode.NONE
+            }
+            return ftsMode!!
+          }
+        }
+      } catch (_: Exception) {}
+      ftsMode = FtsMode.NONE
+      return FtsMode.NONE
+    }
+  }
+
+  override fun onConfigure(db: SQLiteDatabase) {
+    super.onConfigure(db)
+    db.setForeignKeyConstraintsEnabled(true)
+    if (!db.isReadOnly) {
+      db.execSQL("PRAGMA auto_vacuum = $AUTO_VACUUM_INCREMENTAL")
+    }
+    db.enableWriteAheadLogging()
+  }
+
+  override fun onCreate(db: SQLiteDatabase) {
+    // 1. Playlists table
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url_enc BLOB NOT NULL,
+        etag TEXT,
+        channel_count INTEGER NOT NULL DEFAULT 0,
+        last_synced_ms INTEGER NOT NULL DEFAULT 0,
+        last_accessed_ms INTEGER NOT NULL DEFAULT 0
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_playlists_accessed ON playlists (last_accessed_ms DESC)")
+
+    // 2. Channels table
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS channels (
+        id TEXT PRIMARY KEY,
+        playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        name_norm TEXT NOT NULL,
+        group_title TEXT NOT NULL DEFAULT 'General',
+        categories_norm TEXT NOT NULL DEFAULT 'general',
+        logo_url TEXT,
+        stream_url_enc BLOB NOT NULL,
+        tvg_id TEXT,
+        channel_number INTEGER,
+        sort_order INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_playlist_sort ON channels (playlist_id, sort_order ASC, id ASC)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_playlist_cat ON channels (playlist_id, categories_norm, sort_order ASC, id ASC)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_norm ON channels (name_norm)")
+
+    // 3. Staging channels table (for atomic swaps)
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS channels_staging (
+        id TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_norm TEXT NOT NULL,
+        group_title TEXT NOT NULL DEFAULT 'General',
+        categories_norm TEXT NOT NULL DEFAULT 'general',
+        logo_url TEXT,
+        stream_url_enc BLOB NOT NULL,
+        tvg_id TEXT,
+        channel_number INTEGER,
+        sort_order INTEGER NOT NULL,
+        PRIMARY KEY (playlist_id, id)
+      )
+      """.trimIndent()
+    )
+
+    // 4. FTS Virtual Table for sub-5ms search (FTS5 with FTS4 fallback)
+    createFtsTable(db)
+
+    // 5. Favorites table
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS favorites (
+        channel_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        added_at_ms INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_favorites_added ON favorites (added_at_ms DESC)")
+
+    // 6. Recently watched table (hard-capped to 10 rows)
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS recently_watched (
+        channel_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        last_watched_ms INTEGER NOT NULL,
+        name_snapshot TEXT NOT NULL,
+        logo_snapshot TEXT
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_recently_watched_time ON recently_watched (last_watched_ms DESC)")
+
+    // Triggers bounding recently_watched to top 10 most recent
+    db.execSQL(
+      """
+      CREATE TRIGGER IF NOT EXISTS trg_recently_watched_cap_insert AFTER INSERT ON recently_watched BEGIN
+        DELETE FROM recently_watched WHERE channel_id NOT IN (
+          SELECT channel_id FROM recently_watched ORDER BY last_watched_ms DESC LIMIT 10
+        );
+      END
+      """.trimIndent()
+    )
+    db.execSQL(
+      """
+      CREATE TRIGGER IF NOT EXISTS trg_recently_watched_cap_update AFTER UPDATE ON recently_watched BEGIN
+        DELETE FROM recently_watched WHERE channel_id NOT IN (
+          SELECT channel_id FROM recently_watched ORDER BY last_watched_ms DESC LIMIT 10
+        );
+      END
+      """.trimIndent()
+    )
+
+    // 7. Custom groups & custom group items
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS custom_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS custom_group_items (
+        group_id TEXT NOT NULL REFERENCES custom_groups(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_id, channel_id)
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_custom_group_items_chan ON custom_group_items (channel_id)")
+  }
+
+  override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+    // Migration hooks for future schema versions
+  }
+
+  override fun onOpen(db: SQLiteDatabase) {
+    super.onOpen(db)
+    if (!db.isReadOnly && !db.inTransaction()) {
+      val mode = queryAutoVacuumMode(db)
+      if (mode != AUTO_VACUUM_INCREMENTAL) {
+        val wasWal = db.isWriteAheadLoggingEnabled
+        if (wasWal) {
+          db.disableWriteAheadLogging()
+        }
+        try {
+          db.execSQL("PRAGMA auto_vacuum = $AUTO_VACUUM_INCREMENTAL")
+          db.execSQL("VACUUM")
+        } catch (t: Throwable) {
+          Log.w(TAG, "Incremental auto_vacuum migration failed: ${t.message}")
+        } finally {
+          if (wasWal) {
+            db.enableWriteAheadLogging()
+          }
+        }
+      }
+    }
+  }
+
+  fun queryAutoVacuumMode(db: SQLiteDatabase = writableDatabase): Int =
+    db.rawQuery("PRAGMA auto_vacuum", null).use { c ->
+      if (c.moveToFirst()) c.getInt(0) else 0
+    }
+
+  // --- Playlists API ---
+
+  fun upsertPlaylist(
+    id: String,
+    name: String,
+    urlEnc: ByteArray,
+    etag: String? = null,
+    channelCount: Int = 0
+  ) {
+    val now = clockMs()
+    val cv = ContentValues(7).apply {
+      put("id", id)
+      put("name", name)
+      put("url_enc", urlEnc)
+      put("etag", etag)
+      put("channel_count", channelCount)
+      put("last_synced_ms", now)
+      put("last_accessed_ms", now)
+    }
+    writableDatabase.insertWithOnConflict("playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+  }
+
+  fun getPlaylists(): List<Map<String, Any?>> {
+    val out = ArrayList<Map<String, Any?>>()
+    readableDatabase.rawQuery(
+      "SELECT id, name, etag, channel_count, last_synced_ms, last_accessed_ms FROM playlists ORDER BY last_accessed_ms DESC",
+      null
+    ).use { c ->
+      while (c.moveToNext()) {
+        out.add(
+          mapOf(
+            "id" to c.getString(0),
+            "name" to c.getString(1),
+            "etag" to c.getString(2),
+            "channelCount" to c.getInt(3),
+            "lastSyncedMs" to c.getLong(4),
+            "lastAccessedMs" to c.getLong(5)
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  fun getPlaylist(id: String): Map<String, Any?>? {
+    readableDatabase.rawQuery(
+      "SELECT id, name, etag, channel_count, last_synced_ms, last_accessed_ms FROM playlists WHERE id = ?",
+      arrayOf(id)
+    ).use { c ->
+      if (c.moveToFirst()) {
+        return mapOf(
+          "id" to c.getString(0),
+          "name" to c.getString(1),
+          "etag" to c.getString(2),
+          "channelCount" to c.getInt(3),
+          "lastSyncedMs" to c.getLong(4),
+          "lastAccessedMs" to c.getLong(5)
+        )
+      }
+    }
+    return null
+  }
+
+  fun getPlaylistEncryptedUrl(id: String): ByteArray? {
+    readableDatabase.rawQuery("SELECT url_enc FROM playlists WHERE id = ?", arrayOf(id)).use { c ->
+      if (c.moveToFirst()) return c.getBlob(0)
+    }
+    return null
+  }
+
+  fun deletePlaylist(id: String): Boolean {
+    val db = writableDatabase
+    db.beginTransaction()
+    val count = try {
+      db.delete("channels", "playlist_id = ?", arrayOf(id))
+      db.delete("channels_staging", "playlist_id = ?", arrayOf(id))
+      val plCount = db.delete("playlists", "id = ?", arrayOf(id))
+      db.setTransactionSuccessful()
+      plCount
+    } finally {
+      db.endTransaction()
+    }
+    if (count > 0) {
+      try {
+        db.execSQL("PRAGMA incremental_vacuum(20)")
+      } catch (_: Throwable) {}
+    }
+    return count > 0
+  }
+
+  // --- Staging & Atomic Swaps ---
+
+  fun insertStagingChannels(
+    playlistId: String,
+    channels: List<ParsedChannel>,
+    vault: CatalogUrlVault
+  ) {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      val cv = ContentValues(11)
+      for (ch in channels) {
+        cv.clear()
+        cv.put("id", ch.id)
+        cv.put("playlist_id", playlistId)
+        cv.put("name", ch.name)
+        cv.put("name_norm", ch.nameNorm)
+        cv.put("group_title", ch.groupTitle)
+        cv.put("categories_norm", ch.categoriesNorm)
+        cv.put("logo_url", ch.logoUrl)
+        cv.put("stream_url_enc", vault.encryptStreamUrl(ch.streamUrl, ch.id))
+        cv.put("tvg_id", ch.tvgId)
+        cv.put("channel_number", ch.channelNumber)
+        cv.put("sort_order", ch.sortOrder)
+        db.insertWithOnConflict("channels_staging", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  fun clearStaging(playlistId: String) {
+    writableDatabase.delete("channels_staging", "playlist_id = ?", arrayOf(playlistId))
+  }
+
+  fun swapStagingChannels(
+    playlistId: String,
+    etag: String?,
+    minChannels: Int = 1
+  ): Boolean {
+    val db = writableDatabase
+    val stagingCount = db.rawQuery(
+      "SELECT COUNT(*) FROM channels_staging WHERE playlist_id = ?",
+      arrayOf(playlistId)
+    ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    if (stagingCount < minChannels) {
+      clearStaging(playlistId)
+      return false
+    }
+
+    val now = clockMs()
+    db.beginTransaction()
+    try {
+      // Delete existing live channels for this playlist (FTS triggers handle channels_fts cleanup)
+      db.delete("channels", "playlist_id = ?", arrayOf(playlistId))
+
+      // Promote staging channels to live channels
+      db.execSQL(
+        """
+        INSERT INTO channels (
+          id, playlist_id, name, name_norm, group_title, categories_norm,
+          logo_url, stream_url_enc, tvg_id, channel_number, sort_order
+        )
+        SELECT
+          id, playlist_id, name, name_norm, group_title, categories_norm,
+          logo_url, stream_url_enc, tvg_id, channel_number, sort_order
+        FROM channels_staging
+        WHERE playlist_id = ?
+        """.trimIndent(),
+        arrayOf(playlistId)
+      )
+
+      // Clear staging
+      db.delete("channels_staging", "playlist_id = ?", arrayOf(playlistId))
+
+      // Update playlist metadata
+      val cv = ContentValues(4).apply {
+        put("channel_count", stagingCount)
+        put("etag", etag)
+        put("last_synced_ms", now)
+        put("last_accessed_ms", now)
+      }
+      db.update("playlists", cv, "id = ?", arrayOf(playlistId))
+
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+
+    // Incremental vacuum after swap
+    try {
+      db.execSQL("PRAGMA incremental_vacuum(20)")
+    } catch (_: Throwable) {
+      // Ignore vacuum errors
+    }
+    return true
+  }
+
+  // --- Keyset Cursor-Paged Channel Queries ---
+
+  fun getChannelsPaged(
+    playlistId: String? = null,
+    category: String? = null,
+    cursorSortOrder: Int? = null,
+    cursorId: String? = null,
+    limit: Int = 60
+  ): Map<String, Any?> {
+    val safeLimit = limit.coerceIn(1, MAX_PAGE_LIMIT)
+    val clauses = ArrayList<String>(4)
+    val args = ArrayList<String>(6)
+
+    if (!playlistId.isNullOrBlank()) {
+      clauses.add("playlist_id = ?")
+      args.add(playlistId)
+    }
+
+    if (!category.isNullOrBlank()) {
+      val cat = category.trim().lowercase()
+      clauses.add("(categories_norm = ? OR categories_norm LIKE ? OR categories_norm LIKE ? OR categories_norm LIKE ?)")
+      args.add(cat)
+      args.add("$cat;%")
+      args.add("%;$cat")
+      args.add("%;$cat;%")
+    }
+
+    val hasCursor = cursorSortOrder != null && !cursorId.isNullOrBlank()
+    if (hasCursor) {
+      clauses.add("(sort_order > ? OR (sort_order = ? AND id > ?))")
+      args.add(cursorSortOrder.toString())
+      args.add(cursorSortOrder.toString())
+      args.add(cursorId!!)
+    }
+
+    val where = if (clauses.isEmpty()) "" else " WHERE " + clauses.joinToString(" AND ")
+    val sql = """
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      FROM channels$where
+      ORDER BY sort_order ASC, id ASC
+      LIMIT ?
+    """.trimIndent()
+
+    args.add((safeLimit + 1).toString())
+
+    val db = readableDatabase
+    val channels = ArrayList<Map<String, Any?>>(safeLimit)
+    var nextCursorSortOrder: Int? = null
+    var nextCursorId: String? = null
+    var hasMore = false
+
+    db.rawQuery(sql, args.toTypedArray()).use { c ->
+      var index = 0
+      while (c.moveToNext()) {
+        if (index < safeLimit) {
+          channels.add(
+            mapOf(
+              "id" to c.getString(0),
+              "playlistId" to c.getString(1),
+              "name" to c.getString(2),
+              "groupTitle" to c.getString(3),
+              "categories" to c.getString(4).split(";").filter { it.isNotEmpty() },
+              "logoUrl" to c.getString(5),
+              "tvgId" to c.getString(6),
+              "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
+              "sortOrder" to c.getInt(8)
+            )
+          )
+          nextCursorSortOrder = c.getInt(8)
+          nextCursorId = c.getString(0)
+        } else {
+          hasMore = true
+        }
+        index++
+      }
+    }
+
+    val nextCursor = if (hasMore && nextCursorSortOrder != null && nextCursorId != null) {
+      "$nextCursorSortOrder:$nextCursorId"
+    } else {
+      null
+    }
+
+    // Total count for context
+    val countWhere = if (clauses.isEmpty()) "" else {
+      // Exclude cursor clause from total count
+      val baseClauses = clauses.filter { !it.contains("sort_order >") }
+      if (baseClauses.isEmpty()) "" else " WHERE " + baseClauses.joinToString(" AND ")
+    }
+    val countArgs = args.subList(0, if (hasCursor) args.size - 4 else args.size - 1)
+    val totalCount = db.rawQuery(
+      "SELECT COUNT(*) FROM channels$countWhere",
+      countArgs.toTypedArray()
+    ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    return mapOf(
+      "channels" to channels,
+      "nextCursor" to nextCursor,
+      "hasMore" to hasMore,
+      "totalCount" to totalCount
+    )
+  }
+
+  // --- FTS Search (FTS5 / FTS4 / Fallback) ---
+
+  fun searchChannels(query: String, limit: Int = 50, offset: Int = 0): List<Map<String, Any?>> {
+    val safeLimit = limit.coerceIn(1, MAX_PAGE_LIMIT)
+    val safeOffset = offset.coerceAtLeast(0)
+    val sanitized = CatalogSearchSanitizer.sanitizeForFts5(query) ?: return emptyList()
+
+    val currentFtsMode = getFtsMode()
+    val (sql, args) = when (currentFtsMode) {
+      FtsMode.FTS5 -> {
+        val querySql = """
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          FROM channels c
+          JOIN channels_fts f ON f.rowid = c.rowid
+          WHERE channels_fts MATCH ?
+          ORDER BY bm25(channels_fts, 10.0, 2.0, 1.0) ASC
+          LIMIT ? OFFSET ?
+        """.trimIndent()
+        Pair(querySql, arrayOf(sanitized, safeLimit.toString(), safeOffset.toString()))
+      }
+      FtsMode.FTS4 -> {
+        val querySql = """
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          FROM channels c
+          JOIN channels_fts f ON f.docid = c.rowid
+          WHERE channels_fts MATCH ?
+          ORDER BY c.sort_order ASC, c.id ASC
+          LIMIT ? OFFSET ?
+        """.trimIndent()
+        Pair(querySql, arrayOf(sanitized, safeLimit.toString(), safeOffset.toString()))
+      }
+      FtsMode.NONE -> {
+        val querySql = """
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          FROM channels c
+          WHERE c.name_norm LIKE ? OR c.group_title LIKE ?
+          ORDER BY c.sort_order ASC, c.id ASC
+          LIMIT ? OFFSET ?
+        """.trimIndent()
+        val wildcard = "%${query.trim().lowercase()}%"
+        Pair(querySql, arrayOf(wildcard, wildcard, safeLimit.toString(), safeOffset.toString()))
+      }
+    }
+
+    val out = ArrayList<Map<String, Any?>>(safeLimit)
+    readableDatabase.rawQuery(sql, args).use { c ->
+      while (c.moveToNext()) {
+        out.add(
+          mapOf(
+            "id" to c.getString(0),
+            "playlistId" to c.getString(1),
+            "name" to c.getString(2),
+            "groupTitle" to c.getString(3),
+            "categories" to c.getString(4).split(";").filter { it.isNotEmpty() },
+            "logoUrl" to c.getString(5),
+            "tvgId" to c.getString(6),
+            "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
+            "sortOrder" to c.getInt(8)
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  // --- Decrypted Stream URL On-Demand ---
+
+  fun getDecryptedStreamUrl(channelId: String, vault: CatalogUrlVault): String? {
+    val blob = readableDatabase.rawQuery(
+      "SELECT stream_url_enc FROM channels WHERE id = ?",
+      arrayOf(channelId)
+    ).use { c ->
+      if (c.moveToFirst()) c.getBlob(0) else null
+    } ?: return null
+
+    return vault.decryptStreamUrl(blob, channelId)
+  }
+
+  // --- Favorites ---
+
+  fun getFavorites(): List<Map<String, Any?>> {
+    val sql = """
+      SELECT f.channel_id, f.source, f.added_at_ms,
+             c.name, c.logo_url, c.group_title, c.categories_norm, c.playlist_id, c.tvg_id, c.channel_number, c.sort_order
+      FROM favorites f
+      LEFT JOIN channels c ON c.id = f.channel_id
+      ORDER BY f.added_at_ms DESC
+    """.trimIndent()
+
+    val out = ArrayList<Map<String, Any?>>()
+    readableDatabase.rawQuery(sql, null).use { c ->
+      while (c.moveToNext()) {
+        val channelId = c.getString(0)
+        val source = c.getString(1)
+        val addedAt = c.getLong(2)
+        val name = c.getString(3) ?: channelId
+        val logoUrl = c.getString(4)
+        val groupTitle = c.getString(5) ?: "Favorites"
+        val categories = c.getString(6)?.split(";")?.filter { it.isNotEmpty() } ?: listOf("favorites")
+        val playlistId = c.getString(7) ?: ""
+        val tvgId = c.getString(8)
+        val channelNumber = if (c.isNull(9)) null else c.getInt(9)
+        val sortOrder = if (c.isNull(10)) 0 else c.getInt(10)
+
+        out.add(
+          mapOf(
+            "channelId" to channelId,
+            "source" to source,
+            "addedAtMs" to addedAt,
+            "name" to name,
+            "logoUrl" to logoUrl,
+            "groupTitle" to groupTitle,
+            "categories" to categories,
+            "playlistId" to playlistId,
+            "tvgId" to tvgId,
+            "channelNumber" to channelNumber,
+            "sortOrder" to sortOrder
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  fun setFavorite(channelId: String, isFavorite: Boolean, source: String = "iptv"): Boolean {
+    val db = writableDatabase
+    return if (isFavorite) {
+      val cv = ContentValues(3).apply {
+        put("channel_id", channelId)
+        put("source", source)
+        put("added_at_ms", clockMs())
+      }
+      db.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_REPLACE) >= 0
+    } else {
+      db.delete("favorites", "channel_id = ?", arrayOf(channelId)) > 0
+    }
+  }
+
+  fun isFavorite(channelId: String): Boolean =
+    readableDatabase.rawQuery(
+      "SELECT 1 FROM favorites WHERE channel_id = ?",
+      arrayOf(channelId)
+    ).use { c -> c.moveToFirst() }
+
+  // --- Recently Watched ---
+
+  fun getRecentlyWatched(limit: Int = 10): List<Map<String, Any?>> {
+    val safeLimit = limit.coerceIn(1, 10)
+    val sql = """
+      SELECT r.channel_id, r.source, r.last_watched_ms, r.name_snapshot, r.logo_snapshot,
+             c.group_title, c.categories_norm, c.playlist_id, c.tvg_id, c.channel_number, c.sort_order
+      FROM recently_watched r
+      LEFT JOIN channels c ON c.id = r.channel_id
+      ORDER BY r.last_watched_ms DESC
+      LIMIT ?
+    """.trimIndent()
+
+    val out = ArrayList<Map<String, Any?>>(safeLimit)
+    readableDatabase.rawQuery(sql, arrayOf(safeLimit.toString())).use { c ->
+      while (c.moveToNext()) {
+        val channelId = c.getString(0)
+        val source = c.getString(1)
+        val lastWatched = c.getLong(2)
+        val name = c.getString(3)
+        val logoUrl = c.getString(4)
+        val groupTitle = c.getString(5) ?: "Recent"
+        val categories = c.getString(6)?.split(";")?.filter { it.isNotEmpty() } ?: listOf("recent")
+        val playlistId = c.getString(7) ?: ""
+        val tvgId = c.getString(8)
+        val channelNumber = if (c.isNull(9)) null else c.getInt(9)
+        val sortOrder = if (c.isNull(10)) 0 else c.getInt(10)
+
+        out.add(
+          mapOf(
+            "channelId" to channelId,
+            "source" to source,
+            "lastWatchedMs" to lastWatched,
+            "name" to name,
+            "logoUrl" to logoUrl,
+            "groupTitle" to groupTitle,
+            "categories" to categories,
+            "playlistId" to playlistId,
+            "tvgId" to tvgId,
+            "channelNumber" to channelNumber,
+            "sortOrder" to sortOrder
+          )
+        )
+      }
+    }
+    return out
+  }
+
+  fun recordRecentlyWatched(
+    channelId: String,
+    source: String = "iptv",
+    name: String,
+    logo: String? = null
+  ): Boolean {
+    val cv = ContentValues(5).apply {
+      put("channel_id", channelId)
+      put("source", source)
+      put("last_watched_ms", clockMs())
+      put("name_snapshot", name)
+      put("logo_snapshot", logo)
+    }
+    return writableDatabase.insertWithOnConflict(
+      "recently_watched",
+      null,
+      cv,
+      SQLiteDatabase.CONFLICT_REPLACE
+    ) >= 0
+  }
+
+  fun clearRecentlyWatched(): Boolean {
+    val db = writableDatabase
+    val count = db.delete("recently_watched", null, null)
+    return count >= 0
+  }
+
+  // --- Custom Groups ---
+
+  fun getCustomGroups(): List<Map<String, Any?>> {
+    val db = readableDatabase
+    val groups = ArrayList<Map<String, Any?>>()
+    db.rawQuery(
+      "SELECT id, name, sort_order, created_at_ms FROM custom_groups ORDER BY sort_order ASC, name ASC",
+      null
+    ).use { c ->
+      while (c.moveToNext()) {
+        val groupId = c.getString(0)
+        val channelIds = ArrayList<String>()
+        db.rawQuery(
+          "SELECT channel_id FROM custom_group_items WHERE group_id = ? ORDER BY sort_order ASC",
+          arrayOf(groupId)
+        ).use { ic ->
+          while (ic.moveToNext()) {
+            channelIds.add(ic.getString(0))
+          }
+        }
+        groups.add(
+          mapOf(
+            "id" to groupId,
+            "name" to c.getString(1),
+            "sortOrder" to c.getInt(2),
+            "createdAtMs" to c.getLong(3),
+            "channelIds" to channelIds
+          )
+        )
+      }
+    }
+    return groups
+  }
+
+  fun createCustomGroup(id: String, name: String): Map<String, Any?> {
+    val now = clockMs()
+    val maxOrder = readableDatabase.rawQuery(
+      "SELECT MAX(sort_order) FROM custom_groups",
+      null
+    ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    val cv = ContentValues(4).apply {
+      put("id", id)
+      put("name", name)
+      put("sort_order", maxOrder + 1)
+      put("created_at_ms", now)
+    }
+    writableDatabase.insertWithOnConflict("custom_groups", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    return mapOf(
+      "id" to id,
+      "name" to name,
+      "sortOrder" to maxOrder + 1,
+      "createdAtMs" to now,
+      "channelIds" to emptyList<String>()
+    )
+  }
+
+  fun renameCustomGroup(id: String, name: String): Boolean {
+    val cv = ContentValues(1).apply { put("name", name) }
+    return writableDatabase.update("custom_groups", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  fun deleteCustomGroup(id: String): Boolean =
+    writableDatabase.delete("custom_groups", "id = ?", arrayOf(id)) > 0
+
+  fun addChannelToCustomGroup(groupId: String, channelId: String): Boolean {
+    val db = writableDatabase
+    val maxOrder = db.rawQuery(
+      "SELECT MAX(sort_order) FROM custom_group_items WHERE group_id = ?",
+      arrayOf(groupId)
+    ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    val cv = ContentValues(3).apply {
+      put("group_id", groupId)
+      put("channel_id", channelId)
+      put("sort_order", maxOrder + 1)
+    }
+    return db.insertWithOnConflict("custom_group_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE) >= 0
+  }
+
+  fun removeChannelFromCustomGroup(groupId: String, channelId: String): Boolean =
+    writableDatabase.delete(
+      "custom_group_items",
+      "group_id = ? AND channel_id = ?",
+      arrayOf(groupId, channelId)
+    ) > 0
+
+  // --- Pruning, Memory Trim & Diagnostics ---
+
+  fun getDatabaseSize(): Long = if (dbFile.exists()) dbFile.length() else 0L
+
+  fun pruneAndEnforceSizeCap(hardCapBytes: Long = DEFAULT_HARD_CAP_BYTES): Int {
+    val db = writableDatabase
+    var deleted = 0
+
+    if (dbFile.exists() && dbFile.length() > hardCapBytes) {
+      // Find oldest accessed playlists to delete
+      val candidateIds = ArrayList<String>()
+      db.rawQuery(
+        "SELECT id FROM playlists ORDER BY last_accessed_ms ASC",
+        null
+      ).use { c ->
+        while (c.moveToNext()) {
+          candidateIds.add(c.getString(0))
+        }
+      }
+
+      for (plId in candidateIds) {
+        if (dbFile.length() <= hardCapBytes) break
+        if (deletePlaylist(plId)) {
+          deleted++
+        }
+        try {
+          db.execSQL("PRAGMA incremental_vacuum(64)")
+        } catch (_: Throwable) {
+          // Ignore vacuum errors
+        }
+        if (dbFile.length() <= hardCapBytes) break
+      }
+    }
+
+    try {
+      db.execSQL("PRAGMA incremental_vacuum(64)")
+    } catch (_: Throwable) {
+      // Ignore vacuum errors
+    }
+    return deleted
+  }
+
+  fun recreateCorruptedDatabase() {
+    ftsMode = null
+    try {
+      close()
+    } catch (_: Throwable) {}
+    try {
+      if (dbFile.exists()) dbFile.delete()
+      val wal = File(dbFile.path + "-wal")
+      if (wal.exists()) wal.delete()
+      val shm = File(dbFile.path + "-shm")
+      if (shm.exists()) shm.delete()
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to clean up corrupted database files", e)
+    }
+    writableDatabase // Triggers onCreate cleanly
+  }
+
+  companion object {
+    private const val TAG = "CatalogCacheDb"
+    const val DB_NAME = "doggytv_catalog.db"
+    const val DB_VERSION = 1
+    const val AUTO_VACUUM_INCREMENTAL = 2
+    const val MAX_PAGE_LIMIT = 120
+    const val DEFAULT_HARD_CAP_BYTES = 15L * 1024L * 1024L // 15 MB for Low-RAM
+  }
+}

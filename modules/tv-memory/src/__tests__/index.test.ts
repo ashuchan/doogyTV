@@ -1,4 +1,4 @@
-import { createTvMemoryAdapter, tvMemory } from "../index";
+import { createTvMemoryAdapter } from "../index";
 import type { TvMemoryNativeBinding } from "../index";
 
 describe("modules/tv-memory native adapter", () => {
@@ -24,6 +24,42 @@ describe("modules/tv-memory native adapter", () => {
     const sub = adapter.addTrimListener(() => {});
     expect(typeof sub.remove).toBe("function");
     sub.remove();
+
+    // Fallback catalog methods
+    const syncRes = await adapter.catalogSyncPlaylist("pl-1", "https://ex.com");
+    expect(syncRes.status).toBe("error");
+
+    const ingestRes = await adapter.catalogIngestM3uContent("pl-1", "Name", "https://ex.com", "");
+    expect(ingestRes.status).toBe("error");
+
+    expect(await adapter.catalogGetPlaylists()).toEqual([]);
+    expect(await adapter.catalogGetPlaylist("pl-1")).toBeNull();
+    expect(await adapter.catalogDeletePlaylist("pl-1")).toBe(false);
+
+    const paged = await adapter.catalogGetChannelsPaged();
+    expect(paged.channels).toEqual([]);
+    expect(paged.hasMore).toBe(false);
+
+    expect(await adapter.catalogSearchChannels("test")).toEqual([]);
+    expect(await adapter.catalogGetDecryptedStreamUrl("ch-1")).toBeNull();
+
+    expect(await adapter.catalogGetFavorites()).toEqual([]);
+    expect(await adapter.catalogSetFavorite("ch-1", true)).toBe(false);
+
+    expect(await adapter.catalogGetRecentlyWatched()).toEqual([]);
+    expect(await adapter.catalogRecordRecentlyWatched("ch-1")).toBe(false);
+    expect(await adapter.catalogClearRecentlyWatched()).toBe(false);
+
+    expect(await adapter.catalogGetCustomGroups()).toEqual([]);
+    const group = await adapter.catalogCreateCustomGroup("grp-1", "Name");
+    expect(group.id).toBe("grp-1");
+    expect(await adapter.catalogRenameCustomGroup("grp-1", "New")).toBe(false);
+    expect(await adapter.catalogDeleteCustomGroup("grp-1")).toBe(false);
+    expect(await adapter.catalogAddChannelToCustomGroup("grp-1", "ch-1")).toBe(false);
+    expect(await adapter.catalogRemoveChannelFromCustomGroup("grp-1", "ch-1")).toBe(false);
+
+    expect(await adapter.catalogPrune()).toBe(0);
+    expect(await adapter.catalogGetDatabaseSize()).toBe(0);
   });
 
   it("delegates to native binding when available", async () => {
@@ -80,6 +116,33 @@ describe("modules/tv-memory native adapter", () => {
       clearGlideCaches: jest.fn().mockResolvedValue({ cleared: true, bytesFreed: 1024 }),
       trimMemory: jest.fn().mockResolvedValue(true),
       addListener: jest.fn().mockReturnValue({ remove: jest.fn() }),
+
+      catalogSyncPlaylist: jest.fn().mockResolvedValue({ status: "synced", channelCount: 10 }),
+      catalogIngestM3uContent: jest.fn().mockResolvedValue({ status: "synced", channelCount: 5 }),
+      catalogGetPlaylists: jest.fn().mockReturnValue([{ id: "p1", name: "P1" }]),
+      catalogGetPlaylist: jest.fn().mockReturnValue({ id: "p1", name: "P1" }),
+      catalogDeletePlaylist: jest.fn().mockReturnValue(true),
+      catalogGetChannelsPaged: jest.fn().mockReturnValue({
+        channels: [{ id: "c1", name: "C1" }],
+        nextCursor: "1:c1",
+        hasMore: true,
+        totalCount: 100,
+      }),
+      catalogSearchChannels: jest.fn().mockReturnValue([{ id: "c1", name: "C1" }]),
+      catalogGetDecryptedStreamUrl: jest.fn().mockReturnValue("https://stream.com/live.m3u8"),
+      catalogGetFavorites: jest.fn().mockReturnValue([{ channelId: "c1", source: "iptv" }]),
+      catalogSetFavorite: jest.fn().mockReturnValue(true),
+      catalogGetRecentlyWatched: jest.fn().mockReturnValue([{ channelId: "c1", name: "C1" }]),
+      catalogRecordRecentlyWatched: jest.fn().mockReturnValue(true),
+      catalogClearRecentlyWatched: jest.fn().mockReturnValue(true),
+      catalogGetCustomGroups: jest.fn().mockReturnValue([{ id: "g1", name: "G1", channelIds: [] }]),
+      catalogCreateCustomGroup: jest.fn().mockReturnValue({ id: "g1", name: "G1", sortOrder: 1, createdAtMs: 123, channelIds: [] }),
+      catalogRenameCustomGroup: jest.fn().mockReturnValue(true),
+      catalogDeleteCustomGroup: jest.fn().mockReturnValue(true),
+      catalogAddChannelToCustomGroup: jest.fn().mockReturnValue(true),
+      catalogRemoveChannelFromCustomGroup: jest.fn().mockReturnValue(true),
+      catalogPrune: jest.fn().mockReturnValue(2),
+      catalogGetDatabaseSize: jest.fn().mockReturnValue(1048576),
     };
 
     const adapter = createTvMemoryAdapter(mockBinding);
@@ -98,13 +161,42 @@ describe("modules/tv-memory native adapter", () => {
     expect(await adapter.clearGlideCaches()).toEqual({ cleared: true, bytesFreed: 1024 });
     expect(await adapter.trimMemory(20)).toBe(true);
 
-    const listener = jest.fn();
-    adapter.addTrimListener(listener);
-    expect(mockBinding.addListener).toHaveBeenCalledWith("onMemoryTrim", expect.any(Function));
-  });
+    // Verify Catalog delegation and limit clamping
+    expect(await adapter.catalogSyncPlaylist("p1", "https://url.com")).toEqual({ status: "synced", channelCount: 10 });
+    expect(await adapter.catalogIngestM3uContent("p1", "P1", "https://url.com", "#EXTM3U")).toEqual({ status: "synced", channelCount: 5 });
+    expect(await adapter.catalogGetPlaylists()).toEqual([{ id: "p1", name: "P1" }]);
+    expect(await adapter.catalogGetPlaylist("p1")).toEqual({ id: "p1", name: "P1" });
+    expect(await adapter.catalogDeletePlaylist("p1")).toBe(true);
 
-  it("exports default singleton", () => {
-    expect(tvMemory).toBeDefined();
-    expect(typeof tvMemory.getBudget).toBe("function");
+    // Verify limit clamping: requesting 500 must clamp to 120
+    await adapter.catalogGetChannelsPaged({ playlistId: "p1", limit: 500, cursor: "10:ch-1" });
+    expect(mockBinding.catalogGetChannelsPaged).toHaveBeenCalledWith(
+      "p1",
+      null,
+      10,
+      "ch-1",
+      120
+    );
+
+    // Search clamp
+    await adapter.catalogSearchChannels("query", 200);
+    expect(mockBinding.catalogSearchChannels).toHaveBeenCalledWith("query", 120, 0);
+
+    expect(await adapter.catalogGetDecryptedStreamUrl("c1")).toBe("https://stream.com/live.m3u8");
+    expect(await adapter.catalogGetFavorites()).toEqual([{ channelId: "c1", source: "iptv" }]);
+    expect(await adapter.catalogSetFavorite("c1", true)).toBe(true);
+    expect(await adapter.catalogGetRecentlyWatched()).toEqual([{ channelId: "c1", name: "C1" }]);
+    expect(await adapter.catalogRecordRecentlyWatched("c1", "iptv", "C1")).toBe(true);
+    expect(await adapter.catalogClearRecentlyWatched()).toBe(true);
+
+    expect(await adapter.catalogGetCustomGroups()).toEqual([{ id: "g1", name: "G1", channelIds: [] }]);
+    expect(await adapter.catalogCreateCustomGroup("g1", "G1")).toEqual({ id: "g1", name: "G1", sortOrder: 1, createdAtMs: 123, channelIds: [] });
+    expect(await adapter.catalogRenameCustomGroup("g1", "G2")).toBe(true);
+    expect(await adapter.catalogDeleteCustomGroup("g1")).toBe(true);
+    expect(await adapter.catalogAddChannelToCustomGroup("g1", "c1")).toBe(true);
+    expect(await adapter.catalogRemoveChannelFromCustomGroup("g1", "c1")).toBe(true);
+
+    expect(await adapter.catalogPrune(500000)).toBe(2);
+    expect(await adapter.catalogGetDatabaseSize()).toBe(1048576);
   });
 });

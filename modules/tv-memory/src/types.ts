@@ -112,6 +112,88 @@ export interface TvMemoryStatus {
 
 export type MemoryTrimLevel = number;
 
+// --- Stage 2A Catalog Types ---
+
+export interface CatalogPlaylist {
+  id: string;
+  name: string;
+  etag?: string | null;
+  channelCount: number;
+  lastSyncedMs: number;
+  lastAccessedMs: number;
+}
+
+export interface CatalogChannelSummary {
+  id: string;
+  playlistId: string;
+  name: string;
+  groupTitle: string;
+  categories: string[];
+  logoUrl?: string | null;
+  tvgId?: string | null;
+  channelNumber?: number | null;
+  sortOrder: number;
+}
+
+export interface CatalogPage<T> {
+  channels: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalCount: number;
+}
+
+export interface CatalogSyncResult {
+  status: "synced" | "not_modified" | "error";
+  channelCount: number;
+  etag?: string | null;
+  error?: string;
+}
+
+export interface CatalogFavoriteItem {
+  channelId: string;
+  source: "iptv" | "jiotv";
+  addedAtMs: number;
+  name?: string;
+  logoUrl?: string | null;
+  groupTitle?: string;
+  categories?: string[];
+  playlistId?: string;
+  tvgId?: string | null;
+  channelNumber?: number | null;
+  sortOrder?: number;
+}
+
+export interface CatalogRecentlyWatchedItem {
+  channelId: string;
+  source: "iptv" | "jiotv";
+  lastWatchedMs: number;
+  name: string;
+  logoUrl?: string | null;
+  groupTitle?: string;
+  categories?: string[];
+  playlistId?: string;
+  tvgId?: string | null;
+  channelNumber?: number | null;
+  sortOrder?: number;
+}
+
+export interface CatalogCustomGroup {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAtMs: number;
+  channelIds: string[];
+}
+
+export interface CatalogPagedOptions {
+  playlistId?: string;
+  category?: string;
+  cursorSortOrder?: number;
+  cursorId?: string;
+  cursor?: string; // "<sortOrder>:<id>"
+  limit?: number; // strictly clamped to <= 120
+}
+
 export interface TvMemoryAdapter {
   readonly isAvailable: boolean;
   getCapabilities(): TvMemoryCapabilities;
@@ -120,4 +202,70 @@ export interface TvMemoryAdapter {
   clearGlideCaches(): Promise<{ cleared: boolean; bytesFreed: number }>;
   trimMemory(level: MemoryTrimLevel): Promise<boolean>;
   addTrimListener(listener: (level: MemoryTrimLevel) => void): { remove: () => void };
+
+  // Stage 2A Catalog APIs
+  catalogSyncPlaylist(playlistId: string, url: string, name?: string, forceRefresh?: boolean): Promise<CatalogSyncResult>;
+  catalogIngestM3uContent(playlistId: string, name: string, url: string, content: string): Promise<CatalogSyncResult>;
+  catalogGetPlaylists(): Promise<CatalogPlaylist[]>;
+  catalogGetPlaylist(playlistId: string): Promise<CatalogPlaylist | null>;
+  catalogDeletePlaylist(playlistId: string): Promise<boolean>;
+
+  catalogGetChannelsPaged(options?: CatalogPagedOptions): Promise<CatalogPage<CatalogChannelSummary>>;
+  catalogSearchChannels(query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]>;
+  catalogGetDecryptedStreamUrl(channelId: string): Promise<string | null>;
+
+  catalogGetFavorites(): Promise<CatalogFavoriteItem[]>;
+  catalogSetFavorite(channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean>;
+
+  catalogGetRecentlyWatched(limit?: number): Promise<CatalogRecentlyWatchedItem[]>;
+  catalogRecordRecentlyWatched(channelId: string, source?: "iptv" | "jiotv", name?: string, logo?: string | null): Promise<boolean>;
+  catalogClearRecentlyWatched(): Promise<boolean>;
+
+  catalogGetCustomGroups(): Promise<CatalogCustomGroup[]>;
+  catalogCreateCustomGroup(id: string, name: string): Promise<CatalogCustomGroup>;
+  catalogRenameCustomGroup(id: string, name: string): Promise<boolean>;
+  catalogDeleteCustomGroup(id: string): Promise<boolean>;
+  catalogAddChannelToCustomGroup(groupId: string, channelId: string): Promise<boolean>;
+  catalogRemoveChannelFromCustomGroup(groupId: string, channelId: string): Promise<boolean>;
+
+  catalogPrune(maxBytes?: number): Promise<number>;
+  catalogGetDatabaseSize(): Promise<number>;
+}
+
+export interface TvMemoryNativeBinding {
+  getCapabilities(): TvMemoryCapabilities;
+  getStatus(): TvMemoryStatus;
+  getBudget(): MemoryBudget;
+  clearGlideCaches(): Promise<{ cleared: boolean; bytesFreed: number }>;
+  trimMemory(level: MemoryTrimLevel): Promise<boolean>;
+  addListener(eventName: "onMemoryTrim", listener: (event: { level: MemoryTrimLevel }) => void): {
+    remove: () => void;
+  };
+
+  catalogSyncPlaylist?(playlistId: string, url: string, name: string | null, forceRefresh: boolean | null): Promise<CatalogSyncResult>;
+  catalogIngestM3uContent?(playlistId: string, name: string, url: string, content: string): Promise<CatalogSyncResult>;
+  catalogGetPlaylists?(): CatalogPlaylist[];
+  catalogGetPlaylist?(playlistId: string): CatalogPlaylist | null;
+  catalogDeletePlaylist?(playlistId: string): boolean;
+
+  catalogGetChannelsPaged?(playlistId: string | null, category: string | null, cursorSortOrder: number | null, cursorId: string | null, limit: number | null): CatalogPage<CatalogChannelSummary>;
+  catalogSearchChannels?(query: string, limit: number | null, offset: number | null): CatalogChannelSummary[];
+  catalogGetDecryptedStreamUrl?(channelId: string): string | null;
+
+  catalogGetFavorites?(): CatalogFavoriteItem[];
+  catalogSetFavorite?(channelId: string, isFavorite: boolean, source: string | null): boolean;
+
+  catalogGetRecentlyWatched?(limit: number | null): CatalogRecentlyWatchedItem[];
+  catalogRecordRecentlyWatched?(channelId: string, source: string | null, name: string, logo: string | null): boolean;
+  catalogClearRecentlyWatched?(): boolean;
+
+  catalogGetCustomGroups?(): CatalogCustomGroup[];
+  catalogCreateCustomGroup?(id: string, name: string): CatalogCustomGroup;
+  catalogRenameCustomGroup?(id: string, name: string): boolean;
+  catalogDeleteCustomGroup?(id: string): boolean;
+  catalogAddChannelToCustomGroup?(groupId: string, channelId: string): boolean;
+  catalogRemoveChannelFromCustomGroup?(groupId: string, channelId: string): boolean;
+
+  catalogPrune?(maxBytes: number | null): number;
+  catalogGetDatabaseSize?(): number;
 }

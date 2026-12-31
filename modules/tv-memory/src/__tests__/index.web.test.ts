@@ -1,4 +1,4 @@
-import { createTvMemoryAdapter } from "../index.web";
+import { createTvMemoryAdapter, WebCatalogState } from "../index.web";
 
 describe("modules/tv-memory web adapter", () => {
   it("provides full type compatibility and exposes the shared budget contract on web", () => {
@@ -40,5 +40,109 @@ describe("modules/tv-memory web adapter", () => {
     sub.remove();
     await adapter.trimMemory(20);
     expect(calls).toEqual([15]);
+  });
+
+  it("manages web catalog playlists, paged channels, and search", async () => {
+    const state = new WebCatalogState();
+    const adapter = createTvMemoryAdapter(state);
+
+    const m3u = `
+      #EXTM3U
+      #EXTINF:-1 tvg-logo="https://ex.com/logo1.png" group-title="Sports;HD",Star Sports 1 HD
+      https://example.com/star1.m3u8
+      #EXTINF:-1 group-title="News",BBC News
+      https://example.com/bbc.m3u8
+      #EXTINF:-1 group-title="Sports",Sony Sports
+      https://example.com/sony.m3u8
+    `;
+
+    const ingestRes = await adapter.catalogIngestM3uContent("pl-web-1", "Web Sports", "https://ex.com/m.m3u", m3u);
+    expect(ingestRes.status).toBe("synced");
+    expect(ingestRes.channelCount).toBe(3);
+
+    const playlists = await adapter.catalogGetPlaylists();
+    expect(playlists.length).toBe(1);
+    expect(playlists[0].name).toBe("Web Sports");
+
+    const singlePl = await adapter.catalogGetPlaylist("pl-web-1");
+    expect(singlePl?.id).toBe("pl-web-1");
+
+    // Keyset pagination with limit clamp <= 120
+    const page1 = await adapter.catalogGetChannelsPaged({ playlistId: "pl-web-1", limit: 2 });
+    expect(page1.channels.length).toBe(2);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).toBeDefined();
+
+    const page2 = await adapter.catalogGetChannelsPaged({ playlistId: "pl-web-1", cursor: page1.nextCursor!, limit: 2 });
+    expect(page2.channels.length).toBe(1);
+    expect(page2.hasMore).toBe(false);
+
+    // Category filter
+    const sportsOnly = await adapter.catalogGetChannelsPaged({ playlistId: "pl-web-1", category: "sports" });
+    expect(sportsOnly.channels.length).toBe(2);
+
+    // Search channels
+    const searchRes = await adapter.catalogSearchChannels("star sports");
+    expect(searchRes.length).toBeGreaterThanOrEqual(1);
+    expect(searchRes[0].name).toBe("Star Sports 1 HD");
+
+    // Empty search
+    expect(await adapter.catalogSearchChannels("")).toEqual([]);
+
+    // Stream URL
+    const chId = page1.channels[0].id;
+    const streamUrl = await adapter.catalogGetDecryptedStreamUrl(chId);
+    expect(streamUrl).toBe("https://example.com/star1.m3u8");
+
+    // Sync playlist
+    const syncRes = await adapter.catalogSyncPlaylist("pl-web-1", "https://ex.com/m.m3u");
+    expect(syncRes.status).toBe("not_modified");
+
+    // Delete playlist
+    expect(await adapter.catalogDeletePlaylist("pl-web-1")).toBe(true);
+    expect((await adapter.catalogGetPlaylists()).length).toBe(0);
+  });
+
+  it("manages web favorites, recently watched (capped at 10), and custom groups", async () => {
+    const adapter = createTvMemoryAdapter();
+
+    // Favorites
+    expect(await adapter.catalogSetFavorite("ch-fav-1", true, "iptv")).toBe(true);
+    const favs = await adapter.catalogGetFavorites();
+    expect(favs.length).toBe(1);
+    expect(favs[0].channelId).toBe("ch-fav-1");
+    expect(await adapter.catalogSetFavorite("ch-fav-1", false)).toBe(true);
+    expect((await adapter.catalogGetFavorites()).length).toBe(0);
+
+    // Recently watched cap at 10
+    for (let i = 1; i <= 15; i++) {
+      await adapter.catalogRecordRecentlyWatched(`ch-recent-${i}`, "iptv", `Channel ${i}`);
+    }
+    const recents = await adapter.catalogGetRecentlyWatched(10);
+    expect(recents.length).toBe(10);
+    expect(recents[0].channelId).toBe("ch-recent-15");
+    expect(recents[9].channelId).toBe("ch-recent-6");
+
+    expect(await adapter.catalogClearRecentlyWatched()).toBe(true);
+    expect((await adapter.catalogGetRecentlyWatched()).length).toBe(0);
+
+    // Custom Groups
+    const group = await adapter.catalogCreateCustomGroup("grp-1", "My Group");
+    expect(group.name).toBe("My Group");
+    expect(await adapter.catalogRenameCustomGroup("grp-1", "Updated Group")).toBe(true);
+    expect(await adapter.catalogAddChannelToCustomGroup("grp-1", "ch-100")).toBe(true);
+    let groups = await adapter.catalogGetCustomGroups();
+    expect(groups[0].channelIds).toContain("ch-100");
+
+    expect(await adapter.catalogRemoveChannelFromCustomGroup("grp-1", "ch-100")).toBe(true);
+    groups = await adapter.catalogGetCustomGroups();
+    expect(groups[0].channelIds).not.toContain("ch-100");
+
+    expect(await adapter.catalogDeleteCustomGroup("grp-1")).toBe(true);
+    expect((await adapter.catalogGetCustomGroups()).length).toBe(0);
+
+    // Prune & DB size stubs
+    expect(await adapter.catalogPrune()).toBe(0);
+    expect(await adapter.catalogGetDatabaseSize()).toBe(0);
   });
 });
