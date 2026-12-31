@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from "react";
 import { useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { lightColors, darkColors } from "@/constants/colors";
@@ -52,7 +52,7 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
     loadTheme();
   }, [systemColorScheme, isTV, themeStorageKey]);
 
-  const toggleTheme = async () => {
+  const toggleTheme = useCallback(async () => {
     const newTheme = theme === "light" ? "dark" : "light";
     setTheme(newTheme);
     try {
@@ -60,12 +60,17 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
     } catch (error) {
       console.error("Failed to save theme:", error);
     }
-  };
+  }, [theme, themeStorageKey]);
 
   const colors = theme === "light" ? lightColors : darkColors;
 
+  const value = useMemo(
+    () => ({ theme, colors, toggleTheme }),
+    [theme, colors, toggleTheme]
+  );
+
   return (
-    <ThemeContext.Provider value={{ theme, colors, toggleTheme }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

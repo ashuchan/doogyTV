@@ -5,12 +5,39 @@ const FETCH_TIMEOUT_MS = 30000;
 export const DEFAULT_MAX_CHANNELS = 25000;
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
+  if (typeof rawUrl !== "string") return false;
+  const len = rawUrl.length;
+  if (len < 10 || len > 4096) return false;
+
+  const isHttp = rawUrl.startsWith("http://");
+  const isHttps = !isHttp && rawUrl.startsWith("https://");
+  if (!isHttp && !isHttps) return false;
+
+  const colonIdx = isHttps ? 5 : 4;
+  if (
+    rawUrl.charCodeAt(colonIdx) !== 58 ||
+    rawUrl.charCodeAt(colonIdx + 1) !== 47 ||
+    rawUrl.charCodeAt(colonIdx + 2) !== 47
+  ) {
     return false;
   }
+
+  // Reject control chars, whitespace, quotes, angle brackets
+  for (let i = 0; i < len; i++) {
+    const code = rawUrl.charCodeAt(i);
+    if (code <= 32 || code === 127 || code === 34 || code === 60 || code === 62) {
+      return false;
+    }
+  }
+
+  const hostStart = colonIdx + 3;
+  if (hostStart >= len) return false;
+  const firstHostChar = rawUrl.charCodeAt(hostStart);
+  if (firstHostChar === 47 || firstHostChar === 58 || firstHostChar === 63 || firstHostChar === 35) {
+    return false;
+  }
+
+  return true;
 }
 
 const SENSITIVE_QUERY_PARAM_RE =
@@ -196,6 +223,28 @@ function createM3uCursor(content: string): M3uCursorState {
   };
 }
 
+function computeKeyHash(url: string, name: string): string {
+  const len = url.length + 1 + name.length;
+  let h1 = 0xdeadbeef ^ len;
+  let h2 = 0x41c6ce57 ^ len;
+  for (let i = 0; i < url.length; i++) {
+    const ch = url.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const sep = 124; // '|'
+  h1 = Math.imul(h1 ^ sep, 2654435761);
+  h2 = Math.imul(h2 ^ sep, 1597334677);
+  for (let i = 0; i < name.length; i++) {
+    const ch = name.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(36)}:${(h1 >>> 0).toString(36)}`;
+}
+
 function consumeM3uLine(content: string, state: M3uCursorState): boolean {
   if (state.pos >= state.len) return false;
   const nl = content.indexOf("\n", state.pos);
@@ -228,7 +277,7 @@ function consumeM3uLine(content: string, state: M3uCursorState): boolean {
     if (!ch.name) {
       ch.name = "Live Stream " + (state.channels.length + 1);
     }
-    const baseKey = `${ch.url}|${ch.name}`;
+    const baseKey = computeKeyHash(ch.url, ch.name);
     const dupIndex = state.seenKeyCounts.get(baseKey) ?? 0;
     state.seenKeyCounts.set(baseKey, dupIndex + 1);
     ch.id = hashChannelId(ch.url, ch.name, dupIndex);
@@ -255,7 +304,7 @@ export async function parseM3uChunked(
     maxChannels = DEFAULT_MAX_CHANNELS,
     batchSize = 300,
     initialBatchSize = 200,
-    commitInterval = 1500,
+    commitInterval = Infinity,
     onBatch,
     signal,
   } = options;
@@ -292,9 +341,11 @@ export async function parseM3uChunked(
         initialSent = true;
         lastCommitCount = count;
         onBatch(state.channels.slice(), { done: false, loaded: count });
-      } else if (initialSent && count - lastCommitCount >= commitInterval) {
-        lastCommitCount = count;
-        onBatch(state.channels.slice(), { done: false, loaded: count });
+      } else if (initialSent && Number.isFinite(commitInterval) && commitInterval > 0) {
+        if (count - lastCommitCount >= commitInterval) {
+          lastCommitCount = count;
+          onBatch(state.channels.slice(), { done: false, loaded: count });
+        }
       }
     }
 
@@ -320,7 +371,7 @@ export async function parseM3uChunked(
   return state.channels;
 }
 
-function hashChannelId(url: string, name: string, duplicateIndex: number): string {
+export function hashChannelId(url: string, name: string, duplicateIndex: number): string {
   const input = `${url}|${name}|${duplicateIndex}`;
   let h1 = 0xdeadbeef ^ input.length;
   let h2 = 0x41c6ce57 ^ input.length;

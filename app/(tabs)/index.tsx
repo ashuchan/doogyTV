@@ -23,6 +23,7 @@ import { useFavoritesStore, getFavoriteSet } from "@/store/favorites-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
+import { catalogDb } from "@/services/catalog-db";
 import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
 import { HomeHeroBanner } from "@/components/HomeHeroBanner";
@@ -100,7 +101,10 @@ export default function HomeScreen() {
   const loading = usePlaylistStore((s) => s.loading);
   const isBackgroundSyncing = usePlaylistStore((s) => s.isBackgroundSyncing);
   const error = usePlaylistStore((s) => s.error);
+  const diskCacheHydrated = usePlaylistStore((s) => s.diskCacheHydrated);
+  const storeCategories = usePlaylistStore((s) => s.categories);
   const recentlyWatched = useRecentlyWatchedStore((s) => s.recentlyWatched);
+  const recentItems = useRecentlyWatchedStore((s) => s.recentItems);
   const favorites = useFavoritesStore((s) => s.favorites);
   const toggleFavorite = useFavoritesStore((s) => s.toggleFavorite);
   const jioChannelById = useJioTVStore((s) => s.channelById);
@@ -109,8 +113,12 @@ export default function HomeScreen() {
   const activeZone = useTVNavigationStore((s) => s.activeZone);
   const setActiveZone = useTVNavigationStore((s) => s.setActiveZone);
   const setSidebarIndex = useTVNavigationStore((s) => s.setSidebarIndex);
-  const savedHomeFocus = useTVNavigationStore((s) => s.screenFocusMemory.home);
+  const initialHomeFocus = useMemo(() => useTVNavigationStore.getState().screenFocusMemory.home, []);
   const setScreenFocus = useTVNavigationStore((s) => s.setScreenFocus);
+  const spotlightDwellTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const [dbFeaturedChannels, setDbFeaturedChannels] = useState<Channel[]>([]);
+  const [dbCategoryChannels, setDbCategoryChannels] = useState<Record<string, Channel[]>>({});
 
   const [dimensions, setDimensions] = useState(Dimensions.get("window"));
   const [selectedGenre, setSelectedGenre] = useState<string>("All");
@@ -182,31 +190,76 @@ export default function HomeScreen() {
 
   const categories = useMemo(() => {
     const limit = isTV || isLarge ? 8 : 5;
+    const sourceCats = playlistIndex.categories.length > 0 ? playlistIndex.categories : storeCategories;
     if (selectedGenre === "All") {
-      return playlistIndex.categories.slice(0, limit);
+      return sourceCats.slice(0, limit);
     }
-    return playlistIndex.categories
+    return sourceCats
       .filter((cat) => parseChannelCategories(cat).includes(selectedGenre))
       .slice(0, limit);
-  }, [playlistIndex.categories, selectedGenre, isTV, isLarge]);
+  }, [playlistIndex.categories, storeCategories, selectedGenre, isTV, isLarge]);
+
+  useEffect(() => {
+    if (!diskCacheHydrated) return;
+    let cancelled = false;
+
+    if (allChannels.length === 0) {
+      catalogDb.getCachedChannelsPaged({ limit: maxRowItems }).then((res) => {
+        if (!cancelled && res.channels.length > 0) {
+          setDbFeaturedChannels(res.channels);
+        }
+      }).catch(console.error);
+
+      const targetCats = (storeCategories.length > 0 ? storeCategories : categories).slice(0, 8);
+      for (const cat of targetCats) {
+        catalogDb.getCachedChannelsPaged({ category: cat, limit: maxRowItems }).then((res) => {
+          if (!cancelled && res.channels.length > 0) {
+            setDbCategoryChannels((prev) => ({ ...prev, [cat]: res.channels }));
+          }
+        }).catch(console.error);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [diskCacheHydrated, allChannels.length, storeCategories, categories, maxRowItems]);
 
   const categoryChannelsMap = useMemo(() => {
     const map: Record<string, Channel[]> = Object.create(null);
     for (const category of categories) {
-      const list = playlistIndex.channelsByCategory[category] ?? [];
+      const list = playlistIndex.channelsByCategory[category] ?? dbCategoryChannels[category] ?? [];
       map[category] = list.slice(0, maxRowItems);
     }
     return map;
-  }, [playlistIndex.channelsByCategory, categories, maxRowItems]);
+  }, [playlistIndex.channelsByCategory, dbCategoryChannels, categories, maxRowItems]);
 
-  const continueWatchingChannels = useMemo(
-    () => resolveUnifiedChannelsByIds(safeRecentlyWatched, channelById, jioChannelById),
-    [safeRecentlyWatched, channelById, jioChannelById]
-  );
+  const continueWatchingChannels = useMemo(() => {
+    const resolved = resolveUnifiedChannelsByIds(safeRecentlyWatched, channelById, jioChannelById);
+    if (resolved.length > 0) return resolved;
+    return safeRecentlyWatched
+      .map((id) => {
+        const rec = recentItems.find((r) => r.channelId === id);
+        if (rec) {
+          return {
+            id: rec.channelId,
+            name: rec.name || rec.channelId,
+            url: "",
+            logo: rec.logoUrl ?? undefined,
+            category: rec.categories?.[0] ?? rec.groupTitle ?? "Recently Watched",
+            group: rec.groupTitle || undefined,
+            source: rec.source,
+            isLive: true,
+          } as Channel;
+        }
+        return null;
+      })
+      .filter(Boolean) as Channel[];
+  }, [safeRecentlyWatched, channelById, jioChannelById, recentItems]);
 
   const showContinueWatching = continueWatchingChannels.length > 0;
   const showCustomGroups = groups.length > 0;
-  const hasChannels = allChannels.length > 0;
+  const hasChannels = allChannels.length > 0 || dbFeaturedChannels.length > 0;
   const favoriteSet = useMemo(() => getFavoriteSet(favorites), [favorites]);
   const groupCountMap = useMemo(() => getGroupCountMap(groups), [groups]);
 
@@ -383,10 +436,7 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              scrollHorizontalList(continueListRef, col, itemStep);
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
+            onFocusCol: (col) => scrollHorizontalList(continueListRef, col, itemStep),
           });
           break;
         case "groups":
@@ -403,10 +453,7 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              scrollHorizontalList(featuredListRef, col, itemStep);
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
+            onFocusCol: (col) => scrollHorizontalList(featuredListRef, col, itemStep),
           });
           break;
         case "genres":
@@ -423,9 +470,6 @@ export default function HomeScreen() {
             itemCount: shelf.channels.length,
             onSelects: shelf.channels.map((c) => () => handleChannelPress(c.id)),
             onMenus: shelf.channels.map((c) => () => handleOpenChannelOptions(c)),
-            onFocusCol: (col) => {
-              if (shelf.channels[col]) setSpotlightChannel(shelf.channels[col]);
-            },
           });
           break;
       }
@@ -478,12 +522,20 @@ export default function HomeScreen() {
   }, []);
 
   const initialRow =
-    savedHomeFocus !== undefined
-      ? savedHomeFocus.row
+    initialHomeFocus !== undefined
+      ? initialHomeFocus.row
       : shelves.length > 0
       ? 1
       : 0;
-  const initialCol = savedHomeFocus?.col ?? 0;
+  const initialCol = initialHomeFocus?.col ?? 0;
+
+  useEffect(() => {
+    return () => {
+      if (spotlightDwellTimerRef.current) {
+        clearTimeout(spotlightDwellTimerRef.current);
+      }
+    };
+  }, []);
 
   const { focusedRow, focusedCol } = useSpatialNavigation({
     enabled: isScreenFocused && !isAnyModalOpen,
@@ -492,14 +544,19 @@ export default function HomeScreen() {
     initialCol,
     onFocusChange: (row, col) => {
       setScreenFocus("home", row, col);
-      const shelf = shelves.find((s) => s.rowIdx === row);
-      if (
-        shelf &&
-        (shelf.type === "continue" || shelf.type === "featured" || shelf.type === "category")
-      ) {
-        const nextCh = shelf.channels[col];
-        if (nextCh) setSpotlightChannel(nextCh);
+      if (spotlightDwellTimerRef.current) {
+        clearTimeout(spotlightDwellTimerRef.current);
       }
+      spotlightDwellTimerRef.current = setTimeout(() => {
+        const shelf = shelves.find((s) => s.rowIdx === row);
+        if (
+          shelf &&
+          (shelf.type === "continue" || shelf.type === "featured" || shelf.type === "category")
+        ) {
+          const nextCh = shelf.channels[col];
+          if (nextCh) setSpotlightChannel(nextCh);
+        }
+      }, 250);
     },
     onScrollToRow: handleScrollToRow,
     onNavigateToSidebar: () => {
@@ -534,7 +591,7 @@ export default function HomeScreen() {
     };
   }, []);
 
-  // Auto-fetch playlists once per URL set on cold boot when channels are missing
+  // Auto-fetch playlists once per URL set on cold boot when playlists or channels are missing
   const playlistUrlsKey = JSON.stringify(safePlaylists.map((p) => p.url));
   useEffect(() => {
     if (!hasHydrated || loading || error) return;
@@ -545,7 +602,7 @@ export default function HomeScreen() {
         usePlaylistStore.getState().resetToDefaultPlaylist();
         fetchPlaylists();
       }
-    } else if (allChannels.length === 0) {
+    } else if (allChannels.length === 0 && dbFeaturedChannels.length === 0) {
       if (autoFetchedKeyRef.current !== playlistUrlsKey) {
         autoFetchedKeyRef.current = playlistUrlsKey;
         fetchPlaylists();
@@ -553,6 +610,7 @@ export default function HomeScreen() {
     } else if (
       safePlaylists.length === 1 &&
       safePlaylists[0].url === DEFAULT_DEMO_PLAYLIST.url &&
+      safePlaylists[0].channels.length > 0 &&
       safePlaylists[0].channels.length <= 9
     ) {
       if (autoFetchedKeyRef.current !== playlistUrlsKey) {
@@ -560,7 +618,7 @@ export default function HomeScreen() {
         fetchPlaylists();
       }
     }
-  }, [hasHydrated, safePlaylists.length, playlistUrlsKey, allChannels.length, loading, error, fetchPlaylists]);
+  }, [hasHydrated, safePlaylists.length, playlistUrlsKey, allChannels.length, dbFeaturedChannels.length, loading, error, fetchPlaylists]);
 
   const isRowActive = useCallback(
     (rowIdx: number) =>
@@ -766,8 +824,8 @@ export default function HomeScreen() {
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
                 maxToRenderPerBatch={5}
-                windowSize={3}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   continueListRef.current?.scrollToOffset({
@@ -798,7 +856,8 @@ export default function HomeScreen() {
                 keyExtractor={(g) => g.id}
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: groupStep, offset: groupStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   groupsListRef.current?.scrollToOffset({
@@ -827,8 +886,8 @@ export default function HomeScreen() {
                 showsHorizontalScrollIndicator={false}
                 initialNumToRender={5}
                 maxToRenderPerBatch={5}
-                windowSize={3}
-                removeClippedSubviews={Platform.OS === "android"}
+                windowSize={5}
+                removeClippedSubviews={false}
                 getItemLayout={(_d, index) => ({ length: itemStep, offset: itemStep * index, index })}
                 onScrollToIndexFailed={({ index }) => {
                   featuredListRef.current?.scrollToOffset({
@@ -989,8 +1048,8 @@ export default function HomeScreen() {
         ListFooterComponent={hasChannels ? <Footer /> : null}
         initialNumToRender={3}
         maxToRenderPerBatch={2}
-        windowSize={3}
-        removeClippedSubviews={Platform.OS === "android"}
+        windowSize={5}
+        removeClippedSubviews={false}
         onScrollToIndexFailed={({ index }) => {
           mainListRef.current?.scrollToOffset({
             offset: Math.max(0, index * 185),

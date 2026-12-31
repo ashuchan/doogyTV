@@ -161,6 +161,11 @@ describe("SettingsScreen", () => {
     act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
     expect(mockPush).toHaveBeenCalledWith("/settings/about");
 
+    // Down to Memory & Cache Inspector (5) -> Select
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 }); });
+    act(() => { DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 }); });
+    expect(mockPush).toHaveBeenCalledWith("/settings/memory-inspector");
+
     // Mobile playlist refresh & delete
     jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(false);
     jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(false);
@@ -174,6 +179,8 @@ describe("SettingsScreen", () => {
     expect(mob.getByText("Mob")).toBeTruthy();
     fireEvent.press(mob.getByText("Update Settings"));
     expect(mockPush).toHaveBeenCalledWith("/settings/update-settings");
+    fireEvent.press(mob.getByText("Memory & Cache Inspector"));
+    expect(mockPush).toHaveBeenCalledWith("/settings/memory-inspector");
   });
 
   it("refreshes playlist via TV Select (Row 2 Col 0) and restores default playlist on mobile", () => {

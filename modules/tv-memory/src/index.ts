@@ -1,0 +1,390 @@
+import { requireOptionalNativeModule } from "expo-modules-core";
+import budgetConfig from "../../../config/memory-budget.json";
+import type {
+  CatalogChannelSummary,
+  CatalogCustomGroup,
+  CatalogFavoriteItem,
+  CatalogPage,
+  CatalogPagedOptions,
+  CatalogPlaylist,
+  CatalogRecentlyWatchedItem,
+  CatalogSyncResult,
+  MemoryBudget,
+  MemoryTrimLevel,
+  TvMemoryAdapter,
+  TvMemoryCapabilities,
+  TvMemoryNativeBinding,
+  TvMemoryStatus,
+  GovernorMode,
+  PressureTier,
+  TvMemoryDiagnostics,
+  ProcessMemoryStats,
+  PurgeResult,
+} from "./types";
+
+export * from "./types";
+
+function getOptionalNativeBinding(): TvMemoryNativeBinding | null {
+  try {
+    return requireOptionalNativeModule<TvMemoryNativeBinding>("TvMemory") ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function createTvMemoryAdapter(
+  nativeBinding: TvMemoryNativeBinding | null = getOptionalNativeBinding()
+): TvMemoryAdapter {
+  if (!nativeBinding) {
+    const fallbackTier = "standard";
+    return {
+      isAvailable: false,
+      getCapabilities: () => ({
+        isLowRamDevice: false,
+        isOnline: true,
+        totalMemBytes: 2 * 1024 * 1024 * 1024,
+        ramTier: fallbackTier,
+      }),
+      getStatus: () => ({
+        isLowRamDevice: false,
+        totalMemBytes: 2 * 1024 * 1024 * 1024,
+        availableMemBytes: 1024 * 1024 * 1024,
+        thresholdBytes: 256 * 1024 * 1024,
+        lowMemory: false,
+        ramTier: fallbackTier,
+      }),
+      getBudget: (): MemoryBudget => ({
+        processPss: budgetConfig.subsystems.processPss[fallbackTier],
+        anonSwap: budgetConfig.subsystems.anonSwap[fallbackTier],
+        graphicsMemory: budgetConfig.subsystems.graphicsMemory[fallbackTier],
+        glideRam: budgetConfig.subsystems.glideRam[fallbackTier],
+        glideDiskCache: budgetConfig.subsystems.glideDiskCache[fallbackTier],
+        iptvSqliteCatalog: budgetConfig.subsystems.iptvSqliteCatalog[fallbackTier],
+        jiotvSqliteCatalog: budgetConfig.subsystems.jiotvSqliteCatalog[fallbackTier],
+        asyncStorage: budgetConfig.subsystems.asyncStorage[fallbackTier],
+        tokenCoordinator: budgetConfig.subsystems.tokenCoordinator[fallbackTier],
+        jioTvMedia3Buffer: budgetConfig.subsystems.jioTvMedia3Buffer[fallbackTier],
+        flatList: budgetConfig.subsystems.flatList[fallbackTier] as any,
+        imagePolicy: budgetConfig.subsystems.imagePolicy as any,
+        performanceTargets: budgetConfig.subsystems.performanceTargets[fallbackTier],
+      }),
+      clearGlideCaches: async () => ({ cleared: false, bytesFreed: 0 }),
+      trimMemory: async () => false,
+      addTrimListener: () => ({ remove: () => {} }),
+
+      getGovernorMode: async (): Promise<GovernorMode> => "enforce",
+      setGovernorMode: async (): Promise<boolean> => false,
+      getPressureTier: async (): Promise<PressureTier> => "normal",
+      getDiagnostics: async (): Promise<TvMemoryDiagnostics> => ({
+        events: [],
+        governorMode: "enforce",
+        activePressureTier: "normal",
+        registeredTrimmers: [],
+      }),
+      clearDiagnostics: async (): Promise<boolean> => false,
+      getProcessMemoryStats: async (): Promise<ProcessMemoryStats> => ({
+        processPssBytes: 150 * 1024 * 1024,
+        anonSwapBytes: 80 * 1024 * 1024,
+        graphicsBytes: 25 * 1024 * 1024,
+        catalogDbBytes: 4 * 1024 * 1024,
+        jioDbBytes: 12 * 1024 * 1024,
+        glideDiskBytes: 20 * 1024 * 1024,
+        asyncStorageBytes: 10 * 1024,
+        activePressureTier: "normal",
+        governorMode: "enforce",
+      }),
+      purgeAllCaches: async (): Promise<PurgeResult> => ({
+        cleared: true,
+        bytesFreed: 0,
+      }),
+
+      catalogSyncPlaylist: async () => ({
+        status: "error",
+        channelCount: 0,
+        error: "Native module not available",
+      }),
+      catalogIngestM3uContent: async () => ({
+        status: "error",
+        channelCount: 0,
+        error: "Native module not available",
+      }),
+      catalogGetPlaylists: async () => [],
+      catalogGetPlaylist: async () => null,
+      catalogDeletePlaylist: async () => false,
+
+      catalogGetChannelsPaged: async () => ({
+        channels: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 0,
+      }),
+      catalogGetChannel: async () => null,
+      catalogGetChannelsByIds: async () => [],
+      catalogGetCategories: async () => [],
+      catalogSearchChannels: async () => [],
+      catalogGetDecryptedStreamUrl: async () => null,
+
+      catalogGetFavorites: async () => [],
+      catalogSetFavorite: async () => false,
+
+      catalogGetRecentlyWatched: async () => [],
+      catalogRecordRecentlyWatched: async () => false,
+      catalogClearRecentlyWatched: async () => false,
+
+      catalogGetCustomGroups: async () => [],
+      catalogCreateCustomGroup: async (id, name) => ({
+        id,
+        name,
+        sortOrder: 0,
+        createdAtMs: 0,
+        channelIds: [],
+      }),
+      catalogRenameCustomGroup: async () => false,
+      catalogDeleteCustomGroup: async () => false,
+      catalogAddChannelToCustomGroup: async () => false,
+      catalogRemoveChannelFromCustomGroup: async () => false,
+
+      catalogPrune: async () => 0,
+      catalogGetDatabaseSize: async () => 0,
+    };
+  }
+
+  return {
+    isAvailable: true,
+    getCapabilities: () => nativeBinding.getCapabilities(),
+    getStatus: () => nativeBinding.getStatus(),
+    getBudget: () => nativeBinding.getBudget(),
+    clearGlideCaches: () => nativeBinding.clearGlideCaches(),
+    trimMemory: (level) => nativeBinding.trimMemory(level),
+    addTrimListener: (listener) =>
+      nativeBinding.addListener("onMemoryTrim", (payload) => listener(payload.level)),
+
+    // Stage 2A Catalog methods
+    catalogSyncPlaylist: async (playlistId, url, name, forceRefresh) => {
+      if (!nativeBinding.catalogSyncPlaylist) {
+        return { status: "error", channelCount: 0, error: "Method not implemented" };
+      }
+      return nativeBinding.catalogSyncPlaylist(playlistId, url, name ?? null, forceRefresh ?? null);
+    },
+
+    catalogIngestM3uContent: async (playlistId, name, url, content) => {
+      if (!nativeBinding.catalogIngestM3uContent) {
+        return { status: "error", channelCount: 0, error: "Method not implemented" };
+      }
+      return nativeBinding.catalogIngestM3uContent(playlistId, name, url, content);
+    },
+
+    catalogGetPlaylists: async (): Promise<CatalogPlaylist[]> => {
+      if (!nativeBinding.catalogGetPlaylists) return [];
+      return nativeBinding.catalogGetPlaylists();
+    },
+
+    catalogGetPlaylist: async (playlistId: string): Promise<CatalogPlaylist | null> => {
+      if (!nativeBinding.catalogGetPlaylist) return null;
+      return nativeBinding.catalogGetPlaylist(playlistId);
+    },
+
+    catalogDeletePlaylist: async (playlistId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogDeletePlaylist) return false;
+      return nativeBinding.catalogDeletePlaylist(playlistId);
+    },
+
+    catalogGetChannelsPaged: async (options?: CatalogPagedOptions): Promise<CatalogPage<CatalogChannelSummary>> => {
+      if (!nativeBinding.catalogGetChannelsPaged) {
+        return { channels: [], nextCursor: null, hasMore: false, totalCount: 0 };
+      }
+
+      let cursorSortOrder = options?.cursorSortOrder;
+      let cursorId = options?.cursorId;
+
+      if (options?.cursor && (cursorSortOrder == null || cursorId == null)) {
+        const parts = options.cursor.split(":");
+        if (parts.length >= 2) {
+          const parsedOrder = parseInt(parts[0], 10);
+          if (!isNaN(parsedOrder)) {
+            cursorSortOrder = parsedOrder;
+            cursorId = parts.slice(1).join(":");
+          }
+        }
+      }
+
+      const safeLimit = Math.min(Math.max(1, options?.limit ?? 60), 120);
+      return nativeBinding.catalogGetChannelsPaged(
+        options?.playlistId ?? null,
+        options?.category ?? null,
+        cursorSortOrder ?? null,
+        cursorId ?? null,
+        safeLimit
+      );
+    },
+
+    catalogGetChannel: async (channelId: string): Promise<CatalogChannelSummary | null> => {
+      if (!nativeBinding.catalogGetChannel) return null;
+      return nativeBinding.catalogGetChannel(channelId);
+    },
+
+    catalogGetChannelsByIds: async (channelIds: string[]): Promise<CatalogChannelSummary[]> => {
+      if (!nativeBinding.catalogGetChannelsByIds) return [];
+      return nativeBinding.catalogGetChannelsByIds(channelIds);
+    },
+
+    catalogGetCategories: async (playlistId?: string): Promise<string[]> => {
+      if (!nativeBinding.catalogGetCategories) return [];
+      return nativeBinding.catalogGetCategories(playlistId ?? null);
+    },
+
+    catalogSearchChannels: async (query: string, limit?: number, offset?: number): Promise<CatalogChannelSummary[]> => {
+      if (!nativeBinding.catalogSearchChannels) return [];
+      const safeLimit = Math.min(Math.max(1, limit ?? 50), 120);
+      return nativeBinding.catalogSearchChannels(query, safeLimit, Math.max(0, offset ?? 0));
+    },
+
+    catalogGetDecryptedStreamUrl: async (channelId: string): Promise<string | null> => {
+      if (!nativeBinding.catalogGetDecryptedStreamUrl) return null;
+      return nativeBinding.catalogGetDecryptedStreamUrl(channelId);
+    },
+
+    catalogGetFavorites: async (): Promise<CatalogFavoriteItem[]> => {
+      if (!nativeBinding.catalogGetFavorites) return [];
+      return nativeBinding.catalogGetFavorites();
+    },
+
+    catalogSetFavorite: async (channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean> => {
+      if (!nativeBinding.catalogSetFavorite) return false;
+      return nativeBinding.catalogSetFavorite(channelId, isFavorite, source ?? "iptv");
+    },
+
+    catalogGetRecentlyWatched: async (limit?: number): Promise<CatalogRecentlyWatchedItem[]> => {
+      if (!nativeBinding.catalogGetRecentlyWatched) return [];
+      const safeLimit = Math.min(Math.max(1, limit ?? 10), 10);
+      return nativeBinding.catalogGetRecentlyWatched(safeLimit);
+    },
+
+    catalogRecordRecentlyWatched: async (
+      channelId: string,
+      source?: "iptv" | "jiotv",
+      name?: string,
+      logo?: string | null
+    ): Promise<boolean> => {
+      if (!nativeBinding.catalogRecordRecentlyWatched) return false;
+      return nativeBinding.catalogRecordRecentlyWatched(
+        channelId,
+        source ?? "iptv",
+        name ?? channelId,
+        logo ?? null
+      );
+    },
+
+    catalogClearRecentlyWatched: async (): Promise<boolean> => {
+      if (!nativeBinding.catalogClearRecentlyWatched) return false;
+      return nativeBinding.catalogClearRecentlyWatched();
+    },
+
+    catalogGetCustomGroups: async (): Promise<CatalogCustomGroup[]> => {
+      if (!nativeBinding.catalogGetCustomGroups) return [];
+      return nativeBinding.catalogGetCustomGroups();
+    },
+
+    catalogCreateCustomGroup: async (id: string, name: string): Promise<CatalogCustomGroup> => {
+      if (!nativeBinding.catalogCreateCustomGroup) {
+        return { id, name, sortOrder: 0, createdAtMs: Date.now(), channelIds: [] };
+      }
+      return nativeBinding.catalogCreateCustomGroup(id, name);
+    },
+
+    catalogRenameCustomGroup: async (id: string, name: string): Promise<boolean> => {
+      if (!nativeBinding.catalogRenameCustomGroup) return false;
+      return nativeBinding.catalogRenameCustomGroup(id, name);
+    },
+
+    catalogDeleteCustomGroup: async (id: string): Promise<boolean> => {
+      if (!nativeBinding.catalogDeleteCustomGroup) return false;
+      return nativeBinding.catalogDeleteCustomGroup(id);
+    },
+
+    catalogAddChannelToCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogAddChannelToCustomGroup) return false;
+      return nativeBinding.catalogAddChannelToCustomGroup(groupId, channelId);
+    },
+
+    catalogRemoveChannelFromCustomGroup: async (groupId: string, channelId: string): Promise<boolean> => {
+      if (!nativeBinding.catalogRemoveChannelFromCustomGroup) return false;
+      return nativeBinding.catalogRemoveChannelFromCustomGroup(groupId, channelId);
+    },
+
+    catalogPrune: async (maxBytes?: number): Promise<number> => {
+      if (!nativeBinding.catalogPrune) return 0;
+      return nativeBinding.catalogPrune(maxBytes ?? null);
+    },
+
+    catalogGetDatabaseSize: async (): Promise<number> => {
+      if (!nativeBinding.catalogGetDatabaseSize) return 0;
+      return nativeBinding.catalogGetDatabaseSize();
+    },
+
+    getGovernorMode: async (): Promise<GovernorMode> => {
+      const mode = nativeBinding.getGovernorMode ? nativeBinding.getGovernorMode() : "enforce";
+      return (mode as GovernorMode) || "enforce";
+    },
+
+    setGovernorMode: async (mode: GovernorMode): Promise<boolean> => {
+      if (!nativeBinding.setGovernorMode) return false;
+      return nativeBinding.setGovernorMode(mode);
+    },
+
+    getPressureTier: async (): Promise<PressureTier> => {
+      const tier = nativeBinding.getPressureTier ? nativeBinding.getPressureTier() : "normal";
+      return (tier as PressureTier) || "normal";
+    },
+
+    getDiagnostics: async (): Promise<TvMemoryDiagnostics> => {
+      if (!nativeBinding.getDiagnostics) {
+        return {
+          events: [],
+          governorMode: "enforce",
+          activePressureTier: "normal",
+          registeredTrimmers: [],
+        };
+      }
+      const raw = nativeBinding.getDiagnostics();
+      return {
+        events: raw.events || [],
+        governorMode: (raw.governorMode as GovernorMode) || "enforce",
+        activePressureTier: (raw.activePressureTier as PressureTier) || "normal",
+        registeredTrimmers: raw.registeredTrimmers || [],
+      };
+    },
+
+    clearDiagnostics: async (): Promise<boolean> => {
+      if (!nativeBinding.clearDiagnostics) return false;
+      return nativeBinding.clearDiagnostics();
+    },
+
+    getProcessMemoryStats: async (): Promise<ProcessMemoryStats> => {
+      if (!nativeBinding.getProcessMemoryStats) {
+        return {
+          processPssBytes: 0,
+          anonSwapBytes: 0,
+          graphicsBytes: 0,
+          catalogDbBytes: 0,
+          jioDbBytes: 0,
+          glideDiskBytes: 0,
+          asyncStorageBytes: 0,
+          activePressureTier: "normal",
+          governorMode: "enforce",
+        };
+      }
+      return nativeBinding.getProcessMemoryStats();
+    },
+
+    purgeAllCaches: async (): Promise<PurgeResult> => {
+      if (!nativeBinding.purgeAllCaches) {
+        return { cleared: false, bytesFreed: 0 };
+      }
+      return nativeBinding.purgeAllCaches();
+    },
+  };
+}
+
+export const tvMemory: TvMemoryAdapter = createTvMemoryAdapter();
+export default tvMemory;

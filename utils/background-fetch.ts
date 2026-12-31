@@ -89,10 +89,11 @@ export async function checkForUpdatesIfNeeded(): Promise<boolean> {
 
 export async function performUpdate(): Promise<boolean> {
   try {
-    if (usePlaylistStore.persist?.hasHydrated?.() === false) {
+    const state = usePlaylistStore.getState();
+    if (!state.diskCacheHydrated || usePlaylistStore.persist?.hasHydrated?.() === false) {
       return false;
     }
-    const { fetchPlaylists, loading, isBackgroundSyncing } = usePlaylistStore.getState();
+    const { fetchPlaylists, loading, isBackgroundSyncing } = state;
     if (loading || isBackgroundSyncing) {
       return false;
     }

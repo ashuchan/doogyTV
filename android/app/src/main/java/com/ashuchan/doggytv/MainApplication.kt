@@ -54,4 +54,14 @@ class MainApplication : Application(), ReactApplication {
     super.onConfigurationChanged(newConfig)
     ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)
   }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    com.ashuchan.tvmemory.TvMemoryGovernor.onTrimMemory(this, level)
+  }
+
+  override fun onLowMemory() {
+    super.onLowMemory()
+    com.ashuchan.tvmemory.TvMemoryGovernor.onLowMemory(this)
+  }
 }

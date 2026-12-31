@@ -107,8 +107,8 @@ function CategoryListInner({
         showsHorizontalScrollIndicator={false}
         initialNumToRender={5}
         maxToRenderPerBatch={5}
-        windowSize={3}
-        removeClippedSubviews={Platform.OS === "android"}
+        windowSize={5}
+        removeClippedSubviews={false}
         getItemLayout={(_data, index) => ({
           length: itemStep,
           offset: itemStep * index,

@@ -1,6 +1,9 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "kotlin-kapt"
 apply plugin: "com.facebook.react"
+
+project.ext.excludeAppGlideModule = true
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
@@ -124,6 +127,7 @@ android {
         }
     }
     androidResources {
+        noCompress += ["bundle"]
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
 }
@@ -149,6 +153,7 @@ android {
 }
 
 dependencies {
+    kapt "com.github.bumptech.glide:compiler:4.16.0"
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
