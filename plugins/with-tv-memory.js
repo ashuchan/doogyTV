@@ -105,22 +105,26 @@ function applyHermesMmapPackaging(appBuildGradle) {
 }
 
 function applyMainApplicationHooks(content) {
-  if (content.includes("TvMemoryRegistry.onTrimMemory")) {
+  if (content.includes("TvMemoryGovernor.onTrimMemory")) {
     return content;
   }
   const hooks = `
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    com.ashuchan.tvmemory.TvMemoryRegistry.onTrimMemory(level)
-    com.ashuchan.tvmemory.TvMemoryRegistry.performLazyGlideTrim(this, level)
+    com.ashuchan.tvmemory.TvMemoryGovernor.onTrimMemory(this, level)
   }
 
   override fun onLowMemory() {
     super.onLowMemory()
-    com.ashuchan.tvmemory.TvMemoryRegistry.onLowMemory()
-    com.ashuchan.tvmemory.TvMemoryRegistry.performLazyGlideTrim(this, android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    com.ashuchan.tvmemory.TvMemoryGovernor.onLowMemory(this)
   }
 `;
+  if (content.includes("TvMemoryRegistry.onTrimMemory")) {
+    return content.replace(
+      /override fun onTrimMemory[\s\S]*?override fun onLowMemory[\s\S]*?\n  \}/m,
+      hooks.trim()
+    );
+  }
   return content.replace(
     /override fun onConfigurationChanged\(newConfig: Configuration\) \{[\s\S]*?\n  \}/,
     `$&${hooks}`

@@ -85,9 +85,8 @@ dependencies {
   }
 }`;
     const modified = applyMainApplicationHooks(base);
-    expect(modified).toContain("TvMemoryRegistry.onTrimMemory(level)");
-    expect(modified).toContain("TvMemoryRegistry.onLowMemory()");
-    expect(modified).toContain("TvMemoryRegistry.performLazyGlideTrim");
+    expect(modified).toContain("TvMemoryGovernor.onTrimMemory(this, level)");
+    expect(modified).toContain("TvMemoryGovernor.onLowMemory(this)");
 
     const twice = applyMainApplicationHooks(modified);
     expect(twice).toBe(modified);
@@ -179,7 +178,7 @@ dependencies {
         modResults: { contents: "override fun onConfigurationChanged(newConfig: Configuration) {\n  }\n" },
         modRequest: { projectRoot: tmp },
       });
-      expect(maRes.modResults.contents).toContain("TvMemoryRegistry.onTrimMemory(level)");
+      expect(maRes.modResults.contents).toContain("TvMemoryGovernor.onTrimMemory(this, level)");
 
       // Execute dangerous mod
       await cfg.mods.android.dangerous({

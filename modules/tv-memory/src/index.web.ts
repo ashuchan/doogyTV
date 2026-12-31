@@ -8,10 +8,16 @@ import type {
   CatalogPlaylist,
   CatalogRecentlyWatchedItem,
   CatalogSyncResult,
+  GovernorMode,
   MemoryBudget,
   MemoryTrimLevel,
+  PressureTier,
+  ProcessMemoryStats,
+  PurgeResult,
   TvMemoryAdapter,
   TvMemoryCapabilities,
+  TvMemoryDiagnostics,
+  TvMemoryEventLog,
   TvMemoryStatus,
 } from "./types";
 
@@ -53,6 +59,8 @@ export class WebCatalogState {
   favorites = new Map<string, CatalogFavoriteItem>();
   recentlyWatched: CatalogRecentlyWatchedItem[] = []; // capped to 10
   customGroups = new Map<string, CatalogCustomGroup>();
+  governorMode: GovernorMode = "enforce";
+  events: TvMemoryEventLog[] = [];
 }
 
 export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAdapter {
@@ -492,6 +500,72 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
 
     catalogPrune: async (): Promise<number> => 0,
     catalogGetDatabaseSize: async (): Promise<number> => 0,
+
+    getGovernorMode: async (): Promise<GovernorMode> => state.governorMode,
+    setGovernorMode: async (mode: GovernorMode): Promise<boolean> => {
+      state.governorMode = mode;
+      state.events.unshift({
+        timestampMs: Date.now(),
+        eventType: "MODE_CHANGE",
+        source: "USER",
+        level: 0,
+        governorMode: mode,
+        pressureTier: "normal",
+        availableMemBytes: Math.round(capabilities.totalMemBytes * 0.5),
+        totalMemBytes: capabilities.totalMemBytes,
+        lowMemory: false,
+        actionSummary: `Governor mode changed to ${mode} (web)`,
+      });
+      if (state.events.length > 200) state.events.pop();
+      return true;
+    },
+    getPressureTier: async (): Promise<PressureTier> => "normal",
+    getDiagnostics: async (): Promise<TvMemoryDiagnostics> => ({
+      events: [...state.events],
+      governorMode: state.governorMode,
+      activePressureTier: "normal",
+      registeredTrimmers: ["WebCatalog", "WebGlide"],
+    }),
+    clearDiagnostics: async (): Promise<boolean> => {
+      state.events = [];
+      return true;
+    },
+    getProcessMemoryStats: async (): Promise<ProcessMemoryStats> => {
+      let jsHeapBytes = 120 * 1024 * 1024;
+      if (typeof window !== "undefined" && (window.performance as any)?.memory) {
+        jsHeapBytes = (window.performance as any).memory.usedJSHeapSize || jsHeapBytes;
+      }
+      return {
+        processPssBytes: jsHeapBytes,
+        anonSwapBytes: Math.round(jsHeapBytes * 0.6),
+        graphicsBytes: 20 * 1024 * 1024,
+        catalogDbBytes: state.channels.size * 1024 * 20,
+        jioDbBytes: 0,
+        glideDiskBytes: 15 * 1024 * 1024,
+        asyncStorageBytes: 8 * 1024,
+        activePressureTier: "normal",
+        governorMode: state.governorMode,
+      };
+    },
+    purgeAllCaches: async (): Promise<PurgeResult> => {
+      state.events.unshift({
+        timestampMs: Date.now(),
+        eventType: "PURGE_ALL",
+        source: "USER",
+        level: 0,
+        governorMode: state.governorMode,
+        pressureTier: "normal",
+        availableMemBytes: Math.round(capabilities.totalMemBytes * 0.5),
+        totalMemBytes: capabilities.totalMemBytes,
+        lowMemory: false,
+        actionSummary: "Purged web caches (freed 0 bytes, reset to NORMAL)",
+      });
+      if (state.events.length > 200) state.events.pop();
+      return {
+        cleared: true,
+        bytesFreed: 0,
+      };
+    },
   };
 }
 

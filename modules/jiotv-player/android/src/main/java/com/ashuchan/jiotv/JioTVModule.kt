@@ -1,8 +1,10 @@
 package com.ashuchan.jiotv
 
+import android.content.ComponentCallbacks2
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.util.UnstableApi
+import com.ashuchan.tvmemory.TvMemoryRegistry
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -102,7 +104,65 @@ class JioTVModule : Module() {
         coordinator = createdCoord
         createdCoord
       }
-      RuntimeDeps(v, db, api, coord)
+      val deps = RuntimeDeps(v, db, api, coord)
+      registerTrimmersOnce()
+      deps
+    }
+  }
+
+  @Volatile private var trimmersRegistered = false
+
+  private fun registerTrimmersOnce() {
+    if (trimmersRegistered) return
+    synchronized(initLock) {
+      if (trimmersRegistered) return
+      trimmersRegistered = true
+
+      TvMemoryRegistry.registerTrimmer(object : TvMemoryRegistry.MemoryTrimmer {
+        override val name: String = "JioTVCacheDb"
+        override val threadPolicy: TvMemoryRegistry.ThreadPolicy = TvMemoryRegistry.ThreadPolicy.IO
+        override fun onTrim(level: Int) {
+          val db = cacheDb ?: return
+          if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            db.pruneAndEnforceSizeCap()
+          }
+        }
+        override fun onLowMemory() {
+          val db = cacheDb ?: return
+          db.pruneAndEnforceSizeCap()
+        }
+      })
+
+      TvMemoryRegistry.registerTrimmer(object : TvMemoryRegistry.MemoryTrimmer {
+        override val name: String = "SingleFlightTokenCoordinator"
+        override val threadPolicy: TvMemoryRegistry.ThreadPolicy = TvMemoryRegistry.ThreadPolicy.IO
+        override fun onTrim(level: Int) {
+          val c = coordinator ?: return
+          if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+              level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            c.trimCaches(critical = true)
+          } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            c.trimCaches(critical = false)
+          }
+        }
+        override fun onLowMemory() {
+          val c = coordinator ?: return
+          c.trimCaches(critical = true)
+        }
+      })
+
+      TvMemoryRegistry.registerTrimmer(object : TvMemoryRegistry.MemoryTrimmer {
+        override val name: String = "JioTVPreview"
+        override val threadPolicy: TvMemoryRegistry.ThreadPolicy = TvMemoryRegistry.ThreadPolicy.MAIN
+        override fun onTrim(level: Int) {
+          if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            JioTVPlaybackController.stopPreviewPlayback()
+          }
+        }
+        override fun onLowMemory() {
+          JioTVPlaybackController.stopPreviewPlayback()
+        }
+      })
     }
   }
 
@@ -348,6 +408,10 @@ class JioTVModule : Module() {
       JioTVPlaybackController.setKeepScreenOn(appContext.currentActivity, false)
       JioTVPlaybackController.releaseAll()
       synchronized(initLock) {
+        TvMemoryRegistry.unregisterTrimmerByName("JioTVCacheDb")
+        TvMemoryRegistry.unregisterTrimmerByName("SingleFlightTokenCoordinator")
+        TvMemoryRegistry.unregisterTrimmerByName("JioTVPreview")
+        trimmersRegistered = false
         coordinator?.clearAllStreams()
         cacheDb?.close()
         cacheDb = null

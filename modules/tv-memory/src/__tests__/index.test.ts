@@ -60,6 +60,22 @@ describe("modules/tv-memory native adapter", () => {
 
     expect(await adapter.catalogPrune()).toBe(0);
     expect(await adapter.catalogGetDatabaseSize()).toBe(0);
+
+    // Fallback Stage 2C Governor & Diagnostics methods
+    expect(await adapter.getGovernorMode()).toBe("enforce");
+    expect(await adapter.setGovernorMode("observe")).toBe(false);
+    expect(await adapter.getPressureTier()).toBe("normal");
+    expect(await adapter.getDiagnostics()).toEqual({
+      events: [],
+      governorMode: "enforce",
+      activePressureTier: "normal",
+      registeredTrimmers: [],
+    });
+    expect(await adapter.clearDiagnostics()).toBe(false);
+    const fallbackStats = await adapter.getProcessMemoryStats();
+    expect(fallbackStats.activePressureTier).toBe("normal");
+    expect(fallbackStats.governorMode).toBe("enforce");
+    expect(await adapter.purgeAllCaches()).toEqual({ cleared: true, bytesFreed: 0 });
   });
 
   it("delegates to native binding when available", async () => {
@@ -146,6 +162,24 @@ describe("modules/tv-memory native adapter", () => {
       catalogRemoveChannelFromCustomGroup: jest.fn().mockReturnValue(true),
       catalogPrune: jest.fn().mockReturnValue(2),
       catalogGetDatabaseSize: jest.fn().mockReturnValue(1048576),
+
+      getGovernorMode: jest.fn().mockReturnValue("enforce"),
+      setGovernorMode: jest.fn().mockReturnValue(true),
+      getPressureTier: jest.fn().mockReturnValue("normal"),
+      getDiagnostics: jest.fn().mockReturnValue({ events: [], counters: {} }),
+      clearDiagnostics: jest.fn().mockReturnValue(true),
+      getProcessMemoryStats: jest.fn().mockReturnValue({
+        processPssBytes: 200 * 1024 * 1024,
+        anonSwapBytes: 100 * 1024 * 1024,
+        graphicsBytes: 30 * 1024 * 1024,
+        catalogDbBytes: 5 * 1024 * 1024,
+        jioDbBytes: 10 * 1024 * 1024,
+        glideDiskBytes: 15 * 1024 * 1024,
+        asyncStorageBytes: 100 * 1024,
+        activePressureTier: "normal",
+        governorMode: "enforce",
+      }),
+      purgeAllCaches: jest.fn().mockResolvedValue({ cleared: true, bytesFreed: 1048576 }),
     };
 
     const adapter = createTvMemoryAdapter(mockBinding);
@@ -205,5 +239,23 @@ describe("modules/tv-memory native adapter", () => {
 
     expect(await adapter.catalogPrune(500000)).toBe(2);
     expect(await adapter.catalogGetDatabaseSize()).toBe(1048576);
+
+    // Stage 2C Governor & Diagnostics assertions
+    expect(await adapter.getGovernorMode()).toBe("enforce");
+    expect(await adapter.setGovernorMode("observe")).toBe(true);
+    expect(mockBinding.setGovernorMode).toHaveBeenCalledWith("observe");
+    expect(await adapter.getPressureTier()).toBe("normal");
+    expect(await adapter.getDiagnostics()).toEqual({
+      events: [],
+      governorMode: "enforce",
+      activePressureTier: "normal",
+      registeredTrimmers: [],
+    });
+    expect(await adapter.clearDiagnostics()).toBe(true);
+    expect(mockBinding.clearDiagnostics).toHaveBeenCalled();
+    const stats = await adapter.getProcessMemoryStats();
+    expect(stats.processPssBytes).toBe(200 * 1024 * 1024);
+    expect(stats.activePressureTier).toBe("normal");
+    expect(await adapter.purgeAllCaches()).toEqual({ cleared: true, bytesFreed: 1048576 });
   });
 });

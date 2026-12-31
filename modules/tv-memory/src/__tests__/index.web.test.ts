@@ -157,4 +157,26 @@ describe("modules/tv-memory web adapter", () => {
     expect(await adapter.catalogPrune()).toBe(0);
     expect(await adapter.catalogGetDatabaseSize()).toBe(0);
   });
+
+  it("supports Stage 2C governor mode, pressure tier, diagnostics ring and cache purging on web", async () => {
+    const adapter = createTvMemoryAdapter();
+    expect(await adapter.getGovernorMode()).toBe("enforce");
+    expect(await adapter.setGovernorMode("observe")).toBe(true);
+    expect(await adapter.getGovernorMode()).toBe("observe");
+    expect(await adapter.getPressureTier()).toBe("normal");
+
+    const diag = await adapter.getDiagnostics();
+    expect(diag.events.length).toBeGreaterThanOrEqual(1);
+    expect(diag.events[0].actionSummary).toContain("Governor mode changed to observe");
+
+    expect(await adapter.clearDiagnostics()).toBe(true);
+    expect((await adapter.getDiagnostics()).events.length).toBe(0);
+
+    const stats = await adapter.getProcessMemoryStats();
+    expect(stats.governorMode).toBe("observe");
+    expect(stats.activePressureTier).toBe("normal");
+
+    const purge = await adapter.purgeAllCaches();
+    expect(purge.cleared).toBe(true);
+  });
 });
