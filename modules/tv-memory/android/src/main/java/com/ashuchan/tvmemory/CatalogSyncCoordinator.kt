@@ -114,10 +114,14 @@ class CatalogSyncCoordinator(
         val newEtag = sanitizeEtag(response.getHeader("ETag"))
         db.clearStaging(playlistId)
         var totalParsed = 0
+        val discoveredEpgUrls = mutableListOf<String>()
 
         InputStreamReader(response.stream, Charsets.UTF_8).use { reader ->
           M3uStreamParser.parseStream(
             reader = reader,
+            onHeader = { header ->
+              discoveredEpgUrls.addAll(header.epgUrls)
+            },
             onBatch = { batch, _ ->
               if (batch.isNotEmpty()) {
                 db.insertStagingChannels(playlistId, batch, vault)
@@ -138,6 +142,7 @@ class CatalogSyncCoordinator(
 
         val swapped = db.swapStagingChannels(playlistId, newEtag, minChannels = 1)
         if (swapped) {
+          autoDiscoverEpgSources(playlistId, playlistName, discoveredEpgUrls)
           mapOf(
             "status" to "synced",
             "channelCount" to totalParsed,
@@ -188,10 +193,14 @@ class CatalogSyncCoordinator(
 
     db.clearStaging(playlistId)
     var totalParsed = 0
+    val discoveredEpgUrls = mutableListOf<String>()
 
     StringReader(content).use { reader ->
       M3uStreamParser.parseStream(
         reader = reader,
+        onHeader = { header ->
+          discoveredEpgUrls.addAll(header.epgUrls)
+        },
         onBatch = { batch, _ ->
           if (batch.isNotEmpty()) {
             db.insertStagingChannels(playlistId, batch, vault)
@@ -212,6 +221,7 @@ class CatalogSyncCoordinator(
 
     val swapped = db.swapStagingChannels(playlistId, null, minChannels = 1)
     if (swapped) {
+      autoDiscoverEpgSources(playlistId, playlistName, discoveredEpgUrls)
       mapOf(
         "status" to "synced",
         "channelCount" to totalParsed,
@@ -223,6 +233,57 @@ class CatalogSyncCoordinator(
         "channelCount" to 0,
         "error" to "Failed to swap staging channels"
       )
+    }
+  }
+
+  private fun autoDiscoverEpgSources(
+    playlistId: String,
+    playlistName: String,
+    epgUrls: List<String>
+  ) {
+    if (epgUrls.isEmpty()) return
+
+    if (vault.isMemoryOnly) {
+      TvMemoryGovernor.recordSubsystemEvent(
+        context = context,
+        eventType = GovernorEventType.VAULT_FALLBACK,
+        source = GovernorEventSource.IPTV_EPG,
+        level = 0,
+        summary = "Skipping auto-discovered EPG source persistence: vault is memory-only"
+      )
+      return
+    }
+
+    try {
+      val currentTotalCount = db.getEpgSourceCount()
+      var added = 0
+      for (rawUrl in epgUrls.take(3)) {
+        if (currentTotalCount + added >= 15) break
+        val normalizedUrl = rawUrl.trim()
+        val sourceId = CatalogHashUtils.sha256Hex("pl:$playlistId|$normalizedUrl").take(24)
+
+        val existing = db.getEpgSource(sourceId)
+        val urlEnc = vault.encryptEpgSourceUrl(normalizedUrl, sourceId, context)
+        val urlDisplay = CatalogUrlVault.maskUrlForDisplay(normalizedUrl)
+
+        db.upsertEpgSource(
+          id = sourceId,
+          name = existing?.get("name") as? String ?: "EPG ($playlistName)",
+          urlEnc = urlEnc,
+          urlDisplay = urlDisplay,
+          origin = "playlist",
+          playlistId = playlistId,
+          allowLan = false,
+          priority = (existing?.get("priority") as? Number)?.toInt() ?: 100,
+          enabled = (existing?.get("enabled") as? Boolean) ?: true,
+          preserveUserSettings = (existing != null)
+        )
+        if (existing == null) {
+          added++
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to auto-discover EPG sources for playlist $playlistId: ${e.message}")
     }
   }
 

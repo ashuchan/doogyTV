@@ -183,6 +183,8 @@ export interface CatalogChannelSummary {
   tvgId?: string | null;
   channelNumber?: number | null;
   sortOrder: number;
+  tvgName?: string | null;
+  tvgShiftMin?: number | null;
 }
 
 export interface CatalogPage<T> {
@@ -211,6 +213,8 @@ export interface CatalogFavoriteItem {
   tvgId?: string | null;
   channelNumber?: number | null;
   sortOrder?: number;
+  tvgName?: string | null;
+  tvgShiftMin?: number | null;
 }
 
 export interface CatalogRecentlyWatchedItem {
