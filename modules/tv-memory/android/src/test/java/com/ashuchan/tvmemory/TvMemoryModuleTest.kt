@@ -99,9 +99,11 @@ class TvMemoryModuleTest {
     assertNotNull(budget["processPss"])
     assertNotNull(budget["glideRam"])
     assertNotNull(budget["flatList"])
+    assertNotNull(budget["iptvEpgSqlite"])
 
     val nullBudget = module.getBudgetMap(null)
     assertNotNull(nullBudget["performanceTargets"])
+    assertNotNull(nullBudget["iptvEpgSqlite"])
   }
 
   @Test

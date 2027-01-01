@@ -369,7 +369,6 @@ class CatalogCacheDb(
   ) {
     val now = clockMs()
     val cv = ContentValues(7).apply {
-      put("id", id)
       put("name", name)
       put("url_enc", urlEnc)
       put("etag", etag)
@@ -377,7 +376,18 @@ class CatalogCacheDb(
       put("last_synced_ms", now)
       put("last_accessed_ms", now)
     }
-    writableDatabase.insertWithOnConflict("playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      val updated = db.update("playlists", cv, "id = ?", arrayOf(id))
+      if (updated == 0) {
+        cv.put("id", id)
+        db.insert("playlists", null, cv)
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   fun getPlaylists(): List<Map<String, Any?>> {
@@ -441,9 +451,7 @@ class CatalogCacheDb(
       db.endTransaction()
     }
     if (count > 0) {
-      try {
-        db.execSQL("PRAGMA incremental_vacuum(20)")
-      } catch (_: Throwable) {}
+      execPragmaQuery(db, "PRAGMA incremental_vacuum(20)")
     }
     return count > 0
   }
@@ -540,11 +548,7 @@ class CatalogCacheDb(
     }
 
     // Incremental vacuum after swap
-    try {
-      db.execSQL("PRAGMA incremental_vacuum(20)")
-    } catch (_: Throwable) {
-      // Ignore vacuum errors
-    }
+    execPragmaQuery(db, "PRAGMA incremental_vacuum(20)")
     return true
   }
 
@@ -1048,13 +1052,69 @@ class CatalogCacheDb(
 
   // --- Pruning, Memory Trim & Diagnostics ---
 
-  fun getDatabaseSize(): Long = if (dbFile.exists()) dbFile.length() else 0L
+  fun execPragmaQuery(db: SQLiteDatabase, sql: String): Long {
+    return try {
+      db.rawQuery(sql, null).use { cursor ->
+        if (cursor.moveToFirst() && cursor.columnCount > 0 && !cursor.isNull(0)) {
+          cursor.getLong(0)
+        } else {
+          0L
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "execPragmaQuery failed: $sql - ${e.message}")
+      0L
+    }
+  }
+
+  fun execPragmaQuery(sql: String): Long = execPragmaQuery(writableDatabase, sql)
+
+  fun getDatabaseSize(): Long {
+    if (!dbFile.exists()) return 0L
+    var size = dbFile.length()
+    val wal = File(dbFile.path + "-wal")
+    if (wal.exists()) size += wal.length()
+    val shm = File(dbFile.path + "-shm")
+    if (shm.exists()) size += shm.length()
+    return size
+  }
+
+  fun vacuumAndCheckpointCache() {
+    val db = writableDatabase
+    // 1. Clear staging channels
+    try {
+      db.delete("channels_staging", null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to clear channels_staging: ${e.message}")
+    }
+
+    // 2. Monotonic freelist drain loop
+    var prevFreelist = execPragmaQuery(db, "PRAGMA freelist_count")
+    var chunks = 0
+    while (prevFreelist > 0L && chunks < 64) {
+      execPragmaQuery(db, "PRAGMA incremental_vacuum(512)")
+      chunks++
+      val nextFreelist = execPragmaQuery(db, "PRAGMA freelist_count")
+      // Monotonic guard: if freelist didn't strictly decrease, stop immediately
+      if (nextFreelist >= prevFreelist || nextFreelist <= 0L) {
+        break
+      }
+      prevFreelist = nextFreelist
+    }
+
+    // 3. Truncate checkpoint to reset WAL size
+    execPragmaQuery(db, "PRAGMA wal_checkpoint(TRUNCATE)")
+  }
 
   fun pruneAndEnforceSizeCap(hardCapBytes: Long = DEFAULT_HARD_CAP_BYTES): Int {
+    if (hardCapBytes <= 0L) {
+      Log.w(TAG, "pruneAndEnforceSizeCap called with non-positive hardCapBytes=$hardCapBytes; returning 0")
+      return 0
+    }
     val db = writableDatabase
     var deleted = 0
 
-    if (dbFile.exists() && dbFile.length() > hardCapBytes) {
+    if (getDatabaseSize() > hardCapBytes) {
       // Find oldest accessed playlists to delete
       val candidateIds = ArrayList<String>()
       db.rawQuery(
@@ -1067,24 +1127,16 @@ class CatalogCacheDb(
       }
 
       for (plId in candidateIds) {
-        if (dbFile.length() <= hardCapBytes) break
+        if (getDatabaseSize() <= hardCapBytes) break
         if (deletePlaylist(plId)) {
           deleted++
+          vacuumAndCheckpointCache()
         }
-        try {
-          db.execSQL("PRAGMA incremental_vacuum(64)")
-        } catch (_: Throwable) {
-          // Ignore vacuum errors
-        }
-        if (dbFile.length() <= hardCapBytes) break
+        if (getDatabaseSize() <= hardCapBytes) break
       }
     }
 
-    try {
-      db.execSQL("PRAGMA incremental_vacuum(64)")
-    } catch (_: Throwable) {
-      // Ignore vacuum errors
-    }
+    vacuumAndCheckpointCache()
     return deleted
   }
 

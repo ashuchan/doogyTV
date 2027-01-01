@@ -308,10 +308,91 @@ class CatalogCacheDbTest {
     assertEquals(0, deletedNone)
     assertEquals(2, db.getPlaylists().size)
 
-    // With 0 byte cap, it deletes oldest playlists to trim
-    val deleted = db.pruneAndEnforceSizeCap(hardCapBytes = 0L)
+    // With non-positive cap (0L or negative), it rejects and preserves playlists
+    val deletedZero = db.pruneAndEnforceSizeCap(hardCapBytes = 0L)
+    assertEquals(0, deletedZero)
+    assertEquals(2, db.getPlaylists().size)
+
+    val deletedNegative = db.pruneAndEnforceSizeCap(hardCapBytes = -100L)
+    assertEquals(0, deletedNegative)
+    assertEquals(2, db.getPlaylists().size)
+
+    // With small positive cap (1 byte), it prunes oldest playlists to trim
+    val deleted = db.pruneAndEnforceSizeCap(hardCapBytes = 1L)
     assertTrue(deleted > 0)
-    assertEquals(0, db.getPlaylists().size)
+    assertTrue(db.getPlaylists().size < 2)
+  }
+
+  @Test
+  fun testUpsertPlaylistPreservesChannelsAcrossUpdates() {
+    val plId = "pl-non-cascade"
+    db.upsertPlaylist(plId, "Original Name", vault.encryptPlaylistUrl("https://ex.com/pl.m3u", plId))
+
+    val channels = listOf(
+      ParsedChannel("ch-persist-1", "Channel 1", "ch 1", "News", "news", null, "https://ex.com/1", null, null, 1),
+      ParsedChannel("ch-persist-2", "Channel 2", "ch 2", "Sports", "sports", null, "https://ex.com/2", null, null, 2)
+    )
+    db.insertStagingChannels(plId, channels, vault)
+    val swapped = db.swapStagingChannels(plId, "etag-1", 2)
+    assertTrue(swapped)
+
+    // Verify channels are present
+    val pageBefore = db.getChannelsPaged(playlistId = plId)
+    assertEquals(2, (pageBefore["channels"] as List<*>).size)
+
+    // Call upsertPlaylist again with updated name/etag (simulating 304 or metadata refresh)
+    db.upsertPlaylist(plId, "Updated Name", vault.encryptPlaylistUrl("https://ex.com/pl.m3u", plId), "etag-2", 2)
+
+    // Channels MUST remain completely intact (no ON DELETE CASCADE wipe)
+    val pageAfter = db.getChannelsPaged(playlistId = plId)
+    assertEquals(2, (pageAfter["channels"] as List<*>).size)
+    val pl = db.getPlaylist(plId)
+    assertNotNull(pl)
+    assertEquals("Updated Name", pl!!["name"])
+    assertEquals("etag-2", pl["etag"])
+  }
+
+  @Test
+  fun testVacuumAndCheckpointCachePreservesDurableData() {
+    val plId = "pl-vacuum-test"
+    db.upsertPlaylist(plId, "Vacuum Test", vault.encryptPlaylistUrl("https://ex.com/v.m3u", plId))
+
+    val channels = listOf(
+      ParsedChannel("ch-v-1", "V1", "v1", "News", "news", null, "https://ex.com/v1", null, null, 1)
+    )
+    db.insertStagingChannels(plId, channels, vault)
+    db.swapStagingChannels(plId, "etag-v", 1)
+
+    // Insert extra staging data that should be cleared by vacuumAndCheckpointCache
+    db.insertStagingChannels(plId, listOf(
+      ParsedChannel("ch-stage-temp", "Temp", "temp", "Temp", "temp", null, "https://ex.com/t", null, null, 99)
+    ), vault)
+
+    // Run vacuumAndCheckpointCache
+    db.vacuumAndCheckpointCache()
+
+    // Durable channel and playlist remain
+    val pl = db.getPlaylist(plId)
+    assertNotNull(pl)
+    val page = db.getChannelsPaged(playlistId = plId)
+    assertEquals(1, (page["channels"] as List<*>).size)
+  }
+
+  @Test
+  fun testDatabaseSizeIncludesWalAndShm() {
+    db.writableDatabase
+    val baseSize = db.getDatabaseSize()
+    assertTrue(baseSize > 0L)
+
+    // Create a mock wal file next to db
+    val walFile = File(db.dbFile.path + "-wal")
+    val initialWalSize = if (walFile.exists()) walFile.length() else 0L
+    walFile.writeBytes(ByteArray(2048) { 0x5A })
+
+    val sizeWithWal = db.getDatabaseSize()
+    assertTrue(sizeWithWal >= baseSize + 2048 - initialWalSize)
+
+    if (walFile.exists()) walFile.delete()
   }
 
   @Test

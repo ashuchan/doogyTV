@@ -88,6 +88,7 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         glideDiskCache: budgetConfig.subsystems.glideDiskCache[tier],
         iptvSqliteCatalog: budgetConfig.subsystems.iptvSqliteCatalog[tier],
         jiotvSqliteCatalog: budgetConfig.subsystems.jiotvSqliteCatalog[tier],
+        iptvEpgSqlite: budgetConfig.subsystems.iptvEpgSqlite[tier],
         asyncStorage: budgetConfig.subsystems.asyncStorage[tier],
         tokenCoordinator: budgetConfig.subsystems.tokenCoordinator[tier],
         jioTvMedia3Buffer: budgetConfig.subsystems.jioTvMedia3Buffer[tier],

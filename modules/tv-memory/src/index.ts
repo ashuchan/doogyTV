@@ -61,6 +61,7 @@ export function createTvMemoryAdapter(
         glideDiskCache: budgetConfig.subsystems.glideDiskCache[fallbackTier],
         iptvSqliteCatalog: budgetConfig.subsystems.iptvSqliteCatalog[fallbackTier],
         jiotvSqliteCatalog: budgetConfig.subsystems.jiotvSqliteCatalog[fallbackTier],
+        iptvEpgSqlite: budgetConfig.subsystems.iptvEpgSqlite[fallbackTier],
         asyncStorage: budgetConfig.subsystems.asyncStorage[fallbackTier],
         tokenCoordinator: budgetConfig.subsystems.tokenCoordinator[fallbackTier],
         jioTvMedia3Buffer: budgetConfig.subsystems.jioTvMedia3Buffer[fallbackTier],
