@@ -470,6 +470,14 @@ class TvMemoryModule : Module() {
         "maxMb" to budget.jiotvSqliteCatalog.maxMb,
         "epgRetentionHours" to budget.jiotvSqliteCatalog.epgRetentionHours
       ),
+      "iptvEpgSqlite" to mapOf(
+        "maxMb" to budget.iptvEpgSqlite.maxMb,
+        "retentionPastHours" to budget.iptvEpgSqlite.retentionPastHours,
+        "retentionFutureHours" to budget.iptvEpgSqlite.retentionFutureHours,
+        "maxCompressedMb" to budget.iptvEpgSqlite.maxCompressedMb,
+        "maxDecompressedMb" to budget.iptvEpgSqlite.maxDecompressedMb,
+        "maxProgramsPerSync" to budget.iptvEpgSqlite.maxProgramsPerSync
+      ),
       "asyncStorage" to mapOf(
         "maxKb" to budget.asyncStorage.maxKb,
         "maxBytes" to budget.asyncStorage.maxBytes
@@ -622,7 +630,7 @@ class TvMemoryModule : Module() {
       val db = dbInstance
       if (db != null) {
         val initialSize = db.getDatabaseSize()
-        db.pruneAndEnforceSizeCap(0L)
+        db.vacuumAndCheckpointCache()
         val finalSize = db.getDatabaseSize()
         bytesFreed += (initialSize - finalSize).coerceAtLeast(0L)
       }

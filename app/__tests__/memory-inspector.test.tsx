@@ -66,6 +66,14 @@ describe("MemoryInspectorScreen", () => {
       glideDiskCache: { maxMb: 40, directory: "image_manager_disk_cache" },
       iptvSqliteCatalog: { maxMb: 15, autoVacuum: "INCREMENTAL", walMode: true },
       jiotvSqliteCatalog: { maxMb: 25, epgRetentionHours: 24 },
+      iptvEpgSqlite: {
+        maxMb: 12,
+        retentionPastHours: 2,
+        retentionFutureHours: 24,
+        maxCompressedMb: 12,
+        maxDecompressedMb: 64,
+        maxProgramsPerSync: 25000,
+      },
       asyncStorage: { maxKb: 512, maxBytes: 524288 },
       tokenCoordinator: { maxEntries: 64 },
       jioTvMedia3Buffer: {

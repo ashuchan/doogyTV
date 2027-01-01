@@ -38,6 +38,15 @@ export interface JioTvSqliteCatalogBudget {
   epgRetentionHours: number;
 }
 
+export interface IptvEpgSqliteBudget {
+  maxMb: number;
+  retentionPastHours: number;
+  retentionFutureHours: number;
+  maxCompressedMb: number;
+  maxDecompressedMb: number;
+  maxProgramsPerSync: number;
+}
+
 export interface AsyncStorageBudget {
   maxKb: number;
   maxBytes: number;
@@ -86,6 +95,7 @@ export interface MemoryBudget {
   glideDiskCache: GlideDiskCacheBudget;
   iptvSqliteCatalog: IptvSqliteCatalogBudget;
   jiotvSqliteCatalog: JioTvSqliteCatalogBudget;
+  iptvEpgSqlite: IptvEpgSqliteBudget;
   asyncStorage: AsyncStorageBudget;
   tokenCoordinator: TokenCoordinatorBudget;
   jioTvMedia3Buffer: JioTvMedia3BufferBudget;

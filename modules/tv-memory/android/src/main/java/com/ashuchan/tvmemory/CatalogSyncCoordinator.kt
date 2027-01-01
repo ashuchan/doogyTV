@@ -17,8 +17,30 @@ class CatalogSyncCoordinator(
   private val context: Context,
   val db: CatalogCacheDb,
   val vault: CatalogUrlVault,
-  private val urlConnectionFactory: (URL) -> HttpURLConnection = { (it.openConnection() as HttpURLConnection) }
+  private val fetcher: SafeHttpFetcher = SafeHttpFetcher(context = context)
 ) {
+
+  constructor(
+    context: Context,
+    db: CatalogCacheDb,
+    vault: CatalogUrlVault,
+    urlConnectionFactory: (URL) -> HttpURLConnection
+  ) : this(
+    context = context,
+    db = db,
+    vault = vault,
+    fetcher = SafeHttpFetcher(
+      context = context,
+      dnsResolver = { host ->
+        if (SafeHttpFetcher.isIpLiteral(host)) {
+          listOf(java.net.InetAddress.getByName(host))
+        } else {
+          listOf(java.net.InetAddress.getByAddress(host, byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34.toByte())))
+        }
+      },
+      connectionFactory = { urlConnectionFactory(it) }
+    )
+  )
 
   suspend fun syncPlaylist(
     playlistId: String,
@@ -49,94 +71,85 @@ class CatalogSyncCoordinator(
       channelCount = existingCount
     )
 
-    var connection: HttpURLConnection? = null
+    val headers = mutableMapOf("User-Agent" to USER_AGENT)
+    if (!forceRefresh && existingCount > 0 && !existingEtag.isNullOrBlank()) {
+      val sanitizedEtag = sanitizeEtag(existingEtag)
+      if (sanitizedEtag != null) {
+        headers["If-None-Match"] = sanitizedEtag
+      }
+    }
+
     try {
-      val parsedUrl = URL(url)
-      connection = (urlConnectionFactory(parsedUrl)).apply {
-        connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = READ_TIMEOUT_MS
-        instanceFollowRedirects = true
-        setRequestProperty("User-Agent", USER_AGENT)
-        setRequestProperty("Accept-Encoding", "gzip, deflate")
-
-        if (!forceRefresh && existingCount > 0 && !existingEtag.isNullOrBlank()) {
-          val sanitizedEtag = sanitizeEtag(existingEtag)
-          if (sanitizedEtag != null) {
-            setRequestProperty("If-None-Match", sanitizedEtag)
-          }
+      fetcher.fetchStream(
+        url = url,
+        policyMode = IpPolicyMode.PUBLIC_ONLY,
+        headers = headers,
+        maxCompressedBytes = 16L * 1024L * 1024L,
+        maxDecompressedBytes = 64L * 1024L * 1024L
+      ) { response ->
+        if (response.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+          // 304 Not Modified: Touch timestamps, do not re-parse
+          db.upsertPlaylist(
+            id = playlistId,
+            name = playlistName,
+            urlEnc = encryptedUrl,
+            etag = existingEtag,
+            channelCount = existingCount
+          )
+          return@fetchStream mapOf(
+            "status" to "not_modified",
+            "channelCount" to existingCount,
+            "etag" to existingEtag
+          )
         }
-      }
 
-      val responseCode = connection.responseCode
+        if (response.responseCode !in 200..299) {
+          return@fetchStream mapOf(
+            "status" to "error",
+            "channelCount" to existingCount,
+            "error" to "HTTP ${response.responseCode} from server"
+          )
+        }
 
-      if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-        // 304 Not Modified: Touch timestamps, do not re-parse
-        db.upsertPlaylist(
-          id = playlistId,
-          name = playlistName,
-          urlEnc = encryptedUrl,
-          etag = existingEtag,
-          channelCount = existingCount
-        )
-        return@withContext mapOf(
-          "status" to "not_modified",
-          "channelCount" to existingCount,
-          "etag" to existingEtag
-        )
-      }
-
-      if (responseCode !in 200..299) {
-        return@withContext mapOf(
-          "status" to "error",
-          "channelCount" to existingCount,
-          "error" to "HTTP $responseCode from server"
-        )
-      }
-
-      val newEtag = sanitizeEtag(connection.getHeaderField("ETag"))
-
-      // Wrap encoding if gzipped
-      val rawStream = connection.inputStream
-      val isGzip = "gzip".equals(connection.contentEncoding, ignoreCase = true)
-      val inputStream = if (isGzip) java.util.zip.GZIPInputStream(rawStream) else rawStream
-
-      db.clearStaging(playlistId)
-      var totalParsed = 0
-
-      InputStreamReader(inputStream, Charsets.UTF_8).use { reader ->
-        M3uStreamParser.parseStream(
-          reader = reader,
-          onBatch = { batch, _ ->
-            if (batch.isNotEmpty()) {
-              db.insertStagingChannels(playlistId, batch, vault)
-              totalParsed += batch.size
-            }
-          }
-        )
-      }
-
-      if (totalParsed < 1) {
+        val newEtag = sanitizeEtag(response.getHeader("ETag"))
         db.clearStaging(playlistId)
-        return@withContext mapOf(
-          "status" to "error",
-          "channelCount" to existingCount,
-          "error" to "No valid channels parsed from M3U stream"
-        )
-      }
+        var totalParsed = 0
 
-      val swapped = db.swapStagingChannels(playlistId, newEtag, minChannels = 1)
-      if (swapped) {
-        mapOf(
-          "status" to "synced",
-          "channelCount" to totalParsed,
-          "etag" to newEtag
-        )
-      } else {
-        mapOf(
-          "status" to "error",
-          "channelCount" to existingCount,
-          "error" to "Failed to atomically swap staging channels"
-        )
+        InputStreamReader(response.stream, Charsets.UTF_8).use { reader ->
+          M3uStreamParser.parseStream(
+            reader = reader,
+            onBatch = { batch, _ ->
+              if (batch.isNotEmpty()) {
+                db.insertStagingChannels(playlistId, batch, vault)
+                totalParsed += batch.size
+              }
+            }
+          )
+        }
+
+        if (totalParsed < 1) {
+          db.clearStaging(playlistId)
+          return@fetchStream mapOf(
+            "status" to "error",
+            "channelCount" to existingCount,
+            "error" to "No valid channels parsed from M3U stream"
+          )
+        }
+
+        val swapped = db.swapStagingChannels(playlistId, newEtag, minChannels = 1)
+        if (swapped) {
+          mapOf(
+            "status" to "synced",
+            "channelCount" to totalParsed,
+            "etag" to newEtag
+          )
+        } else {
+          mapOf(
+            "status" to "error",
+            "channelCount" to existingCount,
+            "error" to "Failed to atomically swap staging channels"
+          )
+        }
       }
     } catch (e: Exception) {
       Log.e(TAG, "Sync failed for playlist $playlistId", e)
@@ -146,8 +159,6 @@ class CatalogSyncCoordinator(
         "channelCount" to existingCount,
         "error" to (e.message ?: "Unknown sync error")
       )
-    } finally {
-      connection?.disconnect()
     }
   }
 
