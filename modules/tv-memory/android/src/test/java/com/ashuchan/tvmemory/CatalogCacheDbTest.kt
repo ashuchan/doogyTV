@@ -26,7 +26,7 @@ class CatalogCacheDbTest {
     context = ApplicationProvider.getApplicationContext()
     val testDbFile = File(context.cacheDir, "test_catalog_${System.currentTimeMillis()}.db")
     db = CatalogCacheDb(context, testDbFile)
-    vault = CatalogUrlVault(InMemoryCatalogCryptoBackend())
+    vault = CatalogUrlVault(InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = false))
   }
 
   @After
@@ -524,5 +524,322 @@ class CatalogCacheDbTest {
     assertTrue(categories.contains("News"))
     assertTrue(categories.contains("Sports"))
     assertTrue(categories.contains("live"))
+  }
+
+  @Test
+  fun testV1ToV2MigrationPreservesUserData() {
+    val legacyFile = File(context.cacheDir, "legacy_v1_migration_${System.currentTimeMillis()}.db")
+    val rawDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(legacyFile, null)
+    rawDb.version = 1
+
+    // Create v1 schema
+    rawDb.execSQL("""
+      CREATE TABLE playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url_enc BLOB NOT NULL,
+        etag TEXT,
+        channel_count INTEGER DEFAULT 0,
+        last_synced_ms INTEGER NOT NULL,
+        last_accessed_ms INTEGER NOT NULL
+      )
+    """.trimIndent())
+    rawDb.execSQL("""
+      CREATE TABLE channels (
+        id TEXT PRIMARY KEY,
+        playlist_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_norm TEXT NOT NULL,
+        group_title TEXT NOT NULL,
+        categories_norm TEXT NOT NULL,
+        logo_url TEXT,
+        stream_url_enc BLOB NOT NULL,
+        tvg_id TEXT,
+        channel_number INTEGER,
+        sort_order INTEGER NOT NULL
+      )
+    """.trimIndent())
+    rawDb.execSQL("""
+      CREATE TABLE channels_staging (
+        id TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_norm TEXT NOT NULL,
+        group_title TEXT NOT NULL DEFAULT 'General',
+        categories_norm TEXT NOT NULL DEFAULT 'general',
+        logo_url TEXT,
+        stream_url_enc BLOB NOT NULL,
+        tvg_id TEXT,
+        channel_number INTEGER,
+        sort_order INTEGER NOT NULL,
+        PRIMARY KEY (playlist_id, id)
+      )
+    """.trimIndent())
+    rawDb.execSQL("""
+      CREATE TABLE favorites (
+        channel_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        added_at_ms INTEGER NOT NULL
+      )
+    """.trimIndent())
+    rawDb.execSQL("""
+      CREATE TABLE custom_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      )
+    """.trimIndent())
+    rawDb.execSQL("""
+      CREATE TABLE custom_group_items (
+        group_id TEXT NOT NULL REFERENCES custom_groups(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_id, channel_id)
+      )
+    """.trimIndent())
+
+    // Populate user data
+    rawDb.execSQL("INSERT INTO playlists (id, name, url_enc, last_synced_ms, last_accessed_ms) VALUES ('pl-1', 'Legacy Playlist', X'010203', 1000, 2000)")
+    rawDb.execSQL("INSERT INTO channels (id, playlist_id, name, name_norm, group_title, categories_norm, stream_url_enc, sort_order) VALUES ('ch-1', 'pl-1', 'Channel 1', 'channel 1', 'News', 'news', X'0102', 1)")
+    rawDb.execSQL("INSERT INTO favorites (channel_id, source, added_at_ms) VALUES ('ch-1', 'iptv', 3000)")
+    rawDb.execSQL("INSERT INTO custom_groups (id, name, sort_order, created_at_ms) VALUES ('grp-1', 'My Group', 1, 4000)")
+    rawDb.close()
+
+    // Open with CatalogCacheDb (triggers onUpgrade from 1 to 2)
+    val helper = CatalogCacheDb(context, legacyFile)
+    assertEquals(2, helper.readableDatabase.version)
+
+    // Verify existing data preserved
+    val pl = helper.getPlaylist("pl-1")
+    assertNotNull(pl)
+    assertEquals("Legacy Playlist", pl!!["name"])
+
+    val ch = helper.getChannel("ch-1")
+    assertNotNull(ch)
+    assertEquals("Channel 1", ch!!["name"])
+    assertNull(ch["tvgName"]) // default NULL
+    assertEquals(0, ch["tvgShiftMin"]) // default 0
+
+    val favs = helper.getFavorites()
+    assertEquals(1, favs.size)
+    assertEquals("ch-1", favs[0]["channelId"])
+
+    val groups = helper.getCustomGroups()
+    assertEquals(1, groups.size)
+    assertEquals("My Group", groups[0]["name"])
+
+    // Verify new tables exist and are queryable
+    val epgSources = helper.getEpgSourcesForPlaylist("pl-1")
+    assertEquals(0, epgSources.size)
+
+    helper.close()
+    if (legacyFile.exists()) legacyFile.delete()
+  }
+
+  @Test
+  fun testEpgSourcesAndOverridesCrud() {
+    val plId = "pl-crud-epg"
+    db.upsertPlaylist(plId, "EPG Playlist", vault.encryptPlaylistUrl("https://ex.com/p.m3u", plId))
+
+    val epgEncrypted = vault.encryptEpgSourceUrl("https://epg.example.com/guide.xml", "src-1")
+
+    // Insert EPG source
+    db.upsertEpgSource(
+      id = "src-1",
+      name = "EPG Source 1",
+      urlEnc = epgEncrypted,
+      urlDisplay = "https://epg.example.com/guide.xml",
+      origin = "playlist",
+      playlistId = plId,
+      enabled = true,
+      priority = 10,
+      allowLan = false
+    )
+
+    val sources = db.getEpgSourcesForPlaylist(plId)
+    assertEquals(1, sources.size)
+    val src = sources[0]
+    assertEquals("src-1", src["id"])
+    assertEquals(plId, src["playlistId"])
+    assertEquals("https://epg.example.com/guide.xml", src["urlDisplay"])
+    assertEquals(true, src["enabled"])
+    assertEquals(10, src["priority"])
+    assertEquals(false, src["allowLan"])
+    assertEquals("idle", src["status"])
+
+    // Update sync status
+    db.updateEpgSourceSyncStatus("src-1", "success", etag = "etag-abc", programCount = 500, lastSyncedMs = 123456L)
+    val updatedSrc = db.getEpgSource("src-1")
+    assertNotNull(updatedSrc)
+    assertEquals("success", updatedSrc!!["status"])
+    assertEquals(123456L, updatedSrc["lastSyncedMs"])
+    assertEquals("etag-abc", updatedSrc["etag"])
+    assertEquals(500, updatedSrc["programCount"])
+
+    // Insert channel override
+    db.setChannelEpgOverride("ch-100", "src-1", "custom.tvg.id", -60)
+    val override = db.getChannelEpgOverride("ch-100")
+    assertNotNull(override)
+    assertEquals("src-1", override!!["sourceId"])
+    assertEquals("custom.tvg.id", override["xmltvId"])
+    assertEquals(-60, override["timeShiftMin"])
+
+    // Delete override
+    assertTrue(db.clearChannelEpgOverride("ch-100"))
+    assertNull(db.getChannelEpgOverride("ch-100"))
+
+    // Delete EPG source
+    assertTrue(db.deleteEpgSource("src-1"))
+    assertNull(db.getEpgSource("src-1"))
+  }
+
+  @Test
+  fun testUpsertEpgSourcePreservesUserSettings() {
+    val plId = "pl-preserve"
+    db.upsertPlaylist(plId, "Preserve Playlist", vault.encryptPlaylistUrl("https://ex.com/p.m3u", plId))
+
+    val epgEncrypted = vault.encryptEpgSourceUrl("https://epg.com/guide.xml", "src-p1")
+
+    // User customized settings: disabled, priority 99, allowLan = true
+    db.upsertEpgSource(
+      id = "src-p1",
+      name = "Custom Name",
+      urlEnc = epgEncrypted,
+      urlDisplay = "https://epg.com/guide.xml",
+      origin = "user",
+      playlistId = plId,
+      enabled = false,
+      priority = 99,
+      allowLan = true
+    )
+
+    // Re-sync with preserveUserSettings = true
+    db.upsertEpgSource(
+      id = "src-p1",
+      name = "M3U Discovered Name",
+      urlEnc = epgEncrypted,
+      urlDisplay = "https://epg.com/guide.xml",
+      origin = "playlist",
+      playlistId = plId,
+      enabled = true,
+      priority = 1,
+      allowLan = false,
+      preserveUserSettings = true
+    )
+
+    val preserved = db.getEpgSource("src-p1")
+    assertNotNull(preserved)
+    assertEquals(false, preserved!!["enabled"]) // preserved false
+    assertEquals(99, preserved["priority"]) // preserved 99
+    assertEquals(true, preserved["allowLan"])  // preserved true
+
+    // Overwrite without preserveUserSettings
+    db.upsertEpgSource(
+      id = "src-p1",
+      name = "M3U Discovered Name",
+      urlEnc = epgEncrypted,
+      urlDisplay = "https://epg.com/guide.xml",
+      origin = "playlist",
+      playlistId = plId,
+      enabled = true,
+      priority = 5,
+      allowLan = false,
+      preserveUserSettings = false
+    )
+
+    val overwritten = db.getEpgSource("src-p1")
+    assertNotNull(overwritten)
+    assertEquals(true, overwritten!!["enabled"])
+    assertEquals(5, overwritten["priority"])
+    assertEquals(false, overwritten["allowLan"])
+  }
+
+  @Test
+  fun testEpgSourcesCascadeOnPlaylistDelete() {
+    val plId = "pl-cascade-epg"
+    db.upsertPlaylist(plId, "Cascade Playlist", vault.encryptPlaylistUrl("https://ex.com/c.m3u", plId))
+
+    val epgEnc = vault.encryptEpgSourceUrl("https://epg.com/g.xml", "src-c1")
+    db.upsertEpgSource(
+      id = "src-c1",
+      name = "Src 1",
+      urlEnc = epgEnc,
+      urlDisplay = "https://epg.com/g.xml",
+      origin = "playlist",
+      playlistId = plId
+    )
+
+    val channels = listOf(
+      ParsedChannel("ch-casc-1", "Channel 1", "channel 1", "News", "news", null, "https://ex.com/1", null, null, 0)
+    )
+    db.insertStagingChannels(plId, channels, vault)
+    db.swapStagingChannels(plId, "etag", 1)
+
+    db.setChannelEpgOverride("ch-casc-1", "src-c1", "target.tvg", 0)
+    assertNotNull(db.getChannelEpgOverride("ch-casc-1"))
+
+    // Delete playlist
+    assertTrue(db.deletePlaylist(plId))
+
+    // Epg source should be cascaded
+    assertEquals(0, db.getEpgSourcesForPlaylist(plId).size)
+
+    // Channel override for deleted playlist's channel should be cleaned up
+    assertNull(db.getChannelEpgOverride("ch-casc-1"))
+  }
+
+  @Test
+  fun testChannelFieldsWithTvgNameAndShift() {
+    val plId = "pl-fields-test"
+    db.upsertPlaylist(plId, "Fields Playlist", vault.encryptPlaylistUrl("https://ex.com/f.m3u", plId))
+
+    val channels = listOf(
+      ParsedChannel(
+        id = "ch-f-1",
+        name = "Channel F1",
+        nameNorm = "channel f1",
+        groupTitle = "HD",
+        categoriesNorm = "hd",
+        logoUrl = "https://ex.com/f1.png",
+        streamUrl = "https://ex.com/f1.m3u8",
+        tvgId = "tvg-f1",
+        tvgName = "TVG Channel F1",
+        tvgShiftMin = 120,
+        channelNumber = 201,
+        sortOrder = 1
+      )
+    )
+    db.insertStagingChannels(plId, channels, vault)
+    db.swapStagingChannels(plId, "etag", 1)
+
+    // getChannel
+    val ch = db.getChannel("ch-f-1")
+    assertNotNull(ch)
+    assertEquals("TVG Channel F1", ch!!["tvgName"])
+    assertEquals(120, ch["tvgShiftMin"])
+
+    // getChannelsPaged
+    val paged = db.getChannelsPaged(playlistId = plId)
+    val pagedList = paged["channels"] as List<Map<String, Any?>>
+    assertEquals("TVG Channel F1", pagedList[0]["tvgName"])
+    assertEquals(120, pagedList[0]["tvgShiftMin"])
+
+    // getChannelsByIds
+    val byIds = db.getChannelsByIds(listOf("ch-f-1"))
+    assertEquals("TVG Channel F1", byIds[0]["tvgName"])
+    assertEquals(120, byIds[0]["tvgShiftMin"])
+
+    // searchChannels
+    val searched = db.searchChannels("f1")
+    assertEquals("TVG Channel F1", searched[0]["tvgName"])
+    assertEquals(120, searched[0]["tvgShiftMin"])
+
+    // getFavorites (enriched)
+    db.setFavorite("ch-f-1", true, "iptv")
+    val favs = db.getFavorites()
+    assertEquals(1, favs.size)
+    assertEquals("TVG Channel F1", favs[0]["tvgName"])
+    assertEquals(120, favs[0]["tvgShiftMin"])
   }
 }

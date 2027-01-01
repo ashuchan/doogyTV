@@ -49,6 +49,8 @@ interface WebStoredChannel {
   logoUrl?: string | null;
   streamUrl: string;
   tvgId?: string | null;
+  tvgName?: string | null;
+  tvgShiftMin?: number;
   channelNumber?: number | null;
   sortOrder: number;
 }
@@ -155,7 +157,25 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
       let currentName: string | null = null;
       let currentGroup = "General";
       let currentLogo: string | null = null;
+      let currentTvgId: string | null = null;
+      let currentTvgName: string | null = null;
+      let currentTvgShift: number | null = null;
+      let headerShiftMin = 0;
       let sortOrder = 0;
+
+      for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (trimmed.startsWith("#EXTM3U")) {
+          const headerShiftMatch = /tvg-shift="?([+-]?\d+(?:\.\d+)?)"?/i.exec(trimmed);
+          if (headerShiftMatch) {
+            const hours = parseFloat(headerShiftMatch[1]);
+            if (!Number.isNaN(hours)) {
+              headerShiftMin = Math.max(-720, Math.min(720, Math.round(hours * 60)));
+            }
+          }
+          break;
+        }
+      }
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -168,6 +188,17 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
           if (logoMatch) currentLogo = logoMatch[1];
           const grpMatch = /group-title="([^"]*)"/i.exec(line);
           if (grpMatch) currentGroup = grpMatch[1].trim() || "General";
+          const tvgIdMatch = /tvg-id="([^"]*)"/i.exec(line);
+          if (tvgIdMatch) currentTvgId = tvgIdMatch[1].trim() || null;
+          const tvgNameMatch = /tvg-name="([^"]*)"/i.exec(line);
+          if (tvgNameMatch) currentTvgName = tvgNameMatch[1].trim() || null;
+          const tvgShiftMatch = /tvg-shift="?([+-]?\d+(?:\.\d+)?)"?/i.exec(line);
+          if (tvgShiftMatch) {
+            const h = parseFloat(tvgShiftMatch[1]);
+            if (!Number.isNaN(h)) {
+              currentTvgShift = Math.max(-720, Math.min(720, Math.round(h * 60)));
+            }
+          }
         } else if (line.startsWith("#EXTGRP:")) {
           currentGroup = line.substring(8).trim() || "General";
         } else if (!line.startsWith("#") && line.length > 0 && currentName) {
@@ -184,7 +215,9 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
             categoriesNorm: cats.join(";"),
             logoUrl: currentLogo,
             streamUrl,
-            tvgId: null,
+            tvgId: currentTvgId,
+            tvgName: currentTvgName,
+            tvgShiftMin: currentTvgShift ?? headerShiftMin,
             channelNumber: null,
             sortOrder,
           });
@@ -192,6 +225,9 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
           currentName = null;
           currentGroup = "General";
           currentLogo = null;
+          currentTvgId = null;
+          currentTvgName = null;
+          currentTvgShift = null;
         }
       }
 
@@ -286,6 +322,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         categories: c.categories,
         logoUrl: c.logoUrl,
         tvgId: c.tvgId,
+        tvgName: c.tvgName ?? null,
+        tvgShiftMin: c.tvgShiftMin ?? 0,
         channelNumber: c.channelNumber,
         sortOrder: c.sortOrder,
       }));
@@ -310,6 +348,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
             categories: found.categories,
             logoUrl: found.logoUrl,
             tvgId: found.tvgId,
+            tvgName: found.tvgName ?? null,
+            tvgShiftMin: found.tvgShiftMin ?? 0,
             channelNumber: found.channelNumber,
             sortOrder: found.sortOrder,
           };
@@ -332,6 +372,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
               categories: c.categories,
               logoUrl: c.logoUrl,
               tvgId: c.tvgId,
+              tvgName: c.tvgName ?? null,
+              tvgShiftMin: c.tvgShiftMin ?? 0,
               channelNumber: c.channelNumber,
               sortOrder: c.sortOrder,
             });
@@ -376,6 +418,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         let score = 0;
         for (const token of tokens) {
           if (c.nameNorm.includes(token)) score += 10;
+          if (c.tvgName && c.tvgName.toLowerCase().includes(token)) score += 8;
+          if (c.tvgId && c.tvgId.toLowerCase().includes(token)) score += 5;
           if (c.groupTitle.toLowerCase().includes(token)) score += 2;
           if (c.categoriesNorm.includes(token)) score += 1;
         }
@@ -396,6 +440,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         categories: m.channel.categories,
         logoUrl: m.channel.logoUrl,
         tvgId: m.channel.tvgId,
+        tvgName: m.channel.tvgName ?? null,
+        tvgShiftMin: m.channel.tvgShiftMin ?? 0,
         channelNumber: m.channel.channelNumber,
         sortOrder: m.channel.sortOrder,
       }));
@@ -410,15 +456,48 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
     },
 
     catalogGetFavorites: async (): Promise<CatalogFavoriteItem[]> => {
-      return Array.from(state.favorites.values()).sort((a, b) => b.addedAtMs - a.addedAtMs);
+      const favs = Array.from(state.favorites.values()).sort((a, b) => b.addedAtMs - a.addedAtMs);
+      return favs.map((f) => {
+        let channelSummary: WebStoredChannel | undefined;
+        for (const chList of state.channels.values()) {
+          const ch = chList.find((c) => c.id === f.channelId);
+          if (ch) {
+            channelSummary = ch;
+            break;
+          }
+        }
+        return {
+          ...f,
+          name: f.name ?? channelSummary?.name,
+          logoUrl: f.logoUrl ?? channelSummary?.logoUrl ?? null,
+          groupTitle: f.groupTitle ?? channelSummary?.groupTitle,
+          tvgId: f.tvgId ?? channelSummary?.tvgId ?? null,
+          tvgName: f.tvgName ?? channelSummary?.tvgName ?? null,
+          tvgShiftMin: f.tvgShiftMin ?? channelSummary?.tvgShiftMin ?? 0,
+        };
+      });
     },
 
     catalogSetFavorite: async (channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean> => {
       if (isFavorite) {
+        let channelSummary: WebStoredChannel | undefined;
+        for (const chList of state.channels.values()) {
+          const ch = chList.find((c) => c.id === channelId);
+          if (ch) {
+            channelSummary = ch;
+            break;
+          }
+        }
         state.favorites.set(channelId, {
           channelId,
           source: source ?? "iptv",
           addedAtMs: Date.now(),
+          name: channelSummary?.name,
+          logoUrl: channelSummary?.logoUrl ?? null,
+          groupTitle: channelSummary?.groupTitle,
+          tvgId: channelSummary?.tvgId ?? null,
+          tvgName: channelSummary?.tvgName ?? null,
+          tvgShiftMin: channelSummary?.tvgShiftMin ?? 0,
         });
       } else {
         state.favorites.delete(channelId);

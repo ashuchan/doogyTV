@@ -179,4 +179,55 @@ describe("modules/tv-memory web adapter", () => {
     const purge = await adapter.purgeAllCaches();
     expect(purge.cleared).toBe(true);
   });
+
+  it("extracts and exposes tvgName and tvgShiftMin on web channels and favorites", async () => {
+    const state = new WebCatalogState();
+    const adapter = createTvMemoryAdapter(state);
+
+    const m3u = `
+      #EXTM3U tvg-shift="1.5"
+      #EXTINF:-1 tvg-id="ch-shift-1" tvg-name="Shift Channel" tvg-shift="-2" group-title="General",Channel 1
+      https://example.com/ch1.m3u8
+      #EXTINF:-1 tvg-id="ch-shift-2" group-title="General",Channel 2
+      https://example.com/ch2.m3u8
+    `;
+
+    await adapter.catalogIngestM3uContent("pl-shift", "Shift Playlist", "https://ex.com/list.m3u", m3u);
+
+    const paged = await adapter.catalogGetChannelsPaged({ playlistId: "pl-shift" });
+    expect(paged.channels).toHaveLength(2);
+
+    // Channel 1 has explicit tvgName and tvgShiftMin override (-120 min)
+    expect(paged.channels[0].tvgId).toBe("ch-shift-1");
+    expect(paged.channels[0].tvgName).toBe("Shift Channel");
+    expect(paged.channels[0].tvgShiftMin).toBe(-120);
+
+    // Channel 2 inherits header shift (1.5h = 90 min)
+    expect(paged.channels[1].tvgId).toBe("ch-shift-2");
+    expect(paged.channels[1].tvgName).toBeNull();
+    expect(paged.channels[1].tvgShiftMin).toBe(90);
+
+    // Single lookup
+    const single = await adapter.catalogGetChannel(paged.channels[0].id);
+    expect(single?.tvgName).toBe("Shift Channel");
+    expect(single?.tvgShiftMin).toBe(-120);
+
+    // Batch lookup
+    const batch = await adapter.catalogGetChannelsByIds([paged.channels[0].id]);
+    expect(batch[0].tvgName).toBe("Shift Channel");
+    expect(batch[0].tvgShiftMin).toBe(-120);
+
+    // Search
+    const search = await adapter.catalogSearchChannels("Shift Channel");
+    expect(search.length).toBeGreaterThanOrEqual(1);
+    expect(search[0].tvgName).toBe("Shift Channel");
+    expect(search[0].tvgShiftMin).toBe(-120);
+
+    // Favorites enrichment
+    await adapter.catalogSetFavorite(paged.channels[0].id, true, "iptv");
+    const favs = await adapter.catalogGetFavorites();
+    expect(favs).toHaveLength(1);
+    expect(favs[0].tvgName).toBe("Shift Channel");
+    expect(favs[0].tvgShiftMin).toBe(-120);
+  });
 });

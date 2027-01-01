@@ -36,7 +36,8 @@ enum class GovernorEventType {
   MODE_CHANGE,
   PURGE_ALL,
   TIER_RECOVERY,
-  MANUAL_TRIM
+  MANUAL_TRIM,
+  VAULT_FALLBACK
 }
 
 enum class GovernorEventSource {

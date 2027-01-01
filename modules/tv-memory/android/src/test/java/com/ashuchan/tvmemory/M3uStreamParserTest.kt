@@ -3,6 +3,7 @@ package com.ashuchan.tvmemory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.StringReader
@@ -115,5 +116,86 @@ class M3uStreamParserTest {
     assertEquals(10, batches[0].size)
     assertEquals(10, batches[1].size)
     assertEquals(5, batches[2].size)
+  }
+
+  @Test
+  fun testHeaderExtractionXTvgUrlAndUrlTvg() {
+    val m3u = """
+      #EXTM3U x-tvg-url="https://epg1.example.com/guide.xml, https://epg2.example.com/guide.xml.gz" tvg-shift="2.5"
+      #EXTINF:-1,Channel 1
+      https://example.com/ch1.m3u8
+    """.trimIndent()
+
+    var extractedHeader: ParsedM3uHeader? = null
+    val channels = M3uStreamParser.parseStream(
+      reader = StringReader(m3u),
+      onHeader = { extractedHeader = it }
+    )
+
+    assertEquals(1, channels.size)
+    assertNotNull(extractedHeader)
+    assertEquals(2, extractedHeader!!.epgUrls.size)
+    assertEquals("https://epg1.example.com/guide.xml", extractedHeader!!.epgUrls[0])
+    assertEquals("https://epg2.example.com/guide.xml.gz", extractedHeader!!.epgUrls[1])
+    assertEquals(150, extractedHeader!!.defaultShiftMin) // 2.5 hours = 150 minutes
+
+    // Channel inherits header shift
+    assertEquals(150, channels[0].tvgShiftMin)
+  }
+
+  @Test
+  fun testHeaderUrlTvgFallbackAndCapAtThreeUrls() {
+    val m3u = """
+      #EXTM3U url-tvg="https://epg1.com/g.xml, https://epg2.com/g.xml, https://epg3.com/g.xml, https://epg4.com/g.xml"
+      #EXTINF:-1,Ch
+      https://example.com/ch.m3u8
+    """.trimIndent()
+
+    var header: ParsedM3uHeader? = null
+    M3uStreamParser.parseStream(
+      reader = StringReader(m3u),
+      onHeader = { header = it }
+    )
+
+    assertNotNull(header)
+    assertEquals(3, header!!.epgUrls.size) // Capped at 3
+    assertEquals("https://epg1.com/g.xml", header!!.epgUrls[0])
+    assertEquals("https://epg2.com/g.xml", header!!.epgUrls[1])
+    assertEquals("https://epg3.com/g.xml", header!!.epgUrls[2])
+  }
+
+  @Test
+  fun testChannelTvgShiftAndTvgNameOverrides() {
+    val m3u = """
+      #EXTM3U tvg-shift="1"
+      #EXTINF:-1 tvg-name="Custom TVG Name" tvg-shift="-2",Channel One
+      https://example.com/ch1.m3u8
+      #EXTINF:-1,Channel Two
+      https://example.com/ch2.m3u8
+    """.trimIndent()
+
+    val channels = M3uStreamParser.parseStream(StringReader(m3u))
+    assertEquals(2, channels.size)
+
+    assertEquals("Custom TVG Name", channels[0].tvgName)
+    assertEquals(-120, channels[0].tvgShiftMin) // Overridden to -2h (-120 min)
+
+    assertNull(channels[1].tvgName)
+    assertEquals(60, channels[1].tvgShiftMin) // Inherits header shift of 1h (60 min)
+  }
+
+  @Test
+  fun testParseShiftToMinutesUtility() {
+    assertEquals(0, M3uStreamParser.parseShiftToMinutes(null))
+    assertEquals(0, M3uStreamParser.parseShiftToMinutes(""))
+    assertEquals(0, M3uStreamParser.parseShiftToMinutes("abc"))
+
+    assertEquals(120, M3uStreamParser.parseShiftToMinutes("2"))
+    assertEquals(-60, M3uStreamParser.parseShiftToMinutes("-1"))
+    assertEquals(90, M3uStreamParser.parseShiftToMinutes("+1.5"))
+
+    // Clamping to [-720, +720]
+    assertEquals(720, M3uStreamParser.parseShiftToMinutes("24"))
+    assertEquals(-720, M3uStreamParser.parseShiftToMinutes("-24"))
   }
 }
