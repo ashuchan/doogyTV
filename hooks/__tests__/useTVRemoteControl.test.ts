@@ -156,25 +156,51 @@ describe("useTVRemoteControl", () => {
     const onOptions = jest.fn();
     const onSelect = jest.fn();
     const onBack = jest.fn();
+    const onRewind = jest.fn();
+    const onFastForward = jest.fn();
 
     renderHook(() =>
-      useTVRemoteControl({ onMenu, onOptions, onSelect, onBack, active: true })
+      useTVRemoteControl({
+        onMenu,
+        onOptions,
+        onSelect,
+        onBack,
+        onRewind,
+        onFastForward,
+        active: true,
+      })
     );
 
     const cb = mockAddEventListener.mock.calls[0][1];
-    // Input element should be ignored
+    // Input, textarea, select, and contentEditable elements should be ignored
     cb({ key: "ArrowUp", target: { tagName: "INPUT" }, preventDefault: jest.fn() });
+    cb({ key: "[", target: { tagName: "SELECT" }, preventDefault: jest.fn() });
+    cb({ key: "]", target: { tagName: "DIV", isContentEditable: true }, preventDefault: jest.fn() });
+    // Browser modifier shortcuts should be ignored
+    cb({ key: "[", ctrlKey: true, preventDefault: jest.fn() });
+    cb({ key: "[", metaKey: true, preventDefault: jest.fn() });
+    cb({ key: "]", altKey: true, preventDefault: jest.fn() });
     expect(onSelect).not.toHaveBeenCalled();
+    expect(onRewind).not.toHaveBeenCalled();
+    expect(onFastForward).not.toHaveBeenCalled();
 
+    const preventPrev = jest.fn();
+    const preventNext = jest.fn();
     cb({ key: "m", preventDefault: jest.fn() });
     cb({ key: "o", preventDefault: jest.fn() });
     cb({ key: " ", preventDefault: jest.fn() });
     cb({ key: "Backspace", preventDefault: jest.fn() });
+    cb({ key: "[", preventDefault: preventPrev });
+    cb({ key: "]", preventDefault: preventNext });
 
     expect(onMenu).toHaveBeenCalledTimes(1);
     expect(onOptions).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onRewind).toHaveBeenCalledTimes(1);
+    expect(onFastForward).toHaveBeenCalledTimes(1);
+    expect(preventPrev).toHaveBeenCalledTimes(1);
+    expect(preventNext).toHaveBeenCalledTimes(1);
   });
 
   it("should handle native media keys and onOptions fallback when onMenu is absent", () => {

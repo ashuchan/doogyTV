@@ -9,6 +9,7 @@ const ALLOWED_SCREEN_ROUTES = new Set([
   "search",
   "favorites",
   "settings",
+  "guide",
 ]);
 
 function isAllowedScreenFocusKey(screenKey: string): boolean {

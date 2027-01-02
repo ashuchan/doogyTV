@@ -62,6 +62,7 @@ const WEB_STUB_ADAPTER: JioTVWebAdapter = {
     channels: [],
   }),
   getEpg: async () => ({ isStale: true, programs: [] }),
+  getEpgWindowBatch: async () => ({}),
   refreshEpg: async () => ({ isStale: true, programs: [] }),
   tuneChannel: async () => false,
   tunePreview: async () => false,

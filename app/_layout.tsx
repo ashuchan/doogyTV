@@ -348,10 +348,12 @@ function RootLayoutNav() {
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="player" options={{ headerShown: false, presentation: "fullScreenModal" }} />
+      <Stack.Screen name="guide" options={{ headerShown: false }} />
       <Stack.Screen name="settings/add-playlist" options={{ title: "Add Playlist" }} />
       <Stack.Screen name="settings/about" options={{ title: "About" }} />
       <Stack.Screen name="settings/update-settings" options={{ title: "Update Settings" }} />
       <Stack.Screen name="settings/memory-inspector" options={{ title: "Memory & Cache Inspector" }} />
+      <Stack.Screen name="settings/epg-sources" options={{ title: "EPG Sources" }} />
     </Stack>
   );
 }

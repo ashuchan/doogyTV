@@ -22,8 +22,10 @@ import { useCustomGroupStore, getGroupCountMap } from "@/store/custom-group-stor
 import { useFavoritesStore, getFavoriteSet } from "@/store/favorites-store";
 import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { useEpgStore } from "@/store/epg-store";
 import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
 import { catalogDb } from "@/services/catalog-db";
+import { formatEpgTime, isIptvEpgBuildEnabled } from "@/services/epg-service";
 import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
 import { HomeHeroBanner } from "@/components/HomeHeroBanner";
@@ -141,7 +143,9 @@ export default function HomeScreen() {
   const [selectedGroupChannel, setSelectedGroupChannel] = useState<Channel | null>(null);
   const [groupModalVisible, setGroupModalVisible] = useState(false);
   const [addPlaylistModalVisible, setAddPlaylistModalVisible] = useState(false);
-  const isAnyModalOpen = menuModalVisible || groupModalVisible || addPlaylistModalVisible;
+  const focusScopeStackLength = useTVNavigationStore((s) => s.focusScopeStack.length);
+  const isAnyModalOpen =
+    menuModalVisible || groupModalVisible || addPlaylistModalVisible || focusScopeStackLength > 0;
 
   const isTV = isTVDevice() || isGoogleTV();
   const isLarge = isLargeScreen();
@@ -529,6 +533,14 @@ export default function HomeScreen() {
       : 0;
   const initialCol = initialHomeFocus?.col ?? 0;
 
+  const openingGuideRef = useRef(false);
+
+  useEffect(() => {
+    if (isScreenFocused) {
+      openingGuideRef.current = false;
+    }
+  }, [isScreenFocused]);
+
   useEffect(() => {
     return () => {
       if (spotlightDwellTimerRef.current) {
@@ -537,11 +549,22 @@ export default function HomeScreen() {
     };
   }, []);
 
+  const handleOpenFullGuide = useCallback(() => {
+    if (!isIptvEpgBuildEnabled() || openingGuideRef.current) return;
+    openingGuideRef.current = true;
+    if (spotlightDwellTimerRef.current) {
+      clearTimeout(spotlightDwellTimerRef.current);
+      spotlightDwellTimerRef.current = null;
+    }
+    router.push("/guide");
+  }, [router]);
+
   const { focusedRow, focusedCol } = useSpatialNavigation({
     enabled: isScreenFocused && !isAnyModalOpen,
     rows: spatialRows,
     initialRow,
     initialCol,
+    onGuide: handleOpenFullGuide,
     onFocusChange: (row, col) => {
       setScreenFocus("home", row, col);
       if (spotlightDwellTimerRef.current) {
@@ -965,6 +988,43 @@ export default function HomeScreen() {
     setAddPlaylistModalVisible(true);
   }, []);
 
+  const heroChannelId = activeHeroChannel?.id;
+  const heroEpgNow = useEpgStore((s) =>
+    heroChannelId ? (s.nowNextByChannel[heroChannelId]?.now ?? null) : null
+  );
+  const [heroEpgClockTick, setHeroEpgClockTick] = useState(0);
+
+  useEffect(() => {
+    if (!heroEpgNow || !Number.isFinite(heroEpgNow.endEpochMs)) return undefined;
+    const nowMs = Date.now();
+    if (heroEpgNow.endEpochMs <= nowMs) return undefined;
+    const rawDelay = heroEpgNow.endEpochMs - nowMs + 1000;
+    const clampedDelay = Math.max(1000, Math.min(rawDelay, 24 * 3600 * 1000));
+    const timer = setTimeout(() => {
+      setHeroEpgClockTick((t) => t + 1);
+    }, clampedDelay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [heroEpgNow, heroEpgClockTick]);
+
+  const { heroEpgNowTitle, heroEpgNowWindow } = useMemo(() => {
+    void heroEpgClockTick;
+    if (!heroEpgNow) {
+      return { heroEpgNowTitle: null, heroEpgNowWindow: null };
+    }
+    const nowMs = Date.now();
+    if (heroEpgNow.startEpochMs > nowMs || heroEpgNow.endEpochMs <= nowMs) {
+      return { heroEpgNowTitle: null, heroEpgNowWindow: null };
+    }
+    const startLabel = formatEpgTime(heroEpgNow.startEpochMs);
+    const endLabel = formatEpgTime(heroEpgNow.endEpochMs);
+    return {
+      heroEpgNowTitle: heroEpgNow.title,
+      heroEpgNowWindow: startLabel && endLabel ? `${startLabel} – ${endLabel}` : null,
+    };
+  }, [heroEpgNow, heroEpgClockTick]);
+
   const heroIsFavorite = activeHeroChannel ? favoriteSet.has(activeHeroChannel.id) : false;
   const heroGroupCount = activeHeroChannel ? groupCountMap[activeHeroChannel.id] ?? 0 : 0;
   const heroFocusedCol = isRowActive(heroRowIdx) ? focusedCol : undefined;
@@ -980,6 +1040,8 @@ export default function HomeScreen() {
           isTV={isTV}
           isLarge={isLarge}
           focusedActionCol={heroFocusedCol}
+          epgNowTitle={heroEpgNowTitle}
+          epgNowWindow={heroEpgNowWindow}
           onWatch={handleHeroWatch}
           onToggleFavorite={handleHeroToggleFav}
           onOpenGroups={handleHeroOpenGroups}
@@ -1011,6 +1073,8 @@ export default function HomeScreen() {
       isTV,
       isLarge,
       heroFocusedCol,
+      heroEpgNowTitle,
+      heroEpgNowWindow,
       handleHeroWatch,
       handleHeroToggleFav,
       handleHeroOpenGroups,

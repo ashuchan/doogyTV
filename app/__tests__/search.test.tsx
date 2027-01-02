@@ -412,4 +412,262 @@ describe("SearchScreen", () => {
       useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT" });
     }
   });
+
+  it("runs independent 350ms debounced On Air & Upcoming Programs search with D-pad nav, stale cancel, and disabled flag", async () => {
+    const { epgService } = require("@/services/epg-service");
+    const { DeviceEventEmitter } = require("react-native");
+    const nowMs = Date.now();
+    let resolveStale!: (rows: any[]) => void;
+    const stalePromise = new Promise<any[]>((r) => {
+      resolveStale = r;
+    });
+    const searchSpy = jest
+      .spyOn(epgService, "searchPrograms")
+      .mockReturnValueOnce(stalePromise)
+      .mockResolvedValueOnce([
+        {
+          channelId: "c1",
+          sourceId: "src-1",
+          startEpochMs: nowMs - 600_000,
+          endEpochMs: nowMs + 1_800_000,
+          title: "Prime Puppy Show",
+          effectiveShiftMin: 0,
+          matchTier: 0,
+        },
+        {
+          channelId: "c2",
+          sourceId: "src-1",
+          startEpochMs: nowMs + 3_600_000,
+          endEpochMs: nowMs + 7_200_000,
+          title: "Upcoming Puppy Bowl",
+          effectiveShiftMin: 0,
+          matchTier: 1,
+        },
+      ]);
+
+    // Ensure playlists contain c1 and c2
+    usePlaylistStore.setState({
+      playlists: [
+        {
+          id: "p-epg",
+          name: "EPG PL",
+          url: "https://example.com/p.m3u",
+          lastUpdated: nowMs,
+          channels: [
+            { id: "c1", name: "Dog TV", url: "https://example.com/1.m3u8", category: "Pets" },
+            { id: "c2", name: "Cat TV", url: "https://example.com/2.m3u8", category: "Pets" },
+          ],
+        },
+      ],
+    });
+    useTVNavigationStore.setState({ activeZone: "content", focusScopeStack: [] });
+
+    const { getByPlaceholderText, getByTestId, getByText, queryByText, queryByTestId } = render(<SearchScreen />);
+    const input = getByPlaceholderText("Search channels...");
+
+    // < 3 chars must NOT invoke epgService.searchPrograms
+    act(() => {
+      fireEvent.changeText(input, "pu");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(400);
+      await Promise.resolve();
+    });
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    // Query 1 dispatches stale promise at 350ms
+    act(() => {
+      fireEvent.changeText(input, "oldprog");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(360);
+      await Promise.resolve();
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+
+    // Query 2 supersedes Query 1 (matches zero channel names, only 2 programs)
+    act(() => {
+      fireEvent.changeText(input, "puppybowl");
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(360);
+      await Promise.resolve();
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+
+    // Stale resolve must be discarded
+    await act(async () => {
+      resolveStale([
+        {
+          channelId: "c1",
+          sourceId: "src-1",
+          startEpochMs: nowMs - 60_000,
+          endEpochMs: nowMs + 60_000,
+          title: "STALE PROGRAM",
+          effectiveShiftMin: 0,
+          matchTier: 0,
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(queryByText("STALE PROGRAM")).toBeNull();
+    expect(getByTestId("search-programs-section")).toBeTruthy();
+    expect(getByText("Prime Puppy Show")).toBeTruthy();
+    expect(getByText("ON AIR")).toBeTruthy();
+    expect(getByText("UPCOMING")).toBeTruthy();
+    // Contradictory empty-state message must be suppressed
+    expect(queryByText("Ruff day! No channels found.")).toBeNull();
+
+    // D-pad Down enters program[0], Down -> program[1], Up -> program[0], Select navigates raw /player?id=c1
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/player?id=c1");
+
+    // Typing clears stale programs immediately before next debounce completes
+    act(() => {
+      fireEvent.changeText(input, "z");
+    });
+    expect(queryByTestId("search-programs-section")).toBeNull();
+
+    // Disabled build flag skips program search
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    searchSpy.mockClear();
+    try {
+      act(() => {
+        fireEvent.changeText(input, "disabledquery");
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(searchSpy).not.toHaveBeenCalled();
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+      searchSpy.mockRestore();
+    }
+  });
+
+  it("resolves missing program channels via catalogDb.getChannelsByIds, bridges D-pad between programs and channel grid, and opens Menu", async () => {
+    const { epgService } = require("@/services/epg-service");
+    const { catalogDb } = require("@/services/catalog-db");
+    const { DeviceEventEmitter } = require("react-native");
+    const nowMs = Date.now();
+
+    usePlaylistStore.setState({ playlists: [] });
+    useTVNavigationStore.setState({ activeZone: "content", focusScopeStack: [] });
+
+    const dbSearchSpy = jest.spyOn(catalogDb, "searchChannels").mockResolvedValue([
+      { id: "ch-grid", name: "Grid Match", url: "https://example.com/g.m3u8", category: "News" },
+    ]);
+    const dbByIdsSpy = jest.spyOn(catalogDb, "getChannelsByIds").mockResolvedValue([
+      { id: "db-only", name: "DB Program Channel", url: "https://example.com/d.m3u8", category: "News" },
+    ]);
+    const progSpy = jest
+      .spyOn(epgService, "searchPrograms")
+      .mockResolvedValueOnce([
+        {
+          channelId: "db-only",
+          sourceId: "src-1",
+          startEpochMs: nowMs - 1000,
+          endEpochMs: nowMs + 60_000,
+          title: "DB News Special",
+          effectiveShiftMin: 0,
+          matchTier: 0,
+        },
+        {
+          channelId: "orphan-ch",
+          sourceId: "src-1",
+          startEpochMs: nowMs - 1000,
+          endEpochMs: nowMs + 60_000,
+          title: "Orphan Dropped",
+          effectiveShiftMin: 0,
+          matchTier: 0,
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("epg err"));
+
+    try {
+      const { getByPlaceholderText, getByText, queryByText, UNSAFE_getByType } = render(<SearchScreen />);
+      const input = getByPlaceholderText("Search channels...");
+
+      act(() => {
+        fireEvent.changeText(input, "grid");
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(360);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(dbByIdsSpy).toHaveBeenCalledWith(["db-only", "orphan-ch"]);
+      expect(getByText("DB News Special")).toBeTruthy();
+      expect(getByText("DB Program Channel •", { exact: false })).toBeTruthy();
+      expect(queryByText("Orphan Dropped")).toBeNull();
+
+      // D-pad: input -> program[0] -> channel[0] -> up back to program[0] -> onMenu opens context menu -> onLeft opens sidebar
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "menu", keyCode: 82 });
+      });
+      expect(getByText("Watch Live Stream")).toBeTruthy();
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "back", keyCode: 4 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "left", keyCode: 21 });
+      });
+      expect(useTVNavigationStore.getState().activeZone).toBe("sidebar");
+
+      // Invoke onEpgMappingSaved on the mounted ChannelContextMenuModal to refresh program rows
+      const { ChannelContextMenuModal } = require("@/components/ChannelContextMenuModal");
+      const callsBefore = progSpy.mock.calls.length;
+      act(() => {
+        UNSAFE_getByType(ChannelContextMenuModal).props.onEpgMappingSaved({
+          id: "db-only",
+          name: "DB Program Channel",
+          url: "https://example.com/d.m3u8",
+          category: "News",
+        });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(360);
+        await Promise.resolve();
+      });
+      expect(progSpy).toHaveBeenCalledTimes(callsBefore + 1);
+
+      // Error branch clears programs cleanly without crashing
+      act(() => {
+        fireEvent.changeText(input, "errquery");
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(360);
+        await Promise.resolve();
+      });
+      expect(queryByText("DB News Special")).toBeNull();
+    } finally {
+      dbSearchSpy.mockRestore();
+      dbByIdsSpy.mockRestore();
+      progSpy.mockRestore();
+    }
+  });
 });

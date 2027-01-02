@@ -40,6 +40,7 @@ describe("jiotv-player adapter", () => {
       channels: [],
     });
     expect(await adapter.getEpg("173")).toEqual({ isStale: true, programs: [] });
+    expect(await adapter.getEpgWindowBatch(["173"], 1000, 2000)).toEqual({});
     expect(await adapter.refreshEpg("173")).toEqual({ isStale: true, programs: [] });
     expect(await adapter.tuneChannel("173")).toBe(false);
     expect(await adapter.tunePreview("173")).toBe(false);
@@ -106,6 +107,9 @@ describe("jiotv-player adapter", () => {
         ],
       })),
       getEpg: jest.fn(async () => ({ isStale: false, programs: [] })),
+      getEpgWindowBatch: jest.fn(async () => ({
+        "173": { isStale: false, programs: [] },
+      })),
       refreshEpg: jest.fn(async () => ({ isStale: false, programs: [] })),
       tuneChannel: jest.fn(async () => true),
       tunePreview: jest.fn(async () => true),
@@ -137,6 +141,8 @@ describe("jiotv-player adapter", () => {
     expect((await adapter.listChannels(null, null, 100, 0))[0].language).toBe("Hindi");
     expect((await adapter.searchChannels("aaj", 50, 0, 3)).channels[0].id).toBe("jiotv:173");
     expect((await adapter.getEpg("173")).isStale).toBe(false);
+    expect((await adapter.getEpgWindowBatch(["173"], 1000, 2000))["173"].isStale).toBe(false);
+    expect(binding.getEpgWindowBatch).toHaveBeenCalledWith(["173"], 1000, 2000);
     expect((await adapter.refreshEpg("173")).isStale).toBe(false);
     expect(await adapter.tuneChannel("173")).toBe(true);
     expect(await adapter.tunePreview("173")).toBe(true);

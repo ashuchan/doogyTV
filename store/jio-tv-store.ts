@@ -14,8 +14,14 @@ import {
   toJioTVSentinelUrl,
 } from "@/services/jiotv-adapter";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import {
+  acquireJioEpgSlot,
+  clearInFlightJioEpg,
+  deleteInFlightJioEpg,
+  getInFlightJioEpg,
+  setInFlightJioEpg,
+} from "@/services/jio-epg-limiter";
 
-const MAX_CONCURRENT_EPG_FETCHES = 2;
 const CATALOG_PAGE_LIMIT = 1500;
 export const MAX_IN_MEMORY_EPG = 50;
 
@@ -157,8 +163,6 @@ export interface JioTVState extends JioTVPersistedPrefs {
   resetDrmPreference: () => Promise<boolean>;
 }
 
-const activeEpgRequests = new Map<string, Promise<JioEpgResponse | null>>();
-let runningEpgFetches = 0;
 let logoutGeneration = 0;
 
 export const useJioTVStore = create<JioTVState>()(
@@ -289,16 +293,28 @@ export const useJioTVStore = create<JioTVState>()(
       loadEpg: (channelId, forceRefresh = false) => {
         const cleanId = channelId.trim();
         if (!cleanId) return Promise.resolve(null);
-        const inflight = activeEpgRequests.get(cleanId);
-        if (inflight) return inflight;
-        if (runningEpgFetches >= MAX_CONCURRENT_EPG_FETCHES) {
+        const gen = logoutGeneration;
+        const inflight = getInFlightJioEpg(cleanId);
+        if (inflight) {
+          inflight
+            .then((res) => {
+              if (gen === logoutGeneration && res) {
+                set((state) => ({
+                  epgByChannel: upsertEpgLru(state.epgByChannel, cleanId, res),
+                }));
+              }
+            })
+            .catch(() => {});
+          return inflight;
+        }
+        const release = acquireJioEpgSlot();
+        if (!release) {
           return Promise.resolve(get().epgByChannel[cleanId] ?? null);
         }
 
-        const gen = logoutGeneration;
+        let settled = false;
         let task!: Promise<JioEpgResponse | null>;
         task = (async () => {
-          runningEpgFetches += 1;
           let cachedFallback: JioEpgResponse | null = null;
           try {
             const adapter = getJioTVAdapter();
@@ -329,23 +345,21 @@ export const useJioTVStore = create<JioTVState>()(
             }
             return get().epgByChannel[cleanId] ?? null;
           } finally {
-            if (gen === logoutGeneration) {
-              runningEpgFetches = Math.max(0, runningEpgFetches - 1);
-              if (activeEpgRequests.get(cleanId) === task) {
-                activeEpgRequests.delete(cleanId);
-              }
-            }
+            settled = true;
+            deleteInFlightJioEpg(cleanId, task);
+            release();
           }
         })();
 
-        activeEpgRequests.set(cleanId, task);
+        if (!settled) {
+          setInFlightJioEpg(cleanId, task);
+        }
         return task;
       },
 
       logout: async () => {
         logoutGeneration += 1;
-        activeEpgRequests.clear();
-        runningEpgFetches = 0;
+        clearInFlightJioEpg();
         let ok = false;
         try {
           ok = await getJioTVAdapter().logout();

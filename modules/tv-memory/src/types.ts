@@ -38,6 +38,15 @@ export interface JioTvSqliteCatalogBudget {
   epgRetentionHours: number;
 }
 
+export interface IptvEpgSqliteBudget {
+  maxMb: number;
+  retentionPastHours: number;
+  retentionFutureHours: number;
+  maxCompressedMb: number;
+  maxDecompressedMb: number;
+  maxProgramsPerSync: number;
+}
+
 export interface AsyncStorageBudget {
   maxKb: number;
   maxBytes: number;
@@ -86,6 +95,7 @@ export interface MemoryBudget {
   glideDiskCache: GlideDiskCacheBudget;
   iptvSqliteCatalog: IptvSqliteCatalogBudget;
   jiotvSqliteCatalog: JioTvSqliteCatalogBudget;
+  iptvEpgSqlite: IptvEpgSqliteBudget;
   asyncStorage: AsyncStorageBudget;
   tokenCoordinator: TokenCoordinatorBudget;
   jioTvMedia3Buffer: JioTvMedia3BufferBudget;
@@ -141,10 +151,97 @@ export interface ProcessMemoryStats {
   graphicsBytes: number;
   catalogDbBytes: number;
   jioDbBytes: number;
+  epgDbBytes: number;
   glideDiskBytes: number;
   asyncStorageBytes: number;
   activePressureTier: PressureTier;
   governorMode: GovernorMode;
+}
+
+export interface EpgProgramItem {
+  channelId: string;
+  startEpochMs: number;
+  endEpochMs: number;
+  title: string;
+  subTitle?: string | null;
+  description?: string | null;
+  category?: string | null;
+  episodeLabel?: string | null;
+  iconUrl?: string | null;
+}
+
+export interface EpgNowNextItem {
+  channelId: string;
+  now: EpgProgramItem | null;
+  next: EpgProgramItem | null;
+  matchTier: number;
+  effectiveShiftMin: number;
+}
+
+export interface EpgSyncStatusResult {
+  sourceId: string;
+  status: string;
+  matchedChannels: number;
+  programCount: number;
+  durationMs?: number;
+  errorCode?: string | null;
+}
+
+export interface EpgSourceItem {
+  id: string;
+  name: string;
+  urlDisplay: string;
+  origin: "user" | "playlist";
+  playlistId?: string | null;
+  allowLan: boolean;
+  priority: number;
+  enabled: boolean;
+  etag?: string | null;
+  lastModified?: string | null;
+  lastSyncedMs: number;
+  consecutiveFailures: number;
+  nextRetryAfterMs: number;
+  status: string;
+  lastErrorCode?: string | null;
+  matchedChannels: number;
+  programCount: number;
+}
+
+export interface EpgUrlValidationResult {
+  valid: boolean;
+  isLan: boolean;
+  maskedUrl?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface EpgChannelOverrideItem {
+  channelId: string;
+  sourceId: string;
+  xmltvId: string;
+  timeShiftMin: number;
+  updatedAtMs: number;
+}
+
+export interface EpgSourceChannelItem {
+  epgChannelPk: number;
+  sourceId: string;
+  xmltvId: string;
+  displayName: string;
+  iconUrl?: string | null;
+}
+
+export interface EpgProgramSearchItem {
+  channelId: string;
+  sourceId: string;
+  startEpochMs: number;
+  endEpochMs: number;
+  title: string;
+  subTitle?: string | null;
+  category?: string | null;
+  episodeLabel?: string | null;
+  effectiveShiftMin: number;
+  matchTier: number;
 }
 
 export interface PurgeResult {
@@ -173,6 +270,8 @@ export interface CatalogChannelSummary {
   tvgId?: string | null;
   channelNumber?: number | null;
   sortOrder: number;
+  tvgName?: string | null;
+  tvgShiftMin?: number | null;
 }
 
 export interface CatalogPage<T> {
@@ -201,6 +300,8 @@ export interface CatalogFavoriteItem {
   tvgId?: string | null;
   channelNumber?: number | null;
   sortOrder?: number;
+  tvgName?: string | null;
+  tvgShiftMin?: number | null;
 }
 
 export interface CatalogRecentlyWatchedItem {
@@ -282,6 +383,33 @@ export interface TvMemoryAdapter {
   clearDiagnostics(): Promise<boolean>;
   getProcessMemoryStats(): Promise<ProcessMemoryStats>;
   purgeAllCaches(): Promise<PurgeResult>;
+
+  // Stage 1B EPG APIs
+  epgAcquirePlaybackPreemption(ownerId: string): boolean;
+  epgReleasePlaybackPreemption(ownerId: string): boolean;
+  epgIsPlaybackPreempted(): boolean;
+  epgSyncSource(sourceId: string, forceRefresh?: boolean): Promise<EpgSyncStatusResult>;
+  epgSyncAll(forceRefresh?: boolean): Promise<EpgSyncStatusResult[]>;
+  epgGetNowNext(channelId: string, nowMs?: number): Promise<EpgNowNextItem | null>;
+  epgGetGuideWindow(channelIds: string[], windowStartMs: number, windowEndMs: number): Promise<Record<string, EpgProgramItem[]>>;
+  epgGetMode(): Promise<string>;
+  epgSetMode(mode: string): Promise<boolean>;
+  epgSetChannelOverride(channelId: string, sourceId: string, xmltvId: string, timeShiftMin?: number): Promise<boolean>;
+  epgGetChannelOverride(channelId: string): Promise<EpgChannelOverrideItem | null>;
+  epgClearChannelOverride(channelId: string): Promise<boolean>;
+  epgSearchSourceChannels(sourceId: string, query: string, limit?: number): Promise<EpgSourceChannelItem[]>;
+  epgSearchPrograms(query: string, nowMs?: number, limit?: number): Promise<EpgProgramSearchItem[]>;
+  epgCancelAndPurge(): Promise<boolean>;
+  epgGetDatabaseSize(): Promise<number>;
+
+  // Stage 2A EPG Source Management APIs
+  epgGetSources(): Promise<EpgSourceItem[]>;
+  epgAddSource(name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null>;
+  epgDeleteSource(sourceId: string): Promise<boolean>;
+  epgSetSourceEnabled(sourceId: string, enabled: boolean): Promise<boolean>;
+  epgSetSourcePriority(sourceId: string, priority: number): Promise<boolean>;
+  epgResetSourceQuarantine(sourceId: string): Promise<boolean>;
+  epgValidateSourceUrl(url: string, allowLan?: boolean): Promise<EpgUrlValidationResult>;
 }
 
 export interface TvMemoryNativeBinding {
@@ -298,7 +426,7 @@ export interface TvMemoryNativeBinding {
   catalogIngestM3uContent?(playlistId: string, name: string, url: string, content: string): Promise<CatalogSyncResult>;
   catalogGetPlaylists?(): CatalogPlaylist[];
   catalogGetPlaylist?(playlistId: string): CatalogPlaylist | null;
-  catalogDeletePlaylist?(playlistId: string): boolean;
+  catalogDeletePlaylist?(playlistId: string): boolean | Promise<boolean>;
 
   catalogGetChannelsPaged?(playlistId: string | null, category: string | null, cursorSortOrder: number | null, cursorId: string | null, limit: number | null): CatalogPage<CatalogChannelSummary>;
   catalogGetChannel?(channelId: string): CatalogChannelSummary | null;
@@ -336,4 +464,31 @@ export interface TvMemoryNativeBinding {
   clearDiagnostics?(): boolean;
   getProcessMemoryStats?(): Promise<ProcessMemoryStats>;
   purgeAllCaches?(): Promise<PurgeResult>;
+
+  // Stage 1B EPG APIs
+  epgAcquirePlaybackPreemption?(ownerId: string): boolean;
+  epgReleasePlaybackPreemption?(ownerId: string): boolean;
+  epgIsPlaybackPreempted?(): boolean;
+  epgSyncSource?(sourceId: string, forceRefresh: boolean | null): Promise<EpgSyncStatusResult>;
+  epgSyncAll?(forceRefresh: boolean | null): Promise<EpgSyncStatusResult[]>;
+  epgGetNowNext?(channelId: string, nowMs: number | null): Promise<EpgNowNextItem | null>;
+  epgGetGuideWindow?(channelIds: string[], windowStartMs: number, windowEndMs: number): Promise<Record<string, EpgProgramItem[]>>;
+  epgGetMode?(): Promise<string>;
+  epgSetMode?(mode: string): Promise<boolean>;
+  epgSetChannelOverride?(channelId: string, sourceId: string, xmltvId: string, timeShiftMin: number | null): Promise<boolean>;
+  epgGetChannelOverride?(channelId: string): Promise<EpgChannelOverrideItem | null>;
+  epgClearChannelOverride?(channelId: string): Promise<boolean>;
+  epgSearchSourceChannels?(sourceId: string, query: string, limit: number | null): Promise<EpgSourceChannelItem[]>;
+  epgSearchPrograms?(query: string, nowMs: number | null, limit: number | null): Promise<EpgProgramSearchItem[]>;
+  epgCancelAndPurge?(): Promise<boolean>;
+  epgGetDatabaseSize?(): Promise<number>;
+
+  // Stage 2A EPG Source Management APIs
+  epgGetSources?(): Promise<EpgSourceItem[]>;
+  epgAddSource?(name: string, url: string, allowLan: boolean | null, priority: number | null): Promise<EpgSourceItem | null>;
+  epgDeleteSource?(sourceId: string): Promise<boolean>;
+  epgSetSourceEnabled?(sourceId: string, enabled: boolean): Promise<boolean>;
+  epgSetSourcePriority?(sourceId: string, priority: number): Promise<boolean>;
+  epgResetSourceQuarantine?(sourceId: string): Promise<boolean>;
+  epgValidateSourceUrl?(url: string, allowLan: boolean | null): Promise<EpgUrlValidationResult>;
 }

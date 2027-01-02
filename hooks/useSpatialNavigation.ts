@@ -23,6 +23,7 @@ export interface UseSpatialNavigationOptions {
   scrollViewRef?: React.RefObject<ScrollView | null>;
   rowOffsetsRef?: React.RefObject<Record<number, number>>;
   onNavigateToSidebar?: () => void;
+  onGuide?: () => void;
 }
 
 export function useSpatialNavigation({
@@ -37,6 +38,7 @@ export function useSpatialNavigation({
   scrollViewRef,
   rowOffsetsRef,
   onNavigateToSidebar,
+  onGuide,
 }: UseSpatialNavigationOptions) {
   const [focusState, setFocusState] = useState<{ row: number; col: number }>({
     row: initialRow,
@@ -197,6 +199,7 @@ export function useSpatialNavigation({
     onSelect: handleSelect,
     onMenu: handleMenu,
     onBack: onBack,
+    onGuide: onGuide,
   });
 
   const isItemFocused = useCallback(

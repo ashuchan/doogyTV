@@ -53,6 +53,7 @@ describe("MemoryInspectorScreen", () => {
       graphicsBytes: 25 * 1024 * 1024,
       catalogDbBytes: 4 * 1024 * 1024,
       jioDbBytes: 8 * 1024 * 1024,
+      epgDbBytes: 2 * 1024 * 1024,
       glideDiskBytes: 12 * 1024 * 1024,
       asyncStorageBytes: 100 * 1024,
       activePressureTier: "normal",
@@ -66,6 +67,14 @@ describe("MemoryInspectorScreen", () => {
       glideDiskCache: { maxMb: 40, directory: "image_manager_disk_cache" },
       iptvSqliteCatalog: { maxMb: 15, autoVacuum: "INCREMENTAL", walMode: true },
       jiotvSqliteCatalog: { maxMb: 25, epgRetentionHours: 24 },
+      iptvEpgSqlite: {
+        maxMb: 12,
+        retentionPastHours: 2,
+        retentionFutureHours: 24,
+        maxCompressedMb: 12,
+        maxDecompressedMb: 64,
+        maxProgramsPerSync: 25000,
+      },
       asyncStorage: { maxKb: 512, maxBytes: 524288 },
       tokenCoordinator: { maxEntries: 64 },
       jioTvMedia3Buffer: {
@@ -131,6 +140,7 @@ describe("MemoryInspectorScreen", () => {
       expect(getByText("Glide Disk Cache")).toBeTruthy();
       expect(getByText("IPTV SQLite Catalog")).toBeTruthy();
       expect(getByText("JioTV SQLite Catalog")).toBeTruthy();
+      expect(getByText("IPTV EPG SQLite")).toBeTruthy();
       expect(getByText("Purge All Caches")).toBeTruthy();
       expect(getByText("Refresh")).toBeTruthy();
       expect(getByText("Clear Log")).toBeTruthy();
@@ -295,6 +305,7 @@ describe("MemoryInspectorScreen", () => {
       graphicsBytes: 25 * 1024 * 1024,
       catalogDbBytes: 4 * 1024 * 1024,
       jioDbBytes: 8 * 1024 * 1024,
+      epgDbBytes: 2 * 1024 * 1024,
       glideDiskBytes: 12 * 1024 * 1024,
       asyncStorageBytes: 100 * 1024,
       activePressureTier: "tight",

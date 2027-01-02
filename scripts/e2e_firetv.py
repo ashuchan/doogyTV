@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
@@ -60,7 +61,11 @@ def load_memory_budget(path: Path | None = None) -> dict[str, Any] | None:
             else:
                 return None
     try:
-        return json.loads(candidate.read_text(encoding="utf-8"))
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            print(f"[WARN] Failed to load memory budget from {candidate}: expected JSON object")
+            return None
+        return data
     except (json.JSONDecodeError, OSError) as exc:
         print(f"[WARN] Failed to load memory budget from {candidate}: {exc}")
         return None
@@ -99,6 +104,32 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SAFE_HOSTNAME_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
 SAFE_INPUT_TEXT_RE = re.compile(r"\A[A-Za-z0-9 _.,:@/+=-]+\Z")
 MAX_PNG_PIXELS = 16_000_000  # Up to 4K+ screenshots
+POST_PURGE_EPG_MAX_MB = 0.5
+MAX_EPG_FIXTURE_URL_LEN = 512
+DEFAULT_EPG_SQLITE_MAX_MB: dict[str, float] = {"lowRam": 12.0, "standard": 24.0}
+
+# Intentionally stricter than ADR ALLOW_RFC1918_LAN: rejects ?, &, %, IPv6 brackets,
+# .local, whitespace, control characters, and userinfo for shell/ADB/report safety.
+_SAFE_URL_RE = re.compile(r"\A[A-Za-z0-9._:/+=-]+\Z")
+_RFC1035_LABEL_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+_HEX_OR_DIGITS_RE = re.compile(r"\A(?:0[xX][0-9A-Fa-f]+|[0-9]+)\Z")
+
+_BLOCKED_IPV4_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
+)
+_LAN_IPV4_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1013,9 +1044,13 @@ def detect_ram_tier(client: AdbClient, budget: dict[str, Any] | None = None) -> 
         m = re.search(r"MemTotal:\s*(\d+)\s*kB", meminfo_out, re.IGNORECASE)
         if m:
             mem_kb = int(m.group(1))
-            ceiling_mb = 1600
-            if budget and "thresholds" in budget:
-                ceiling_mb = budget["thresholds"].get("lowRamTotalMemMbCeiling", 1600)
+            ceiling_mb = 1600.0
+            if isinstance(budget, dict) and isinstance(budget.get("thresholds"), dict):
+                ceiling_mb = _positive_finite_number(
+                    budget["thresholds"].get("lowRamTotalMemMbCeiling"),
+                    1600.0,
+                    label="thresholds.lowRamTotalMemMbCeiling",
+                )
             if (mem_kb / 1024.0) <= ceiling_mb:
                 return "lowRam"
             return "standard"
@@ -1107,14 +1142,224 @@ def parse_am_start_total_time_ms(output: str) -> int | None:
     return None
 
 
+def _positive_finite_number(value: Any, fallback: float, label: str = "") -> float:
+    """Returns float(value) iff value is a finite positive non-bool number, else fallback."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if value is not None and label:
+            print(f"[WARN] Invalid numeric budget value for {label}: {value!r}; using {fallback}")
+        return fallback
+    val = float(value)
+    if not math.isfinite(val) or val <= 0.0:
+        if label:
+            print(f"[WARN] Non-positive/non-finite budget value for {label}: {value!r}; using {fallback}")
+        return fallback
+    return val
+
+
+def get_subsystem_max_mb(
+    budget: dict[str, Any] | None,
+    subsystem: str,
+    tier: str,
+    default_low: float,
+    default_std: float,
+) -> float:
+    """Reads subsystems.<subsystem>.<tier>.maxMb safely with fail-closed fallback."""
+    fallback = default_low if tier == "lowRam" else default_std
+    if not isinstance(budget, dict):
+        return fallback
+    subsystems_cfg = budget.get("subsystems")
+    if not isinstance(subsystems_cfg, dict):
+        return fallback
+    sub_cfg = subsystems_cfg.get(subsystem)
+    if not isinstance(sub_cfg, dict):
+        return fallback
+    tier_cfg = sub_cfg.get(tier)
+    if not isinstance(tier_cfg, dict):
+        return fallback
+    return _positive_finite_number(
+        tier_cfg.get("maxMb"),
+        fallback,
+        label=f"subsystems.{subsystem}.{tier}.maxMb",
+    )
+
+
+def _get_async_storage_max_mb(budget: dict[str, Any] | None, tier: str) -> float:
+    """Reads subsystems.asyncStorage.<tier>.maxBytes safely as rounded MB."""
+    fallback_bytes = 524288.0 if tier == "lowRam" else 1048576.0
+    max_bytes = fallback_bytes
+    if isinstance(budget, dict):
+        subsystems_cfg = budget.get("subsystems")
+        async_cfg = subsystems_cfg.get("asyncStorage") if isinstance(subsystems_cfg, dict) else None
+        tier_cfg = async_cfg.get(tier) if isinstance(async_cfg, dict) else None
+        if isinstance(tier_cfg, dict):
+            max_bytes = _positive_finite_number(
+                tier_cfg.get("maxBytes"),
+                fallback_bytes,
+                label=f"subsystems.asyncStorage.{tier}.maxBytes",
+            )
+    return round(max_bytes / (1024.0 * 1024.0), 2)
+
+
+def mask_url_for_display(raw_url: str) -> str:
+    """Formats URL as scheme://host[:non-default-port]/<path<=64>, or '<invalid-url>'."""
+    if not isinstance(raw_url, str):
+        return "<invalid-url>"
+    stripped = raw_url.strip()
+    if (
+        not stripped
+        or "\\" in stripped
+        or any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F or ch in ("\u2028", "\u2029") for ch in stripped)
+    ):
+        return "<invalid-url>"
+    q_idx = stripped.find("?")
+    h_idx = stripped.find("#")
+    cut_candidates = [idx for idx in (q_idx, h_idx) if idx != -1]
+    cut_idx = min(cut_candidates) if cut_candidates else -1
+    at_idx = stripped.find("@")
+    if at_idx != -1 and cut_idx != -1 and cut_idx < at_idx:
+        return "<invalid-url>"
+    try:
+        parsed = urllib.parse.urlsplit(stripped)
+        port = parsed.port
+    except ValueError:
+        return "<invalid-url>"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "<invalid-url>"
+    host = parsed.hostname.lower()
+    host_fmt = f"[{host}]" if ":" in host else host
+    default_port = 80 if parsed.scheme == "http" else 443
+    port_part = f":{port}" if port is not None and port != default_port else ""
+    path = parsed.path or "/"
+    if len(path) > 64:
+        path = path[:64] + "..."
+    return f"{parsed.scheme}://{host_fmt}{port_part}{path}"
+
+
+def validate_epg_fixture_url(raw_url: str) -> tuple[str, bool]:
+    """Validates an opt-in pre-provisioned XMLTV/GZ fixture URL and returns (url, is_lan)."""
+    if not isinstance(raw_url, str):
+        raise ValueError("EPG fixture URL must be a string")
+    masked = mask_url_for_display(raw_url)
+    if not (1 <= len(raw_url) <= MAX_EPG_FIXTURE_URL_LEN):
+        raise ValueError(f"EPG fixture URL length out of range (1..{MAX_EPG_FIXTURE_URL_LEN}): {masked}")
+    if raw_url.startswith("-") or not raw_url.startswith(("http://", "https://")):
+        raise ValueError(f"EPG fixture URL must start with lowercase http:// or https://: {masked}")
+    if not _SAFE_URL_RE.fullmatch(raw_url):
+        raise ValueError(f"EPG fixture URL contains disallowed characters: {masked}")
+    try:
+        if sanitize_adb_input_text(raw_url) != raw_url:
+            raise ValueError(f"EPG fixture URL failed ADB input safety check: {masked}")
+    except ValueError as exc:
+        raise ValueError(f"EPG fixture URL failed ADB input safety check: {masked}") from exc
+
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Malformed EPG fixture URL: {masked}") from exc
+
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError(f"EPG fixture URL must not contain userinfo: {masked}")
+    if parsed.netloc.endswith(":"):
+        raise ValueError(f"EPG fixture URL has empty port: {masked}")
+    if port is not None and (not (1 <= port <= 65535) or port == 5555):
+        raise ValueError(f"EPG fixture URL port disallowed (1..65535, !=5555): {masked}")
+
+    host = (parsed.hostname or "").lower()
+    if not (1 <= len(host) <= 253) or host.endswith(".") or ":" in host:
+        raise ValueError(f"Invalid host in EPG fixture URL: {masked}")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError(f"Disallowed local hostname in EPG fixture URL: {masked}")
+
+    segments = host.split(".")
+    looks_numeric_ip = (
+        host.isdigit()
+        or host.startswith("0x")
+        or all(_HEX_OR_DIGITS_RE.fullmatch(seg) for seg in segments)
+    )
+    if looks_numeric_ip:
+        try:
+            ipv4 = ipaddress.IPv4Address(host)
+        except ValueError as exc:
+            raise ValueError(f"Invalid or non-canonical IPv4 host in EPG fixture URL: {masked}") from exc
+        if str(ipv4) != host:
+            raise ValueError(f"Non-canonical IPv4 host in EPG fixture URL: {masked}")
+        if any(ipv4 in net for net in _BLOCKED_IPV4_NETWORKS):
+            raise ValueError(f"Blocked IPv4 range in EPG fixture URL: {masked}")
+        return raw_url, any(ipv4 in net for net in _LAN_IPV4_NETWORKS)
+
+    if not all(_RFC1035_LABEL_RE.fullmatch(seg) for seg in segments):
+        raise ValueError(f"Invalid hostname in EPG fixture URL: {masked}")
+    return raw_url, False
+
+
 def count_settings_playlists(texts: list[str]) -> int:
-    """Counts rendered playlist summary rows in Settings screen text dumps."""
+    """Counts rendered playlist summary rows in Settings screen text dumps.
+
+    Precondition: Settings ScrollView is scrolled to y=0 and fits the playlist rows
+    within the 960x540dp TV viewport.
+    """
     count = 0
     for text in texts:
         low = text.lower()
         if "channels" in low and "last updated:" in low:
             count += 1
     return count
+
+
+_EPG_SOURCES_COUNT_RE = re.compile(r"Configured XMLTV Sources\s*\((\d+)\)", re.IGNORECASE)
+# Subscreen-exclusive labels (bare "EPG Sources" / "Memory & Cache Inspector" appear on Settings).
+_EPG_SOURCES_OPENED_MARKERS: tuple[str, ...] = (
+    "Configured XMLTV Sources",
+    "Add XMLTV Guide",
+    "Refresh All Guides",
+)
+_NON_SETTINGS_MARKERS: tuple[str, ...] = (
+    "Configured XMLTV Sources",
+    "Sync Mode",
+    "Add XMLTV Guide",
+    "Refresh All Guides",
+    "Budget vs. Live Usage",
+    "TvMemoryGovernor Mode",
+    "Reading memory snapshot",
+)
+_PHASE_10_CHECKS: tuple[str, ...] = (
+    "inspector-opened",
+    "inspector-sqlite-catalog-budget",
+    "inspector-asyncstorage-budget",
+    "inspector-glide-disk-budget",
+    "inspector-epg-sqlite-budget",
+    "inspector-governor-mode-toggle",
+    "inspector-purge-all-caches",
+    "inspector-epg-sqlite-post-purge",
+    "inspector-back-to-settings",
+    "inspector-post-purge-playlists-retained",
+    "inspector-post-purge-epg-sources-retained",
+)
+
+
+def _is_settings_screen(texts: list[str]) -> bool:
+    """Returns True only when UI dump belongs to the main Settings tab."""
+    if not texts or contains_any_text(texts, _NON_SETTINGS_MARKERS):
+        return False
+    has_appearance = contains_any_text(texts, ("Appearance",))
+    has_playlists_heading = any(t.strip().lower() == "playlists" for t in texts)
+    has_dark_mode = contains_any_text(texts, ("Dark Mode",))
+    return has_appearance and (has_playlists_heading or has_dark_mode)
+
+
+def parse_epg_source_count(texts: list[str]) -> int | None:
+    """Parses 'Configured XMLTV Sources (N)'; distinguishes loading (0) from settled empty."""
+    for text in texts:
+        match = _EPG_SOURCES_COUNT_RE.search(text)
+        if match:
+            count = int(match.group(1))
+            if count >= 1:
+                return count
+            if contains_any_text(texts, ("No XMLTV Sources Configured",)):
+                return 0
+            return None
+    return None
 
 
 _INSPECTOR_SUBSYSTEM_LABELS: tuple[str, ...] = (
@@ -1125,6 +1370,7 @@ _INSPECTOR_SUBSYSTEM_LABELS: tuple[str, ...] = (
     "IPTV SQLite Catalog",
     "JioTV SQLite Catalog",
     "AsyncStorage Preferences",
+    "IPTV EPG SQLite",
 )
 
 _INSPECTOR_USAGE_RE = re.compile(
@@ -2466,30 +2712,109 @@ def run_phase_9(
     )
 
 
+def _poll_epg_sources_loaded(client: AdbClient, max_wait_s: float = 5.0) -> list[str]:
+    """Polls until EPG Sources finishes loading, leaves the screen, or times out."""
+    poll_start = time.monotonic()
+    while True:
+        texts_now = client.dump_texts()
+        if parse_epg_source_count(texts_now) is not None:
+            return texts_now
+        if texts_now and not contains_any_text(texts_now, _EPG_SOURCES_OPENED_MARKERS):
+            return texts_now
+        if time.monotonic() - poll_start >= max_wait_s:
+            return texts_now
+        time.sleep(0.5)
+
+
+def _poll_purge_completed(client: AdbClient, max_wait_s: float = 4.0) -> list[str]:
+    """Polls while 'Purging...' or transient empty dumps occur until refreshed stats appear."""
+    poll_start = time.monotonic()
+    while True:
+        texts_now = client.dump_texts()
+        if texts_now and not contains_any_text(texts_now, ("Purging...",)):
+            return texts_now
+        if time.monotonic() - poll_start >= max_wait_s:
+            return texts_now
+        time.sleep(0.5)
+
+
+def _evaluate_budget_bar(
+    entry: dict[str, Any] | None,
+    label: str,
+    expected_ui_budget_mb: float,
+    tier: str,
+    ceiling_mb: float | None = None,
+) -> tuple[bool, str]:
+    """Evaluates an Inspector usage bar against ceiling_mb and expected UI budget."""
+    limit_mb = expected_ui_budget_mb if ceiling_mb is None else ceiling_mb
+    if entry is None:
+        return False, f"Missing '{label}' bar in Inspector UI [{tier}]"
+    used_raw = entry.get("used_mb")
+    ui_budget_raw = entry.get("budget_mb")
+    if (
+        isinstance(used_raw, bool)
+        or not isinstance(used_raw, (int, float))
+        or isinstance(ui_budget_raw, bool)
+        or not isinstance(ui_budget_raw, (int, float))
+    ):
+        return False, f"Invalid numeric values for '{label}' bar [{tier}]"
+    used_mb = float(used_raw)
+    ui_budget_mb = float(ui_budget_raw)
+    if not math.isfinite(used_mb) or not math.isfinite(ui_budget_mb):
+        return False, f"Non-finite values for '{label}' bar [{tier}]"
+    budget_match = math.isclose(ui_budget_mb, expected_ui_budget_mb, abs_tol=0.1)
+    passed = (0.0 <= used_mb <= limit_mb) and budget_match
+    limit_label = "post_purge_max" if ceiling_mb is not None else "budget"
+    detail = (
+        f"{label}: {used_mb}MB <= {limit_label}={limit_mb}MB "
+        f"(ui_budget={ui_budget_mb}MB) [{tier}]"
+    )
+    if not budget_match:
+        detail += " [BUDGET MISMATCH]"
+    return passed, detail
+
+
+def _fail_phase_10_checks(
+    results: list[CheckResult],
+    check_names: tuple[str, ...],
+    reason: str,
+    artifact: Path | None = None,
+) -> None:
+    for check_name in check_names:
+        _record(results, 10, check_name, False, reason, artifact=artifact)
+
+
 def run_phase_10(
     client: AdbClient,
     results: list[CheckResult],
     budget: dict[str, Any] | None = None,
+    epg_fixture_url: str | None = None,
 ) -> None:
-    """Settings Memory & Cache Inspector: budgets, governor toggle, and cache purge."""
+    """Settings Memory & Cache Inspector: budgets, governor toggle, purge & retention."""
+    safe_fixture_url: str | None = None
+    fixture_is_lan = False
+    masked_fixture_url: str | None = None
+    if epg_fixture_url is not None:
+        try:
+            safe_fixture_url, fixture_is_lan = validate_epg_fixture_url(epg_fixture_url)
+            masked_fixture_url = mask_url_for_display(safe_fixture_url)
+        except ValueError as exc:
+            _fail_phase_10_checks(results, _PHASE_10_CHECKS, str(exc))
+            return
+
     if budget is None:
         budget = load_memory_budget()
 
     tier = detect_ram_tier(client, budget)
-    subsystems_cfg = budget.get("subsystems", {}) if budget else {}
-    sqlite_max_mb = float(
-        subsystems_cfg.get("iptvSqliteCatalog", {})
-        .get(tier, {})
-        .get("maxMb", 15.0 if tier == "lowRam" else 25.0)
-    )
-    async_max_bytes = subsystems_cfg.get("asyncStorage", {}).get(tier, {}).get(
-        "maxBytes", 524288 if tier == "lowRam" else 1048576
-    )
-    async_max_mb = round(float(async_max_bytes) / (1024.0 * 1024.0), 2)
-    glide_disk_max_mb = float(
-        subsystems_cfg.get("glideDiskCache", {})
-        .get(tier, {})
-        .get("maxMb", 40.0 if tier == "lowRam" else 80.0)
+    sqlite_max_mb = get_subsystem_max_mb(budget, "iptvSqliteCatalog", tier, 15.0, 25.0)
+    async_max_mb = _get_async_storage_max_mb(budget, tier)
+    glide_disk_max_mb = get_subsystem_max_mb(budget, "glideDiskCache", tier, 40.0, 80.0)
+    epg_sqlite_max_mb = get_subsystem_max_mb(
+        budget,
+        "iptvEpgSqlite",
+        tier,
+        DEFAULT_EPG_SQLITE_MAX_MB["lowRam"],
+        DEFAULT_EPG_SQLITE_MAX_MB["standard"],
     )
 
     _open_sidebar_tab(client, steps_down=4)  # Settings
@@ -2497,23 +2822,53 @@ def run_phase_10(
         client.key(KEY_UP, wait_s=0.12)
 
     if client.dry_run:
-        _record(results, 10, "inspector-opened", True, "[dry-run]")
-        _record(results, 10, "inspector-sqlite-catalog-budget", True, "[dry-run]")
-        _record(results, 10, "inspector-asyncstorage-budget", True, "[dry-run]")
-        _record(results, 10, "inspector-glide-disk-budget", True, "[dry-run]")
-        _record(results, 10, "inspector-governor-mode-toggle", True, "[dry-run]")
-        _record(results, 10, "inspector-purge-all-caches", True, "[dry-run]")
-        _record(results, 10, "inspector-back-to-settings", True, "[dry-run]")
+        for check_name in _PHASE_10_CHECKS:
+            _record(results, 10, check_name, True, "[dry-run]")
         return
 
     client.out_dir.mkdir(parents=True, exist_ok=True)
     set_texts = client.dump_texts()
-    playlist_rows = max(1, count_settings_playlists(set_texts))
-    # Row 0: theme, Row 1: add-playlist, Rows 2..2+playlist_rows-1: playlists,
-    # next: update-settings, next: about, next: memory-inspector => 4 + playlist_rows
-    for _ in range(4 + playlist_rows):
+    if not _is_settings_screen(set_texts):
+        _fail_phase_10_checks(
+            results,
+            _PHASE_10_CHECKS,
+            "Skipped: Settings screen unconfirmed (refusing to send blind navigation keys)",
+        )
+        return
+
+    pre_playlists = count_settings_playlists(set_texts)
+    playlist_rows = max(1, pre_playlists)
+
+    # Row 0: theme, Row 1: add-playlist, Rows 2..2+playlist_rows-1: playlists (or restore-demo),
+    # next: update-settings, about, memory-inspector (4+playlist_rows), epg-sources (5+playlist_rows).
+    for _ in range(5 + playlist_rows):
         client.key(KEY_DOWN, wait_s=0.2)
     client.key(KEY_CENTER, wait_s=0.8)
+    epg_pre_texts = _poll_epg_sources_loaded(client)
+    epg_pre_opened = contains_any_text(epg_pre_texts, _EPG_SOURCES_OPENED_MARKERS)
+    pre_epg_sources = parse_epg_source_count(epg_pre_texts) if epg_pre_opened else None
+
+    if epg_pre_opened:
+        client.key(KEY_BACK, wait_s=0.45)
+        if not client.foreground_is_app():
+            _fail_phase_10_checks(
+                results,
+                _PHASE_10_CHECKS,
+                "Skipped: app left foreground returning from EPG Sources",
+            )
+            return
+        client.key(KEY_UP, wait_s=0.2)
+        client.key(KEY_CENTER, wait_s=0.8)
+    elif _is_settings_screen(epg_pre_texts):
+        client.key(KEY_UP, wait_s=0.2)
+        client.key(KEY_CENTER, wait_s=0.8)
+    else:
+        _fail_phase_10_checks(
+            results,
+            _PHASE_10_CHECKS,
+            "Skipped: EPG Sources screen unconfirmed (refusing to send blind navigation keys)",
+        )
+        return
 
     def _poll_inspector_loaded(max_wait_s: float = 6.0) -> list[str]:
         poll_start = time.monotonic()
@@ -2558,23 +2913,13 @@ def run_phase_10(
         ("inspector-sqlite-catalog-budget", "IPTV SQLite Catalog", sqlite_max_mb),
         ("inspector-asyncstorage-budget", "AsyncStorage Preferences", async_max_mb),
         ("inspector-glide-disk-budget", "Glide Disk Cache", glide_disk_max_mb),
+        ("inspector-epg-sqlite-budget", "IPTV EPG SQLite", epg_sqlite_max_mb),
     )
 
     # Fail closed before dispatching any mutating D-pad sequences if Inspector did not open
     if not opened:
-        for check_name, label, _max_mb in budget_checks:
-            _record(
-                results,
-                10,
-                check_name,
-                False,
-                f"Missing '{label}' bar in Inspector UI [{tier}]",
-                artifact=insp_path,
-            )
         skip_reason = "Skipped: Memory & Cache Inspector did not open (refusing to send mutating keys)"
-        _record(results, 10, "inspector-governor-mode-toggle", False, skip_reason)
-        _record(results, 10, "inspector-purge-all-caches", False, skip_reason)
-        _record(results, 10, "inspector-back-to-settings", False, skip_reason)
+        _fail_phase_10_checks(results, _PHASE_10_CHECKS[1:], skip_reason, artifact=insp_path)
         return
 
     # Governor mode toggle on Row 0 (top): ENFORCE(0) -> OBSERVE(1) -> OFF(2) -> restore ENFORCE(0)
@@ -2617,10 +2962,10 @@ def run_phase_10(
     # Fail closed before dispatching Row 1 scroll or Purge All Caches if app left foreground
     if not in_app_gov:
         skip_reason = "Skipped: app no longer in foreground after governor toggle (refusing to send mutating keys)"
-        for check_name, _label, _max_mb in budget_checks:
-            _record(results, 10, check_name, False, skip_reason, artifact=insp_path)
-        _record(results, 10, "inspector-purge-all-caches", False, skip_reason)
-        _record(results, 10, "inspector-back-to-settings", False, skip_reason)
+        remaining_after_gov = tuple(
+            name for name in _PHASE_10_CHECKS if name not in ("inspector-opened", "inspector-governor-mode-toggle")
+        )
+        _fail_phase_10_checks(results, remaining_after_gov, skip_reason, artifact=insp_path)
         return
 
     # Move down to Row 1 (scrolls bottom bars & Action row into view on 960x540dp TV)
@@ -2630,52 +2975,53 @@ def run_phase_10(
     parsed_scrolled = parse_memory_inspector_texts(scrolled_texts)
     parsed_sub = {**parsed_top["subsystems"], **parsed_scrolled["subsystems"]}
     for check_name, label, max_mb in budget_checks:
-        entry = parsed_sub.get(label)
-        if entry is None:
-            _record(
-                results,
-                10,
-                check_name,
-                False,
-                f"Missing '{label}' bar in Inspector UI [{tier}]",
-                artifact=insp_path,
-            )
-        else:
-            used_mb = entry["used_mb"]
-            ui_budget_mb = entry["budget_mb"]
-            budget_match = math.isclose(ui_budget_mb, max_mb, abs_tol=0.1)
-            passed = 0.0 <= used_mb <= max_mb and budget_match
-            detail = (
-                f"{label}: {used_mb}MB <= budget={max_mb}MB (ui_budget={ui_budget_mb}MB) [{tier}]"
-            )
-            if not budget_match:
-                detail += " [BUDGET MISMATCH]"
-            _record(
-                results,
-                10,
-                check_name,
-                passed,
-                detail,
-                artifact=insp_path,
-            )
+        passed, detail = _evaluate_budget_bar(parsed_sub.get(label), label, max_mb, tier)
+        _record(results, 10, check_name, passed, detail, artifact=insp_path)
 
     # Purge All Caches: already on Row 1, Col 0 -> TVConfirmModal defaults Cancel(0) -> Right(1) -> Confirm
     client.key(KEY_CENTER, wait_s=0.5)
     client.key(KEY_RIGHT, wait_s=0.25)
     client.key(KEY_CENTER, wait_s=1.8)
+    post_purge_texts = _poll_purge_completed(client)
     purge_path, _ = client.capture_screen("p10_after_purge", decode=False)
-    post_purge_texts = client.dump_texts()
     post_parsed = parse_memory_inspector_texts(post_purge_texts)
-    purge_ok = contains_any_text(post_purge_texts, ("Purged successfully",))
+    still_purging = contains_any_text(post_purge_texts, ("Purging...",))
+    purge_ok = contains_any_text(post_purge_texts, ("Purged successfully",)) and not still_purging
     freed = post_parsed["purge_freed_mb"]
     _record(
         results,
         10,
         "inspector-purge-all-caches",
         purge_ok,
-        f"purged={purge_ok}, freed_mb={freed}",
+        f"purged={purge_ok}, still_purging={still_purging}, freed_mb={freed}",
         artifact=purge_path,
     )
+
+    if still_purging:
+        _record(
+            results,
+            10,
+            "inspector-epg-sqlite-post-purge",
+            False,
+            f"Purge still in progress after polling timeout [{tier}]",
+            artifact=purge_path,
+        )
+    else:
+        epg_post_ok, epg_post_detail = _evaluate_budget_bar(
+            post_parsed["subsystems"].get("IPTV EPG SQLite"),
+            "IPTV EPG SQLite",
+            epg_sqlite_max_mb,
+            tier,
+            ceiling_mb=POST_PURGE_EPG_MAX_MB,
+        )
+        _record(
+            results,
+            10,
+            "inspector-epg-sqlite-post-purge",
+            epg_post_ok,
+            epg_post_detail,
+            artifact=purge_path,
+        )
 
     # Return to Settings
     client.key(KEY_BACK, wait_s=0.6)
@@ -2686,6 +3032,78 @@ def run_phase_10(
         "inspector-back-to-settings",
         back_ok,
         f"foreground_is_app={back_ok}",
+    )
+    if not back_ok:
+        _fail_phase_10_checks(
+            results,
+            ("inspector-post-purge-playlists-retained", "inspector-post-purge-epg-sources-retained"),
+            "Skipped: app no longer in foreground after leaving Inspector",
+        )
+        return
+
+    # Post-purge EPG Sources retention check (1 row below memory-inspector)
+    client.key(KEY_DOWN, wait_s=0.25)
+    client.key(KEY_CENTER, wait_s=0.8)
+    epg_post_texts = _poll_epg_sources_loaded(client)
+    epg_post_opened = contains_any_text(epg_post_texts, _EPG_SOURCES_OPENED_MARKERS)
+    post_epg_sources = parse_epg_source_count(epg_post_texts) if epg_post_opened else None
+    epg_retained = (
+        pre_epg_sources is not None
+        and post_epg_sources is not None
+        and post_epg_sources >= pre_epg_sources
+    )
+    epg_detail = f"epg_sources pre={pre_epg_sources} -> post={post_epg_sources}"
+    if safe_fixture_url is not None:
+        fixture_ok = (
+            pre_epg_sources is not None
+            and pre_epg_sources >= 1
+            and post_epg_sources is not None
+            and post_epg_sources >= 1
+        )
+        epg_retained = epg_retained and fixture_ok
+        epg_detail += f", fixture={masked_fixture_url}, lan={fixture_is_lan}, fixture_ok={fixture_ok}"
+    _record(
+        results,
+        10,
+        "inspector-post-purge-epg-sources-retained",
+        epg_retained,
+        epg_detail,
+    )
+
+    # Return to Settings top before counting playlists (Settings ScrollView stays scrolled down)
+    if epg_post_opened:
+        client.key(KEY_BACK, wait_s=0.45)
+        if not client.foreground_is_app():
+            _record(
+                results,
+                10,
+                "inspector-post-purge-playlists-retained",
+                False,
+                "Skipped: app left foreground returning from post-purge EPG Sources",
+            )
+            return
+    elif not _is_settings_screen(epg_post_texts):
+        _record(
+            results,
+            10,
+            "inspector-post-purge-playlists-retained",
+            False,
+            "Skipped: post-purge screen unconfirmed (refusing to send scroll keys)",
+        )
+        return
+
+    for _ in range(12):
+        client.key(KEY_UP, wait_s=0.12)
+    post_set_texts = client.dump_texts()
+    post_settings_ok = _is_settings_screen(post_set_texts)
+    post_playlists = count_settings_playlists(post_set_texts) if post_settings_ok else None
+    playlists_retained = post_playlists is not None and post_playlists >= pre_playlists
+    _record(
+        results,
+        10,
+        "inspector-post-purge-playlists-retained",
+        playlists_retained,
+        f"playlists pre={pre_playlists} -> post={post_playlists}, settings_ok={post_settings_ok}",
     )
 
 
@@ -2779,6 +3197,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--android-cli",
         help="Opt-in path to android CLI binary for layout dumps (default uses adb uiautomator dump to avoid API 28 UiAutomationService collisions).",
     )
+    parser.add_argument(
+        "--epg-fixture-url",
+        help=(
+            "Opt-in pre-provisioned XMLTV/GZ fixture URL verified to retain >= 1 EPG source "
+            "across Phase 10 Purge All Caches (validated and masked in reports)."
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true", help="Plan checks without touching a device.")
     return parser
 
@@ -2803,11 +3228,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.ip:
         parser.error("--ip is required unless --manifest-only is specified")
 
+    epg_fixture_url: str | None = None
     try:
         host, port = validate_ip_and_port(args.ip, args.port)
         phases = parse_phases(args.phases)
         zap_count = validate_int_range("--zap-count", args.zap_count, 1, 30)
         scroll_steps = validate_int_range("--scroll-steps", args.scroll_steps, 5, 100)
+        if args.epg_fixture_url is not None:
+            epg_fixture_url, _fixture_is_lan = validate_epg_fixture_url(args.epg_fixture_url)
     except ValueError as exc:
         parser.error(str(exc))
     serial = format_adb_serial(host, port)
@@ -2855,7 +3283,7 @@ def main(argv: list[str] | None = None) -> int:
         9: lambda c, r: run_phase_9(
             c, r, budget=budget, scroll_steps=scroll_steps, zap_count=zap_count
         ),
-        10: lambda c, r: run_phase_10(c, r, budget=budget),
+        10: lambda c, r: run_phase_10(c, r, budget=budget, epg_fixture_url=epg_fixture_url),
     }
     for phase in phases:
         if phase in phase_runners:

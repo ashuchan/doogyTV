@@ -251,6 +251,87 @@ class CatalogSyncCoordinatorTest {
     assertEquals("Connection refused", res["error"])
   }
 
+  @Test
+  fun testAutoDiscoverEpgSourcesWhenVaultPersistent() = runBlocking {
+    val persistentVault = CatalogUrlVault(InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = false))
+    val persistentCoord = CatalogSyncCoordinator(context, db, persistentVault)
+
+    val m3u = """
+      #EXTM3U x-tvg-url="https://epg.example.com/guide.xml.gz"
+      #EXTINF:-1 tvg-id="ch1",Channel 1
+      https://example.com/ch1.m3u8
+    """.trimIndent()
+
+    val res = persistentCoord.ingestM3uContent(
+      playlistId = "pl-auto-epg-1",
+      name = "Auto EPG Playlist",
+      url = "https://example.com/list.m3u",
+      content = m3u
+    )
+
+    assertEquals("synced", res["status"])
+    assertEquals(1, res["channelCount"])
+
+    val sources = db.getEpgSourcesForPlaylist("pl-auto-epg-1")
+    assertEquals(1, sources.size)
+    val src = sources[0]
+    assertEquals("pl-auto-epg-1", src["playlistId"])
+    assertEquals("playlist", src["origin"])
+    assertEquals("https://epg.example.com/guide.xml.gz", src["urlDisplay"])
+    assertEquals(true, src["enabled"])
+    assertEquals(100, src["priority"])
+    assertEquals(false, src["allowLan"])
+  }
+
+  @Test
+  fun testAutoDiscoverEpgSourcesVaultUnavailableIsolation() = runBlocking {
+    // vault is memory-only (from setUp())
+    val m3u = """
+      #EXTM3U x-tvg-url="https://epg.example.com/guide.xml"
+      #EXTINF:-1 tvg-id="ch1",Channel 1
+      https://example.com/ch1.m3u8
+    """.trimIndent()
+
+    // Must succeed without throwing or failing sync
+    val res = coordinator.ingestM3uContent(
+      playlistId = "pl-vault-iso",
+      name = "Vault Isolation",
+      url = "https://example.com/list.m3u",
+      content = m3u
+    )
+
+    assertEquals("synced", res["status"])
+    assertEquals(1, res["channelCount"])
+
+    // Sources were safely skipped due to vault unavailability
+    val sources = db.getEpgSourcesForPlaylist("pl-vault-iso")
+    assertEquals(0, sources.size)
+  }
+
+  @Test
+  fun testAutoDiscoverEpgSourcesCapLimits() = runBlocking {
+    val persistentVault = CatalogUrlVault(InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = false))
+    val persistentCoord = CatalogSyncCoordinator(context, db, persistentVault)
+
+    // Provide 4 URLs in header (should be capped at 3)
+    val m3u = """
+      #EXTM3U x-tvg-url="https://epg1.com/g.xml, https://epg2.com/g.xml, https://epg3.com/g.xml, https://epg4.com/g.xml"
+      #EXTINF:-1,Ch1
+      https://example.com/ch1.m3u8
+    """.trimIndent()
+
+    val res = persistentCoord.ingestM3uContent(
+      playlistId = "pl-capped",
+      name = "Capped EPG",
+      url = "https://example.com/list.m3u",
+      content = m3u
+    )
+
+    assertEquals("synced", res["status"])
+    val sources = db.getEpgSourcesForPlaylist("pl-capped")
+    assertEquals(3, sources.size)
+  }
+
   private class FakeHttpURLConnection(
     url: URL,
     private val responseCodeVal: Int,

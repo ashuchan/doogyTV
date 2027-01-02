@@ -118,7 +118,7 @@ export default function MemoryInspectorScreen() {
       scrollViewRef.current?.scrollTo({ y: 0, animated: true });
     } else if (focusedRow === 1) {
       scrollViewRef.current?.scrollTo({
-        y: Math.max(0, actionRowYRef.current - 120),
+        y: Math.max(0, actionRowYRef.current - 240),
         animated: true,
       });
     } else if (focusedRow === 2) {
@@ -222,6 +222,12 @@ export default function MemoryInspectorScreen() {
         label: "AsyncStorage Preferences",
         usedBytes: stats.asyncStorageBytes,
         budgetBytes: budget.asyncStorage.maxBytes,
+      },
+      {
+        key: "epgDb",
+        label: "IPTV EPG SQLite",
+        usedBytes: stats.epgDbBytes,
+        budgetBytes: budget.iptvEpgSqlite.maxMb * 1024 * 1024,
       },
     ];
   };

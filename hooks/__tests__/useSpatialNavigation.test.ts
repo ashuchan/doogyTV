@@ -199,4 +199,26 @@ describe("useSpatialNavigation hook", () => {
     act(() => { result.current.setItemFocus(0, 2); });
     expect(result.current.focusedCol).toBe(2);
   });
+
+  it("forwards onGuide without affecting Col 0 sidebar transition", () => {
+    const onGuide = jest.fn();
+    const onNavigateToSidebar = jest.fn();
+    renderHook(() =>
+      useSpatialNavigation({
+        enabled: true,
+        rows: testRows,
+        onGuide,
+        onNavigateToSidebar,
+      })
+    );
+
+    const addListener = global.window.addEventListener as jest.Mock;
+    const keydown = addListener.mock.calls[addListener.mock.calls.length - 1][1];
+    const preventDefault = jest.fn();
+    act(() => {
+      keydown({ key: "g", preventDefault });
+    });
+    expect(onGuide).toHaveBeenCalledTimes(1);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+  });
 });

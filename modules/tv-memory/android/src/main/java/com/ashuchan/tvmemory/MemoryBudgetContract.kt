@@ -42,6 +42,15 @@ data class JioTvSqliteBudget(
   val epgRetentionHours: Int
 )
 
+data class IptvEpgSqliteBudget(
+  val maxMb: Int,
+  val retentionPastHours: Int,
+  val retentionFutureHours: Int,
+  val maxCompressedMb: Int,
+  val maxDecompressedMb: Int,
+  val maxProgramsPerSync: Int
+)
+
 data class AsyncStorageBudget(
   val maxKb: Int,
   val maxBytes: Long
@@ -86,6 +95,7 @@ data class TierBudget(
   val glideDiskCache: GlideDiskCacheBudget,
   val iptvSqliteCatalog: IptvSqliteBudget,
   val jiotvSqliteCatalog: JioTvSqliteBudget,
+  val iptvEpgSqlite: IptvEpgSqliteBudget,
   val asyncStorage: AsyncStorageBudget,
   val tokenCoordinator: TokenCoordinatorBudget,
   val jioTvMedia3Buffer: JioTvMedia3BufferBudget,
@@ -107,6 +117,14 @@ object MemoryBudgetContract {
     glideDiskCache = GlideDiskCacheBudget(maxMb = 40, directory = "image_manager_disk_cache"),
     iptvSqliteCatalog = IptvSqliteBudget(maxMb = 15, autoVacuum = "INCREMENTAL", walMode = true),
     jiotvSqliteCatalog = JioTvSqliteBudget(maxMb = 25, epgRetentionHours = 24),
+    iptvEpgSqlite = IptvEpgSqliteBudget(
+      maxMb = 12,
+      retentionPastHours = 2,
+      retentionFutureHours = 24,
+      maxCompressedMb = 12,
+      maxDecompressedMb = 64,
+      maxProgramsPerSync = 25000
+    ),
     asyncStorage = AsyncStorageBudget(maxKb = 512, maxBytes = 524288L),
     tokenCoordinator = TokenCoordinatorBudget(maxEntries = 64),
     jioTvMedia3Buffer = JioTvMedia3BufferBudget(
@@ -143,6 +161,14 @@ object MemoryBudgetContract {
     glideDiskCache = GlideDiskCacheBudget(maxMb = 80, directory = "image_manager_disk_cache"),
     iptvSqliteCatalog = IptvSqliteBudget(maxMb = 25, autoVacuum = "INCREMENTAL", walMode = true),
     jiotvSqliteCatalog = JioTvSqliteBudget(maxMb = 25, epgRetentionHours = 48),
+    iptvEpgSqlite = IptvEpgSqliteBudget(
+      maxMb = 24,
+      retentionPastHours = 4,
+      retentionFutureHours = 48,
+      maxCompressedMb = 24,
+      maxDecompressedMb = 128,
+      maxProgramsPerSync = 60000
+    ),
     asyncStorage = AsyncStorageBudget(maxKb = 1024, maxBytes = 1048576L),
     tokenCoordinator = TokenCoordinatorBudget(maxEntries = 64),
     jioTvMedia3Buffer = JioTvMedia3BufferBudget(

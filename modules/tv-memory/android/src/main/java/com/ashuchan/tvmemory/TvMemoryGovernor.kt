@@ -36,13 +36,15 @@ enum class GovernorEventType {
   MODE_CHANGE,
   PURGE_ALL,
   TIER_RECOVERY,
-  MANUAL_TRIM
+  MANUAL_TRIM,
+  VAULT_FALLBACK
 }
 
 enum class GovernorEventSource {
   SYSTEM,
   GLIDE,
   IPTV_CATALOG,
+  IPTV_EPG,
   JIOTV_CACHE,
   TOKEN_COORD,
   PREVIEW,
@@ -316,6 +318,24 @@ object TvMemoryGovernor {
 
   fun clearEventLog() {
     diagnosticsRing.clear()
+  }
+
+  internal fun recordSubsystemEvent(
+    context: Context,
+    eventType: GovernorEventType,
+    source: GovernorEventSource,
+    level: Int = 0,
+    summary: String
+  ) {
+    init(context)
+    recordEvent(
+      context = context,
+      eventType = eventType,
+      source = source,
+      level = level,
+      tier = activePressureTier,
+      summary = summary
+    )
   }
 
   private fun recordEvent(

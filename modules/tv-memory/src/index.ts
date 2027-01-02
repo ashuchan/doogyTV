@@ -20,6 +20,14 @@ import type {
   TvMemoryDiagnostics,
   ProcessMemoryStats,
   PurgeResult,
+  EpgChannelOverrideItem,
+  EpgNowNextItem,
+  EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
+  EpgSyncStatusResult,
+  EpgSourceItem,
+  EpgUrlValidationResult,
 } from "./types";
 
 export * from "./types";
@@ -61,6 +69,7 @@ export function createTvMemoryAdapter(
         glideDiskCache: budgetConfig.subsystems.glideDiskCache[fallbackTier],
         iptvSqliteCatalog: budgetConfig.subsystems.iptvSqliteCatalog[fallbackTier],
         jiotvSqliteCatalog: budgetConfig.subsystems.jiotvSqliteCatalog[fallbackTier],
+        iptvEpgSqlite: budgetConfig.subsystems.iptvEpgSqlite[fallbackTier],
         asyncStorage: budgetConfig.subsystems.asyncStorage[fallbackTier],
         tokenCoordinator: budgetConfig.subsystems.tokenCoordinator[fallbackTier],
         jioTvMedia3Buffer: budgetConfig.subsystems.jioTvMedia3Buffer[fallbackTier],
@@ -88,6 +97,7 @@ export function createTvMemoryAdapter(
         graphicsBytes: 25 * 1024 * 1024,
         catalogDbBytes: 4 * 1024 * 1024,
         jioDbBytes: 12 * 1024 * 1024,
+        epgDbBytes: 2 * 1024 * 1024,
         glideDiskBytes: 20 * 1024 * 1024,
         asyncStorageBytes: 10 * 1024,
         activePressureTier: "normal",
@@ -146,6 +156,33 @@ export function createTvMemoryAdapter(
 
       catalogPrune: async () => 0,
       catalogGetDatabaseSize: async () => 0,
+
+      // Stage 1B EPG Fallbacks
+      epgAcquirePlaybackPreemption: () => true,
+      epgReleasePlaybackPreemption: () => true,
+      epgIsPlaybackPreempted: () => false,
+      epgSyncSource: async () => ({ sourceId: "", status: "disabled", matchedChannels: 0, programCount: 0 }),
+      epgSyncAll: async () => [],
+      epgGetNowNext: async () => null,
+      epgGetGuideWindow: async () => ({}),
+      epgGetMode: async () => "manual",
+      epgSetMode: async () => true,
+      epgSetChannelOverride: async () => true,
+      epgGetChannelOverride: async () => null,
+      epgClearChannelOverride: async () => true,
+      epgSearchSourceChannels: async () => [],
+      epgSearchPrograms: async () => [],
+      epgCancelAndPurge: async () => true,
+      epgGetDatabaseSize: async () => 0,
+
+      // Stage 2A EPG Source Management Fallbacks
+      epgGetSources: async () => [],
+      epgAddSource: async () => null,
+      epgDeleteSource: async () => false,
+      epgSetSourceEnabled: async () => false,
+      epgSetSourcePriority: async () => false,
+      epgResetSourceQuarantine: async () => false,
+      epgValidateSourceUrl: async () => ({ valid: false, isLan: false, errorCode: "UNAVAILABLE" }),
     };
   }
 
@@ -368,6 +405,7 @@ export function createTvMemoryAdapter(
           graphicsBytes: 0,
           catalogDbBytes: 0,
           jioDbBytes: 0,
+          epgDbBytes: 0,
           glideDiskBytes: 0,
           asyncStorageBytes: 0,
           activePressureTier: "normal",
@@ -382,6 +420,102 @@ export function createTvMemoryAdapter(
         return { cleared: false, bytesFreed: 0 };
       }
       return nativeBinding.purgeAllCaches();
+    },
+
+    // Stage 1B EPG APIs
+    epgAcquirePlaybackPreemption: (ownerId: string): boolean => {
+      if (!nativeBinding.epgAcquirePlaybackPreemption) return true;
+      return nativeBinding.epgAcquirePlaybackPreemption(ownerId);
+    },
+    epgReleasePlaybackPreemption: (ownerId: string): boolean => {
+      if (!nativeBinding.epgReleasePlaybackPreemption) return true;
+      return nativeBinding.epgReleasePlaybackPreemption(ownerId);
+    },
+    epgIsPlaybackPreempted: (): boolean => {
+      if (!nativeBinding.epgIsPlaybackPreempted) return false;
+      return nativeBinding.epgIsPlaybackPreempted();
+    },
+    epgSyncSource: async (sourceId: string, forceRefresh?: boolean): Promise<EpgSyncStatusResult> => {
+      if (!nativeBinding.epgSyncSource) return { sourceId, status: "disabled", matchedChannels: 0, programCount: 0 };
+      return nativeBinding.epgSyncSource(sourceId, forceRefresh ?? null);
+    },
+    epgSyncAll: async (forceRefresh?: boolean): Promise<EpgSyncStatusResult[]> => {
+      if (!nativeBinding.epgSyncAll) return [];
+      return nativeBinding.epgSyncAll(forceRefresh ?? null);
+    },
+    epgGetNowNext: async (channelId: string, nowMs?: number): Promise<EpgNowNextItem | null> => {
+      if (!nativeBinding.epgGetNowNext) return null;
+      return nativeBinding.epgGetNowNext(channelId, nowMs ?? null);
+    },
+    epgGetGuideWindow: async (channelIds: string[], windowStartMs: number, windowEndMs: number): Promise<Record<string, EpgProgramItem[]>> => {
+      if (!nativeBinding.epgGetGuideWindow) return {};
+      return nativeBinding.epgGetGuideWindow(channelIds, windowStartMs, windowEndMs);
+    },
+    epgGetMode: async (): Promise<string> => {
+      if (!nativeBinding.epgGetMode) return "manual";
+      return nativeBinding.epgGetMode();
+    },
+    epgSetMode: async (mode: string): Promise<boolean> => {
+      if (!nativeBinding.epgSetMode) return false;
+      return nativeBinding.epgSetMode(mode);
+    },
+    epgSetChannelOverride: async (channelId: string, sourceId: string, xmltvId: string, timeShiftMin?: number): Promise<boolean> => {
+      if (!nativeBinding.epgSetChannelOverride) return false;
+      return nativeBinding.epgSetChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?? null);
+    },
+    epgGetChannelOverride: async (channelId: string): Promise<EpgChannelOverrideItem | null> => {
+      if (!nativeBinding.epgGetChannelOverride) return null;
+      return nativeBinding.epgGetChannelOverride(channelId);
+    },
+    epgClearChannelOverride: async (channelId: string): Promise<boolean> => {
+      if (!nativeBinding.epgClearChannelOverride) return false;
+      return nativeBinding.epgClearChannelOverride(channelId);
+    },
+    epgSearchSourceChannels: async (sourceId: string, query: string, limit?: number): Promise<EpgSourceChannelItem[]> => {
+      if (!nativeBinding.epgSearchSourceChannels) return [];
+      return nativeBinding.epgSearchSourceChannels(sourceId, query, limit ?? null);
+    },
+    epgSearchPrograms: async (query: string, nowMs?: number, limit?: number): Promise<EpgProgramSearchItem[]> => {
+      if (!nativeBinding.epgSearchPrograms) return [];
+      return nativeBinding.epgSearchPrograms(query, nowMs ?? null, limit ?? null);
+    },
+    epgCancelAndPurge: async (): Promise<boolean> => {
+      if (!nativeBinding.epgCancelAndPurge) return false;
+      return nativeBinding.epgCancelAndPurge();
+    },
+    epgGetDatabaseSize: async (): Promise<number> => {
+      if (!nativeBinding.epgGetDatabaseSize) return 0;
+      return nativeBinding.epgGetDatabaseSize();
+    },
+
+    // Stage 2A EPG Source Management APIs
+    epgGetSources: async (): Promise<EpgSourceItem[]> => {
+      if (!nativeBinding.epgGetSources) return [];
+      return nativeBinding.epgGetSources();
+    },
+    epgAddSource: async (name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null> => {
+      if (!nativeBinding.epgAddSource) return null;
+      return nativeBinding.epgAddSource(name, url, allowLan ?? null, priority ?? null);
+    },
+    epgDeleteSource: async (sourceId: string): Promise<boolean> => {
+      if (!nativeBinding.epgDeleteSource) return false;
+      return nativeBinding.epgDeleteSource(sourceId);
+    },
+    epgSetSourceEnabled: async (sourceId: string, enabled: boolean): Promise<boolean> => {
+      if (!nativeBinding.epgSetSourceEnabled) return false;
+      return nativeBinding.epgSetSourceEnabled(sourceId, enabled);
+    },
+    epgSetSourcePriority: async (sourceId: string, priority: number): Promise<boolean> => {
+      if (!nativeBinding.epgSetSourcePriority) return false;
+      return nativeBinding.epgSetSourcePriority(sourceId, priority);
+    },
+    epgResetSourceQuarantine: async (sourceId: string): Promise<boolean> => {
+      if (!nativeBinding.epgResetSourceQuarantine) return false;
+      return nativeBinding.epgResetSourceQuarantine(sourceId);
+    },
+    epgValidateSourceUrl: async (url: string, allowLan?: boolean): Promise<EpgUrlValidationResult> => {
+      if (!nativeBinding.epgValidateSourceUrl) return { valid: false, isLan: false };
+      return nativeBinding.epgValidateSourceUrl(url, allowLan ?? null);
     },
   };
 }

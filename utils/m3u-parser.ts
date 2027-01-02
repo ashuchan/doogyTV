@@ -199,12 +199,66 @@ export async function fetchM3uPlaylist(
   }
 }
 
+export interface M3uHeaderMeta {
+  epgUrls: string[];
+  headerShiftMin: number;
+}
+
+export function parseShiftToMinutes(rawShift: string | null | undefined): number | null {
+  if (!rawShift) return null;
+  const hours = parseFloat(rawShift);
+  if (Number.isNaN(hours)) return null;
+  return Math.max(-720, Math.min(720, Math.round(hours * 60)));
+}
+
+export function extractM3uHeaderMeta(content: string): M3uHeaderMeta {
+  const firstNl = content.indexOf("\n", 0);
+  const firstLine = firstNl === -1 ? content : content.slice(0, firstNl);
+  if (!firstLine.includes("#EXTM3U")) {
+    return { epgUrls: [], headerShiftMin: 0 };
+  }
+  const epgUrls: string[] = [];
+  let headerShiftMin = 0;
+  const attrRegex = /([a-zA-Z0-9-]+)="([^"]*)"/g;
+  let match;
+  while ((match = attrRegex.exec(firstLine)) !== null) {
+    const key = match[1].toLowerCase();
+    const value = match[2];
+    if (key === "x-tvg-url" || key === "url-tvg") {
+      const urls = value
+        .split(/[,;\s]+/)
+        .map((u) => u.trim())
+        .filter((u) => {
+          if (!isSafeHttpUrl(u)) return false;
+          try {
+            const parsed = new URL(u);
+            return !isPrivateOrLoopbackHost(parsed.hostname);
+          } catch {
+            return false;
+          }
+        });
+      for (const u of urls) {
+        if (epgUrls.length < 3 && !epgUrls.includes(u)) {
+          epgUrls.push(u);
+        }
+      }
+    } else if (key === "tvg-shift") {
+      const shift = parseShiftToMinutes(value);
+      if (shift !== null) {
+        headerShiftMin = shift;
+      }
+    }
+  }
+  return { epgUrls, headerShiftMin };
+}
+
 interface M3uCursorState {
   pos: number;
   len: number;
   channels: Channel[];
   seenKeyCounts: Map<string, number>;
   currentChannel: Partial<Channel> | null;
+  headerShiftMin: number;
 }
 
 function createM3uCursor(content: string): M3uCursorState {
@@ -214,12 +268,14 @@ function createM3uCursor(content: string): M3uCursorState {
   if (len === 0 || !firstLine.includes("#EXTM3U")) {
     throw new Error("Invalid M3U format");
   }
+  const headerMeta = extractM3uHeaderMeta(content);
   return {
     pos: firstNl === -1 ? len : firstNl + 1,
     len,
     channels: [],
     seenKeyCounts: new Map<string, number>(),
     currentChannel: null,
+    headerShiftMin: headerMeta.headerShiftMin,
   };
 }
 
@@ -256,7 +312,7 @@ function consumeM3uLine(content: string, state: M3uCursorState): boolean {
   if (!line) return false;
 
   if (line.startsWith("#EXTINF:")) {
-    state.currentChannel = parseExtInf(line);
+    state.currentChannel = parseExtInf(line, state.headerShiftMin);
     return false;
   }
   if (line.startsWith("#EXTGRP:") && state.currentChannel) {
@@ -385,7 +441,7 @@ export function hashChannelId(url: string, name: string, duplicateIndex: number)
   return `ch-${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
 }
 
-function parseExtInf(line: string): Partial<Channel> {
+function parseExtInf(line: string, headerShiftMin: number = 0): Partial<Channel> {
   const channel: Partial<Channel> = {
     name: "",
     category: "General",
@@ -398,6 +454,7 @@ function parseExtInf(line: string): Partial<Channel> {
 
   const attrRegex = /([a-zA-Z0-9-]+)="([^"]*)"/g;
   let match;
+  let channelShift: number | undefined;
 
   while ((match = attrRegex.exec(line)) !== null) {
     const [, key, value] = match;
@@ -417,9 +474,17 @@ function parseExtInf(line: string): Partial<Channel> {
       case "tvg-name":
         channel.tvgName = value;
         break;
+      case "tvg-shift": {
+        const shift = parseShiftToMinutes(value);
+        if (shift !== null) {
+          channelShift = shift;
+        }
+        break;
+      }
     }
   }
 
+  channel.tvgShiftMin = channelShift !== undefined ? channelShift : headerShiftMin;
   return channel;
 }
 

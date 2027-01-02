@@ -176,6 +176,7 @@ export interface TivimateChannelRowProps {
   textColor: string;
   textSecondaryColor: string;
   showWebOptions: boolean;
+  epgNowTitle?: string;
   onFocusChannel: (item: Channel, index: number) => void;
   onPressChannel: (id: string) => void;
   onOpenMenu?: (item: Channel) => void;
@@ -192,6 +193,7 @@ export const TivimateChannelRow = memo(
     textColor,
     textSecondaryColor,
     showWebOptions,
+    epgNowTitle,
     onFocusChannel,
     onPressChannel,
     onOpenMenu,
@@ -260,7 +262,7 @@ export const TivimateChannelRow = memo(
               style={[styles.epgShortText, { color: textSecondaryColor }]}
               numberOfLines={1}
             >
-              {categoryLabel}
+              {epgNowTitle || categoryLabel}
             </Text>
           </View>
           {showWebOptions && (
@@ -298,6 +300,7 @@ export const TivimateChannelRow = memo(
     prev.textColor === next.textColor &&
     prev.textSecondaryColor === next.textSecondaryColor &&
     prev.showWebOptions === next.showWebOptions &&
+    prev.epgNowTitle === next.epgNowTitle &&
     prev.onFocusChannel === next.onFocusChannel &&
     prev.onPressChannel === next.onPressChannel &&
     prev.onOpenMenu === next.onOpenMenu
@@ -312,6 +315,7 @@ export interface JioChannelRowProps {
   primaryColor: string;
   textColor: string;
   textSecondaryColor: string;
+  epgNowTitle?: string;
   onFocusChannel: (index: number) => void;
   onPressChannel: (id: string) => void;
 }
@@ -326,6 +330,7 @@ export const JioChannelRow = memo(
     primaryColor,
     textColor,
     textSecondaryColor,
+    epgNowTitle,
     onFocusChannel,
     onPressChannel,
   }: JioChannelRowProps) {
@@ -401,7 +406,7 @@ export const JioChannelRow = memo(
               style={[styles.epgShortText, { color: textSecondaryColor }]}
               numberOfLines={1}
             >
-              {metaLabel}
+              {epgNowTitle || metaLabel}
             </Text>
           </View>
           {isFocused ? (
@@ -429,6 +434,7 @@ export const JioChannelRow = memo(
     prev.primaryColor === next.primaryColor &&
     prev.textColor === next.textColor &&
     prev.textSecondaryColor === next.textSecondaryColor &&
+    prev.epgNowTitle === next.epgNowTitle &&
     prev.onFocusChannel === next.onFocusChannel &&
     prev.onPressChannel === next.onPressChannel
 );

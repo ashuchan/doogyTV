@@ -59,4 +59,14 @@ object CatalogHashUtils {
 
     return "ch-" + java.lang.Integer.toUnsignedString(h2, 36) + java.lang.Integer.toUnsignedString(h1, 36)
   }
+
+  fun sha256Hex(input: String): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    val digest = md.digest(input.toByteArray(Charsets.UTF_8))
+    val sb = StringBuilder(digest.size * 2)
+    for (b in digest) {
+      sb.append(String.format(java.util.Locale.US, "%02x", b))
+    }
+    return sb.toString()
+  }
 }

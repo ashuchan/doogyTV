@@ -54,6 +54,11 @@ export interface JioTVAdapter {
     requestId: number
   ): Promise<JioSearchResponse>;
   getEpg(channelId: string): Promise<JioEpgResponse>;
+  getEpgWindowBatch(
+    channelIds: string[],
+    windowStartMs: number,
+    windowEndMs: number
+  ): Promise<Record<string, JioEpgResponse>>;
   refreshEpg(channelId: string): Promise<JioEpgResponse>;
   tuneChannel(channelId: string): Promise<boolean>;
   tunePreview(channelId: string): Promise<boolean>;
@@ -105,6 +110,7 @@ export function createJioTVAdapter(
         channels: [],
       }),
       getEpg: async () => ({ isStale: true, programs: [] }),
+      getEpgWindowBatch: async () => ({}),
       refreshEpg: async () => ({ isStale: true, programs: [] }),
       tuneChannel: async () => false,
       tunePreview: async () => false,
@@ -139,6 +145,8 @@ export function createJioTVAdapter(
     searchChannels: (query, limit, offset, requestId) =>
       nativeBinding.searchChannels(query, limit, offset, requestId),
     getEpg: (channelId) => nativeBinding.getEpg(channelId),
+    getEpgWindowBatch: (channelIds, windowStartMs, windowEndMs) =>
+      nativeBinding.getEpgWindowBatch(channelIds, windowStartMs, windowEndMs),
     refreshEpg: (channelId) => nativeBinding.refreshEpg(channelId),
     tuneChannel: (channelId) => nativeBinding.tuneChannel(channelId),
     tunePreview: (channelId) => nativeBinding.tunePreview(channelId),
