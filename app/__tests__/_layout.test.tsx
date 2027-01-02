@@ -250,4 +250,18 @@ describe("RootLayout", () => {
       refreshSpy.mockRestore();
     }
   });
+
+  it("registers root-stack guide screen with headerShown false", () => {
+    const router = require("expo-router");
+    const screenSpy = jest.spyOn(router.Stack, "Screen");
+    render(<RootLayout />);
+    expect(screenSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "guide",
+        options: { headerShown: false },
+      }),
+      expect.anything()
+    );
+    screenSpy.mockRestore();
+  });
 });

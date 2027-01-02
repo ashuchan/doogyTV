@@ -127,6 +127,11 @@ export interface JioTVNativeBinding {
     requestId: number
   ): Promise<JioSearchResponse>;
   getEpg(channelId: string): Promise<JioEpgResponse>;
+  getEpgWindowBatch(
+    channelIds: string[],
+    windowStartMs: number,
+    windowEndMs: number
+  ): Promise<Record<string, JioEpgResponse>>;
   refreshEpg(channelId: string): Promise<JioEpgResponse>;
   tuneChannel(channelId: string): Promise<boolean>;
   tunePreview(channelId: string): Promise<boolean>;
