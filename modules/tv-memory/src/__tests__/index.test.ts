@@ -89,7 +89,10 @@ describe("modules/tv-memory native adapter", () => {
     expect(await adapter.epgGetMode()).toBe("manual");
     expect(await adapter.epgSetMode("auto")).toBe(true);
     expect(await adapter.epgSetChannelOverride("c1", "s1", "x1", 0)).toBe(true);
+    expect(await adapter.epgGetChannelOverride("c1")).toBeNull();
     expect(await adapter.epgClearChannelOverride("c1")).toBe(true);
+    expect(await adapter.epgSearchSourceChannels("s1", "news")).toEqual([]);
+    expect(await adapter.epgSearchPrograms("news")).toEqual([]);
     expect(await adapter.epgCancelAndPurge()).toBe(true);
     expect(await adapter.epgGetDatabaseSize()).toBe(0);
   });
@@ -327,5 +330,38 @@ describe("modules/tv-memory native adapter", () => {
     expect(mockBinding.epgCancelAndPurge).toHaveBeenCalled();
     expect(await adapter.epgGetDatabaseSize()).toBe(2097152);
     expect(mockBinding.epgGetDatabaseSize).toHaveBeenCalled();
+
+    // Stage 4 EPG override & search fallback assertions (binding doesn't declare them)
+    expect(await adapter.epgGetChannelOverride("c1")).toBeNull();
+    expect(await adapter.epgSearchSourceChannels("s1", "news", 30)).toEqual([]);
+    expect(await adapter.epgSearchPrograms("news", 1000, 30)).toEqual([]);
+
+    // Stage 4 binding delegation when declared
+    mockBinding.epgGetChannelOverride = jest.fn().mockResolvedValue({
+      channelId: "c1",
+      sourceId: "s1",
+      xmltvId: "x1",
+      timeShiftMin: 30,
+      updatedAtMs: 500,
+    });
+    mockBinding.epgSearchSourceChannels = jest.fn().mockResolvedValue([
+      { epgChannelPk: 1, sourceId: "s1", xmltvId: "x1", displayName: "One" },
+    ]);
+    mockBinding.epgSearchPrograms = jest.fn().mockResolvedValue([
+      {
+        channelId: "c1",
+        sourceId: "s1",
+        startEpochMs: 100,
+        endEpochMs: 200,
+        title: "News",
+        effectiveShiftMin: 0,
+        matchTier: 0,
+      },
+    ]);
+    expect((await adapter.epgGetChannelOverride("c1"))?.xmltvId).toBe("x1");
+    expect((await adapter.epgSearchSourceChannels("s1", "one")).length).toBe(1);
+    expect(mockBinding.epgSearchSourceChannels).toHaveBeenCalledWith("s1", "one", null);
+    expect((await adapter.epgSearchPrograms("news")).length).toBe(1);
+    expect(mockBinding.epgSearchPrograms).toHaveBeenCalledWith("news", null, null);
   });
 });

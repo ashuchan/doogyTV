@@ -842,4 +842,36 @@ class CatalogCacheDbTest {
     assertEquals("TVG Channel F1", favs[0]["tvgName"])
     assertEquals(120, favs[0]["tvgShiftMin"])
   }
+
+  @Test
+  fun testClearEpgSourceValidatorsPreservesStatusAndCounters() {
+    val srcId = "src-validators"
+    val enc = vault.encryptEpgSourceUrl("https://example.com/epg.xml", srcId)
+    db.upsertEpgSource(srcId, "Val Src", enc, "https://example.com/epg.xml", origin = "user")
+    db.updateEpgSourceSyncStatus(
+      id = srcId,
+      status = "error",
+      etag = "\"abc-123\"",
+      lastModified = "Mon, 01 Jan 2027 00:00:00 GMT",
+      consecutiveFailures = 3,
+      nextRetryAfterMs = 999999L,
+      lastErrorCode = "EPG_HTTP_ERROR",
+      matchedChannels = 12,
+      programCount = 240,
+      lastSyncedMs = 123456L
+    )
+
+    assertTrue(db.clearEpgSourceValidators(srcId))
+    val updated = db.getEpgSource(srcId)!!
+    assertNull(updated["etag"])
+    assertNull(updated["lastModified"])
+    assertEquals("error", updated["status"])
+    assertEquals(3, updated["consecutiveFailures"])
+    assertEquals(999999L, updated["nextRetryAfterMs"])
+    assertEquals("EPG_HTTP_ERROR", updated["lastErrorCode"])
+    assertEquals(12, updated["matchedChannels"])
+    assertEquals(240, updated["programCount"])
+    assertEquals(123456L, updated["lastSyncedMs"])
+    assertFalse(db.clearEpgSourceValidators("missing-src"))
+  }
 }

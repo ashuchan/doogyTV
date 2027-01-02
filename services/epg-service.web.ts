@@ -1,5 +1,9 @@
+import { tvMemory } from "@/modules/tv-memory";
 import type {
+  EpgChannelOverrideItem,
   EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
   EpgSyncStatusResult,
 } from "@/modules/tv-memory/src/types";
 import type { JioEpgResponse } from "@/modules/jiotv-player/src/types";
@@ -10,10 +14,16 @@ import {
 } from "@/services/jiotv-adapter";
 import { canUseCorsProxy } from "@/utils/m3u-parser";
 import {
+  EPG_TIME_SHIFT_STEP_MIN,
   JIO_EPG_BATCH_CHUNK_SIZE,
+  MAX_EPG_PROGRAM_SEARCH_LIMIT,
+  MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT,
+  MAX_EPG_TIME_SHIFT_MIN,
+  MIN_EPG_PROGRAM_SEARCH_LEN,
   computeNowNext,
   computeProgramProgress,
   formatEpgTime,
+  formatTimeOffset,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
@@ -23,10 +33,16 @@ import {
 } from "./epg-service.shared";
 
 export {
+  EPG_TIME_SHIFT_STEP_MIN,
   JIO_EPG_BATCH_CHUNK_SIZE,
+  MAX_EPG_PROGRAM_SEARCH_LIMIT,
+  MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT,
+  MAX_EPG_TIME_SHIFT_MIN,
+  MIN_EPG_PROGRAM_SEARCH_LEN,
   computeNowNext,
   computeProgramProgress,
   formatEpgTime,
+  formatTimeOffset,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
@@ -164,12 +180,38 @@ export class WebEpgService implements IEpgService {
     return false;
   }
 
-  async setChannelOverride(): Promise<boolean> {
-    return true;
+  async setChannelOverride(
+    channelId: string,
+    sourceId: string,
+    xmltvId: string,
+    timeShiftMin?: number
+  ): Promise<boolean> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return false;
+    }
+    return tvMemory.epgSetChannelOverride(channelId, sourceId, xmltvId, timeShiftMin);
   }
 
-  async clearChannelOverride(): Promise<boolean> {
-    return true;
+  async getChannelOverride(channelId: string): Promise<EpgChannelOverrideItem | null> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return null;
+    }
+    return tvMemory.epgGetChannelOverride(channelId);
+  }
+
+  async clearChannelOverride(channelId: string): Promise<boolean> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return false;
+    }
+    return tvMemory.epgClearChannelOverride(channelId);
+  }
+
+  async searchSourceChannels(): Promise<EpgSourceChannelItem[]> {
+    return [];
+  }
+
+  async searchPrograms(): Promise<EpgProgramSearchItem[]> {
+    return [];
   }
 
   validateUrl(url: string): boolean {

@@ -3,6 +3,7 @@ package com.ashuchan.tvmemory
 import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -59,7 +60,10 @@ class TvMemoryModuleTest {
     assertNotNull(def.asyncFunctions["epgGetMode"])
     assertNotNull(def.asyncFunctions["epgSetMode"])
     assertNotNull(def.asyncFunctions["epgSetChannelOverride"])
+    assertNotNull(def.asyncFunctions["epgGetChannelOverride"])
     assertNotNull(def.asyncFunctions["epgClearChannelOverride"])
+    assertNotNull(def.asyncFunctions["epgSearchSourceChannels"])
+    assertNotNull(def.asyncFunctions["epgSearchPrograms"])
     assertNotNull(def.asyncFunctions["epgCancelAndPurge"])
     assertNotNull(def.asyncFunctions["epgGetDatabaseSize"])
 
@@ -237,6 +241,112 @@ class TvMemoryModuleTest {
       module.unregisterGovernorTrimListener()
       module.trimEventDispatcherForTesting = null
       TvMemoryGovernor.resetForTesting()
+    }
+  }
+
+  @Test
+  fun testStage4EpgSearchHelpersAndNonFiniteGuards() = kotlinx.coroutines.runBlocking {
+    val module = TvMemoryModule()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val epgDb = module.getEpgDb(context)
+    val nowMs = 1_700_000_000_000.0
+    epgDb.purgeAll()
+    epgDb.stageChannels("s4-mod", listOf(com.ashuchan.tvmemory.epg.ParsedXmltvChannel("x.mod", "Mod TV")))
+    epgDb.stagePrograms(
+      "s4-mod",
+      listOf(com.ashuchan.tvmemory.epg.ParsedXmltvProgram("x.mod", nowMs.toLong() - 1000L, nowMs.toLong() + 60_000L, "Alpha Show"))
+    )
+    epgDb.commitStagingSwap("s4-mod", emptyList(), nowMs.toLong() - 86_400_000L, nowMs.toLong() + 86_400_000L, nowMs.toLong())
+    val pk = epgDb.getChannelPk("s4-mod", "x.mod")!!
+    epgDb.upsertChannelMapEntry(
+      com.ashuchan.tvmemory.epg.EpgChannelMapEntry("cat.mod", "s4-mod", pk, matchTier = 0, sourcePriority = 10, updatedAtMs = nowMs.toLong())
+    )
+
+    // Non-finite and out-of-range nowMs must fail closed BEFORE .toLong()
+    assertTrue(module.searchProgramsInternal(context, "Alpha Show", Double.NaN, 10).isEmpty())
+    assertTrue(module.searchProgramsInternal(context, "Alpha Show", Double.POSITIVE_INFINITY, 10).isEmpty())
+    assertTrue(module.searchProgramsInternal(context, "Alpha Show", Double.NEGATIVE_INFINITY, 10).isEmpty())
+    assertTrue(module.searchProgramsInternal(context, "Alpha Show", -500.0, 10).isEmpty())
+
+    // Valid search returns serialized map without description
+    val hits = module.searchProgramsInternal(context, "Alpha Show", nowMs, 10)
+    assertEquals(1, hits.size)
+    assertEquals("cat.mod", hits[0]["channelId"])
+    assertEquals("Alpha Show", hits[0]["title"])
+    assertTrue(!hits[0].containsKey("description"))
+
+    // null nowMs defaults to System.currentTimeMillis()
+    assertTrue(module.searchProgramsInternal(context, "Alpha Show", null, null).isEmpty())
+
+    val chs = module.searchSourceChannelsInternal(context, "s4-mod", "", null)
+    assertEquals(1, chs.size)
+    assertEquals("x.mod", chs[0]["xmltvId"])
+    assertEquals(false, module.setChannelOverrideInternal(context, "cat.mod", "missing-src", "x.mod", 0))
+    assertEquals(null, module.getChannelOverrideInternal(context, "cat.mod"))
+    assertEquals(false, module.clearChannelOverrideInternal(context, "   "))
+    assertEquals(false, module.clearChannelOverrideInternal(context, "missing-ch"))
+    epgDb.purgeAll()
+  }
+
+  @Test
+  fun testCancellationSignalAndSqliteFailClosed() = kotlinx.coroutines.runBlocking {
+    val module = TvMemoryModule()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. Pre-cancelled coroutine triggers signal.cancel() and throws CancellationException
+    val cancelledJob = kotlinx.coroutines.Job()
+    cancelledJob.cancel()
+    var preCancelled = false
+    try {
+      kotlinx.coroutines.withContext(cancelledJob) {
+        module.withCancellationSignal { "unreachable" }
+      }
+    } catch (_: kotlin.coroutines.cancellation.CancellationException) {
+      preCancelled = true
+    }
+    assertTrue(preCancelled)
+
+    // 2. Cancelling in-flight coroutine cancels the Android CancellationSignal via invokeOnCompletion
+    var capturedSignal: android.os.CancellationSignal? = null
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val cancelledLatch = java.util.concurrent.CountDownLatch(1)
+    val inflight = launch(kotlinx.coroutines.Dispatchers.IO) {
+      module.withCancellationSignal { signal ->
+        capturedSignal = signal
+        signal.setOnCancelListener { cancelledLatch.countDown() }
+        started.complete(Unit)
+        cancelledLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    }
+    started.await()
+    inflight.cancel()
+    inflight.join()
+    assertTrue(capturedSignal?.isCanceled == true)
+
+    // 3. Real SQLiteException (missing tables) and IllegalStateException fail closed returning fallback
+    assertEquals(false, module.runDbFailClosed(false) { throw IllegalStateException("closed") })
+
+    // 4. CancellationException (extends IllegalStateException on JVM) must propagate, never collapse to fallback
+    var directCancelPropagated = false
+    try {
+      module.runDbFailClosed(false) {
+        throw kotlin.coroutines.cancellation.CancellationException("EPG_SEARCH_CANCELLED")
+      }
+    } catch (_: kotlin.coroutines.cancellation.CancellationException) {
+      directCancelPropagated = true
+    }
+    assertTrue(directCancelPropagated)
+
+    val epgDb = module.getEpgDb(context)
+    epgDb.purgeAll()
+    try {
+      epgDb.writableDatabase.execSQL("DROP TABLE IF EXISTS epg_channel_map")
+      epgDb.writableDatabase.execSQL("DROP TABLE IF EXISTS epg_programs")
+      epgDb.writableDatabase.execSQL("DROP TABLE IF EXISTS epg_channels")
+      assertTrue(module.searchSourceChannelsInternal(context, "s1", "news", 10).isEmpty())
+      assertTrue(module.searchProgramsInternal(context, "news", 1_700_000_000_000.0, 10).isEmpty())
+    } finally {
+      epgDb.purgeAll()
     }
   }
 }

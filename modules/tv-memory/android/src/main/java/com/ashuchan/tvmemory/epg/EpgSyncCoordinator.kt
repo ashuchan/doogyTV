@@ -2,6 +2,7 @@ package com.ashuchan.tvmemory.epg
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.sqlite.SQLiteConstraintException
 import android.util.Log
 import com.ashuchan.tvmemory.CatalogCacheDb
 import com.ashuchan.tvmemory.CatalogUrlVault
@@ -18,6 +19,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -44,7 +47,8 @@ class EpgSyncCoordinator(
   private val matcher: IEpgChannelMatcher = EpgChannelMatcher,
   private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
   private val clockMs: () -> Long = System::currentTimeMillis,
-  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val syncScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 ) {
 
   companion object {
@@ -56,6 +60,8 @@ class EpgSyncCoordinator(
     const val MODE_AUTO = "auto"
     const val MIN_DISK_SPACE_BYTES = 50L * 1024L * 1024L // 50 MB
     const val MAX_CONSECUTIVE_FAILURES_BEFORE_QUARANTINE = 5
+    const val MAX_OVERRIDE_ID_LEN = 256
+    const val MAX_TIME_SHIFT_MIN = 720
   }
 
   val syncMutex = Mutex()
@@ -85,10 +91,16 @@ class EpgSyncCoordinator(
 
   fun isPlaybackPreempted(): Boolean = playbackPreemptOwners.isNotEmpty()
 
+  fun cancelPendingJobs() {
+    // Keep the SupervisorJob alive while cancelling queued/active child sync coroutines.
+    syncScope.coroutineContext.cancelChildren()
+    activeSyncJob.getAndSet(null)?.cancel(CancellationException("EPG_PREEMPTED"))
+  }
+
   fun acquirePlaybackPreemption(ownerId: String): Boolean {
     val added = playbackPreemptOwners.add(ownerId)
     if (added) {
-      activeSyncJob.getAndSet(null)?.cancel(CancellationException("EPG_PREEMPTED"))
+      cancelPendingJobs()
     }
     return true
   }
@@ -99,7 +111,7 @@ class EpgSyncCoordinator(
 
   internal fun onMemoryPressureTrim() {
     // Rule: CANCEL-BEFORE-LOCK
-    activeSyncJob.getAndSet(null)?.cancel(CancellationException("EPG_PREEMPTED"))
+    cancelPendingJobs()
   }
 
   fun getActiveSyncSourceId(): String? = activeSourceId.get()
@@ -205,11 +217,22 @@ class EpgSyncCoordinator(
           newEtag = response.getHeader("ETag")
           newLastMod = response.getHeader("Last-Modified")
 
+          val sourceOverrides = catalogDb.getChannelEpgOverrides()
+          val channelShiftMap = HashMap<String, Int>()
+          for (ov in sourceOverrides) {
+            if (ov["sourceId"] != sourceId) continue
+            val chId = ov["channelId"] as? String ?: continue
+            val shift = ((ov["timeShiftMin"] as? Number)?.toInt() ?: 0)
+              .coerceIn(-MAX_TIME_SHIFT_MIN, MAX_TIME_SHIFT_MIN)
+            channelShiftMap[chId] = shift
+          }
+
           val parseOptions = XmltvParseOptions(
             nowMs = clockMs(),
             retentionPastMs = budget.retentionPastHours * 3600_000L,
             retentionFutureMs = budget.retentionFutureHours * 3600_000L,
-            maxProgramsPerSync = budget.maxProgramsPerSync
+            maxProgramsPerSync = budget.maxProgramsPerSync,
+            channelShiftMap = channelShiftMap
           )
 
           val stagedChannels = mutableListOf<ParsedXmltvChannel>()
@@ -417,7 +440,7 @@ class EpgSyncCoordinator(
   }
 
   suspend fun cancelAndPurge() = withContext(ioDispatcher) {
-    activeSyncJob.getAndSet(null)?.cancel(CancellationException("EPG_PREEMPTED"))
+    cancelPendingJobs()
 
     syncMutex.withLock {
       epgDb.purgeAll()
@@ -448,46 +471,101 @@ class EpgSyncCoordinator(
     sourceId: String,
     xmltvId: String,
     timeShiftMin: Int
-  ) = withContext(ioDispatcher) {
-    catalogDb.setChannelEpgOverride(channelId, sourceId, xmltvId, timeShiftMin, clockMs())
+  ): Boolean = withContext(ioDispatcher) {
+    val trimmedChannelId = channelId.trim()
+    val trimmedSourceId = sourceId.trim()
+    val trimmedXmltvId = xmltvId.trim()
+    if (
+      trimmedChannelId.isEmpty() || trimmedChannelId.length > MAX_OVERRIDE_ID_LEN ||
+      trimmedSourceId.isEmpty() || trimmedSourceId.length > MAX_OVERRIDE_ID_LEN ||
+      trimmedXmltvId.isEmpty() || trimmedXmltvId.length > MAX_OVERRIDE_ID_LEN
+    ) {
+      return@withContext false
+    }
 
-    val pkMap = epgDb.getSourceChannelPkMap(sourceId)
-    val pk = pkMap[xmltvId]
-    if (pk != null) {
-      val source = catalogDb.getEpgSource(sourceId)
-      val priority = (source?.get("priority") as? Number)?.toInt() ?: 100
-      val entry = EpgChannelMapEntry(
-        catalogChannelId = channelId,
-        sourceId = sourceId,
-        epgChannelPk = pk,
-        matchTier = 0,
-        sourcePriority = priority,
-        effectiveShiftMin = timeShiftMin,
-        updatedAtMs = clockMs()
-      )
-      epgDb.setChannelOverride(entry)
+    if (catalogDb.getEpgSource(trimmedSourceId) == null) {
+      return@withContext false
+    }
 
-      val targetUtc = clockMs() - (timeShiftMin * 60_000L)
-      if (!epgDb.hasProgramsCovering(pk, targetUtc)) {
-        catalogDb.updateEpgSourceSyncStatus(sourceId, status = "idle", etag = null, lastModified = null)
-        CoroutineScope(ioDispatcher).launch {
-          syncSource(sourceId, forceRefresh = true)
-        }
+    val clampedShift = timeShiftMin.coerceIn(-MAX_TIME_SHIFT_MIN, MAX_TIME_SHIFT_MIN)
+    val nowMs = clockMs()
+
+    val persisted = try {
+      catalogDb.setChannelEpgOverride(trimmedChannelId, trimmedSourceId, trimmedXmltvId, clampedShift, nowMs)
+    } catch (_: SQLiteConstraintException) {
+      return@withContext false
+    }
+    if (!persisted) return@withContext false
+
+    var needsSync = false
+    var isEnabled = false
+    val sourceExists = syncMutex.withLock {
+      val currentSource = catalogDb.getEpgSource(trimmedSourceId) ?: return@withLock false
+      val priority = (currentSource["priority"] as? Number)?.toInt() ?: 100
+      isEnabled = currentSource["enabled"] == true
+      val pk = epgDb.getChannelPk(trimmedSourceId, trimmedXmltvId)
+      if (pk != null) {
+        epgDb.setChannelOverride(
+          EpgChannelMapEntry(
+            catalogChannelId = trimmedChannelId,
+            sourceId = trimmedSourceId,
+            epgChannelPk = pk,
+            matchTier = 0,
+            sourcePriority = priority,
+            effectiveShiftMin = clampedShift,
+            updatedAtMs = nowMs
+          )
+        )
+        val targetUtc = nowMs - (clampedShift * 60_000L)
+        needsSync = !epgDb.hasProgramsCovering(pk, targetUtc)
+      } else {
+        // Clear any stale prior Tier-0 mapping while leaving the durable override persisted
+        // so the next sync promotes the newly selected xmltvId to Tier 0.
+        epgDb.removeChannelOverride(trimmedChannelId)
+        reMatchChannelLocked(trimmedChannelId)
+        needsSync = true
+      }
+
+      if (needsSync && isEnabled) {
+        catalogDb.clearEpgSourceValidators(trimmedSourceId)
+      }
+      true
+    }
+
+    if (!sourceExists) return@withContext false
+
+    if (needsSync && isEnabled && getEpgMode() != MODE_OFF && !isPlaybackPreempted()) {
+      syncScope.launch {
+        syncSource(trimmedSourceId, forceRefresh = true)
       }
     }
+    true
   }
 
-  suspend fun clearChannelOverride(channelId: String) = withContext(ioDispatcher) {
-    catalogDb.clearChannelEpgOverride(channelId)
-    epgDb.removeChannelOverride(channelId)
-    reMatchChannel(channelId)
+  suspend fun clearChannelOverride(channelId: String): Boolean = withContext(ioDispatcher) {
+    val trimmedChannelId = channelId.trim()
+    if (trimmedChannelId.isEmpty()) return@withContext false
+    val removed = catalogDb.clearChannelEpgOverride(trimmedChannelId)
+    syncMutex.withLock {
+      epgDb.removeChannelOverride(trimmedChannelId)
+      reMatchChannelLocked(trimmedChannelId)
+    }
+    removed
   }
 
-  private fun reMatchChannel(channelId: String) {
-    val catalogChannels = catalogDb.getCatalogChannelsForEpg().filter { it.id == channelId }
-    if (catalogChannels.isEmpty()) return
+  private fun reMatchChannelLocked(channelId: String) {
+    val row = catalogDb.getChannel(channelId) ?: return
+    val catalogChannel = CatalogChannelInput(
+      id = row["id"] as? String ?: return,
+      name = row["name"] as? String ?: "",
+      tvgId = row["tvgId"] as? String,
+      tvgName = row["tvgName"] as? String,
+      tvgShiftMin = (row["tvgShiftMin"] as? Number)?.toInt() ?: 0
+    )
+    val catalogChannels = listOf(catalogChannel)
 
     val enabledSources = catalogDb.getEpgSources().filter { it["enabled"] == true }
+    val nowMs = clockMs()
     val candidateEntries = mutableListOf<EpgChannelMapEntry>()
     for (src in enabledSources) {
       val sourceId = src["id"] as? String ?: continue
@@ -499,13 +577,15 @@ class EpgSyncCoordinator(
         overrides = emptyMap(),
         sourceId = sourceId,
         sourcePriority = priority,
-        nowMs = clockMs()
+        nowMs = nowMs
       )
       candidateEntries.addAll(mapEntries)
     }
     val best = candidateEntries.minWithOrNull(
-      compareBy<EpgChannelMapEntry> { it.matchTier }
-        .thenBy { it.sourcePriority }
+      compareBy<EpgChannelMapEntry> { it.sourcePriority }
+        .thenBy { it.matchTier }
+        .thenByDescending { it.updatedAtMs }
+        .thenBy { it.sourceId }
     )
     if (best != null) {
       epgDb.upsertChannelMapEntry(best)

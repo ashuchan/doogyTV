@@ -3,21 +3,28 @@ package com.ashuchan.tvmemory
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.database.sqlite.SQLiteException
+import android.os.CancellationSignal
 import android.os.Debug
 import com.ashuchan.tvmemory.epg.EpgCacheDb
 import com.ashuchan.tvmemory.epg.EpgCodedException
 import com.ashuchan.tvmemory.epg.EpgErrorCode
 import com.ashuchan.tvmemory.epg.EpgProgram
 import com.ashuchan.tvmemory.epg.EpgSyncCoordinator
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 
 class TvMemoryModule : Module() {
 
@@ -199,6 +206,7 @@ class TvMemoryModule : Module() {
 
     OnDestroy {
       unregisterGovernorTrimListener()
+      epgCoordinatorInstance?.cancelPendingJobs()
     }
 
     Function("getCapabilities") {
@@ -565,20 +573,29 @@ class TvMemoryModule : Module() {
       }
     }
 
-    AsyncFunction("epgSetChannelOverride") { channelId: String, sourceId: String, xmltvId: String, timeShiftMin: Int? ->
-      runBlocking(Dispatchers.IO) {
-        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
-        getEpgCoordinator(context).setChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?: 0)
-        true
-      }
+    AsyncFunction("epgSetChannelOverride").Coroutine { channelId: String, sourceId: String, xmltvId: String, timeShiftMin: Int? ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Coroutine false
+      setChannelOverrideInternal(context, channelId, sourceId, xmltvId, timeShiftMin)
     }
 
-    AsyncFunction("epgClearChannelOverride") { channelId: String ->
-      runBlocking(Dispatchers.IO) {
-        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
-        getEpgCoordinator(context).clearChannelOverride(channelId)
-        true
-      }
+    AsyncFunction("epgGetChannelOverride").Coroutine { channelId: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Coroutine null
+      getChannelOverrideInternal(context, channelId)
+    }
+
+    AsyncFunction("epgSearchSourceChannels").Coroutine { sourceId: String, query: String, limit: Int? ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Coroutine emptyList<Map<String, Any?>>()
+      searchSourceChannelsInternal(context, sourceId, query, limit)
+    }
+
+    AsyncFunction("epgSearchPrograms").Coroutine { query: String, nowMs: Double?, limit: Int? ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Coroutine emptyList<Map<String, Any?>>()
+      searchProgramsInternal(context, query, nowMs, limit)
+    }
+
+    AsyncFunction("epgClearChannelOverride").Coroutine { channelId: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Coroutine false
+      clearChannelOverrideInternal(context, channelId)
     }
 
     AsyncFunction("epgCancelAndPurge") {
@@ -1004,5 +1021,111 @@ class TvMemoryModule : Module() {
       "cleared" to true,
       "bytesFreed" to bytesFreed
     )
+  }
+
+  @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+  internal suspend fun <T> withCancellationSignal(block: (CancellationSignal) -> T): T {
+    val signal = CancellationSignal()
+    val job = currentCoroutineContext()[Job]
+    // onCancelling = true fires immediately when cancel() is called while rawQuery() blocks.
+    val handle = job?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
+      if (cause != null) {
+        signal.cancel()
+      }
+    }
+    try {
+      if (!currentCoroutineContext().isActive) {
+        signal.cancel()
+        throw CancellationException("EPG_SEARCH_CANCELLED")
+      }
+      return block(signal)
+    } finally {
+      handle?.dispose()
+    }
+  }
+
+  internal suspend fun <T> runDbFailClosed(fallback: T, block: suspend () -> T): T = try {
+    withContext(Dispatchers.IO) { block() }
+  } catch (ce: CancellationException) {
+    throw ce
+  } catch (_: SQLiteException) {
+    fallback
+  } catch (_: IllegalStateException) {
+    fallback
+  }
+
+  internal suspend fun setChannelOverrideInternal(
+    context: Context,
+    channelId: String,
+    sourceId: String,
+    xmltvId: String,
+    timeShiftMin: Int?
+  ): Boolean = runDbFailClosed(false) {
+    getEpgCoordinator(context).setChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?: 0)
+  }
+
+  internal suspend fun getChannelOverrideInternal(
+    context: Context,
+    channelId: String
+  ): Map<String, Any?>? = runDbFailClosed(null) {
+    getDb(context).getChannelEpgOverride(channelId)
+  }
+
+  internal suspend fun clearChannelOverrideInternal(
+    context: Context,
+    channelId: String
+  ): Boolean = runDbFailClosed(false) {
+    getEpgCoordinator(context).clearChannelOverride(channelId)
+  }
+
+  internal suspend fun searchSourceChannelsInternal(
+    context: Context,
+    sourceId: String,
+    query: String,
+    limit: Int?
+  ): List<Map<String, Any?>> = runDbFailClosed(emptyList()) {
+    withCancellationSignal { signal ->
+      getEpgDb(context).searchSourceChannels(sourceId, query, limit ?: 30, signal).map { ch ->
+        mapOf(
+          "epgChannelPk" to ch.epgChannelPk.toDouble(),
+          "sourceId" to ch.sourceId,
+          "xmltvId" to ch.xmltvId,
+          "displayName" to ch.displayName,
+          "iconUrl" to ch.iconUrl
+        )
+      }
+    }
+  }
+
+  internal suspend fun searchProgramsInternal(
+    context: Context,
+    query: String,
+    nowMs: Double?,
+    limit: Int?
+  ): List<Map<String, Any?>> = runDbFailClosed(emptyList()) {
+    // Guard non-finite doubles BEFORE .toLong() (Double.NaN.toLong() evaluates to 0L).
+    if (nowMs != null && !nowMs.isFinite()) {
+      return@runDbFailClosed emptyList()
+    }
+    val resolvedNowMs = if (nowMs != null) nowMs.toLong() else System.currentTimeMillis()
+    if (resolvedNowMs < 0L || resolvedNowMs > EpgCacheDb.MAX_EPOCH_MS) {
+      return@runDbFailClosed emptyList()
+    }
+    withCancellationSignal { signal ->
+      getEpgDb(context).searchPrograms(query, resolvedNowMs, limit ?: EpgCacheDb.MAX_PROGRAM_SEARCH_LIMIT, signal).map { row ->
+        mapOf(
+          "channelId" to row.channelId,
+          "sourceId" to row.sourceId,
+          "startEpochMs" to row.startEpochMs.toDouble(),
+          "endEpochMs" to row.endEpochMs.toDouble(),
+          "title" to row.title,
+          "subTitle" to row.subTitle,
+          "category" to row.category,
+          "episodeLabel" to row.episodeLabel,
+          "effectiveShiftMin" to row.effectiveShiftMin,
+          "matchTier" to row.matchTier
+        )
+      }
+    }
   }
 }

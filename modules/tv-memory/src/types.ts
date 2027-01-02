@@ -215,6 +215,35 @@ export interface EpgUrlValidationResult {
   errorMessage?: string;
 }
 
+export interface EpgChannelOverrideItem {
+  channelId: string;
+  sourceId: string;
+  xmltvId: string;
+  timeShiftMin: number;
+  updatedAtMs: number;
+}
+
+export interface EpgSourceChannelItem {
+  epgChannelPk: number;
+  sourceId: string;
+  xmltvId: string;
+  displayName: string;
+  iconUrl?: string | null;
+}
+
+export interface EpgProgramSearchItem {
+  channelId: string;
+  sourceId: string;
+  startEpochMs: number;
+  endEpochMs: number;
+  title: string;
+  subTitle?: string | null;
+  category?: string | null;
+  episodeLabel?: string | null;
+  effectiveShiftMin: number;
+  matchTier: number;
+}
+
 export interface PurgeResult {
   cleared: boolean;
   bytesFreed: number;
@@ -366,7 +395,10 @@ export interface TvMemoryAdapter {
   epgGetMode(): Promise<string>;
   epgSetMode(mode: string): Promise<boolean>;
   epgSetChannelOverride(channelId: string, sourceId: string, xmltvId: string, timeShiftMin?: number): Promise<boolean>;
+  epgGetChannelOverride(channelId: string): Promise<EpgChannelOverrideItem | null>;
   epgClearChannelOverride(channelId: string): Promise<boolean>;
+  epgSearchSourceChannels(sourceId: string, query: string, limit?: number): Promise<EpgSourceChannelItem[]>;
+  epgSearchPrograms(query: string, nowMs?: number, limit?: number): Promise<EpgProgramSearchItem[]>;
   epgCancelAndPurge(): Promise<boolean>;
   epgGetDatabaseSize(): Promise<number>;
 
@@ -444,7 +476,10 @@ export interface TvMemoryNativeBinding {
   epgGetMode?(): Promise<string>;
   epgSetMode?(mode: string): Promise<boolean>;
   epgSetChannelOverride?(channelId: string, sourceId: string, xmltvId: string, timeShiftMin: number | null): Promise<boolean>;
+  epgGetChannelOverride?(channelId: string): Promise<EpgChannelOverrideItem | null>;
   epgClearChannelOverride?(channelId: string): Promise<boolean>;
+  epgSearchSourceChannels?(sourceId: string, query: string, limit: number | null): Promise<EpgSourceChannelItem[]>;
+  epgSearchPrograms?(query: string, nowMs: number | null, limit: number | null): Promise<EpgProgramSearchItem[]>;
   epgCancelAndPurge?(): Promise<boolean>;
   epgGetDatabaseSize?(): Promise<number>;
 

@@ -20,8 +20,11 @@ import type {
   TvMemoryDiagnostics,
   ProcessMemoryStats,
   PurgeResult,
+  EpgChannelOverrideItem,
   EpgNowNextItem,
   EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
   EpgSyncStatusResult,
   EpgSourceItem,
   EpgUrlValidationResult,
@@ -165,7 +168,10 @@ export function createTvMemoryAdapter(
       epgGetMode: async () => "manual",
       epgSetMode: async () => true,
       epgSetChannelOverride: async () => true,
+      epgGetChannelOverride: async () => null,
       epgClearChannelOverride: async () => true,
+      epgSearchSourceChannels: async () => [],
+      epgSearchPrograms: async () => [],
       epgCancelAndPurge: async () => true,
       epgGetDatabaseSize: async () => 0,
 
@@ -457,9 +463,21 @@ export function createTvMemoryAdapter(
       if (!nativeBinding.epgSetChannelOverride) return false;
       return nativeBinding.epgSetChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?? null);
     },
+    epgGetChannelOverride: async (channelId: string): Promise<EpgChannelOverrideItem | null> => {
+      if (!nativeBinding.epgGetChannelOverride) return null;
+      return nativeBinding.epgGetChannelOverride(channelId);
+    },
     epgClearChannelOverride: async (channelId: string): Promise<boolean> => {
       if (!nativeBinding.epgClearChannelOverride) return false;
       return nativeBinding.epgClearChannelOverride(channelId);
+    },
+    epgSearchSourceChannels: async (sourceId: string, query: string, limit?: number): Promise<EpgSourceChannelItem[]> => {
+      if (!nativeBinding.epgSearchSourceChannels) return [];
+      return nativeBinding.epgSearchSourceChannels(sourceId, query, limit ?? null);
+    },
+    epgSearchPrograms: async (query: string, nowMs?: number, limit?: number): Promise<EpgProgramSearchItem[]> => {
+      if (!nativeBinding.epgSearchPrograms) return [];
+      return nativeBinding.epgSearchPrograms(query, nowMs ?? null, limit ?? null);
     },
     epgCancelAndPurge: async (): Promise<boolean> => {
       if (!nativeBinding.epgCancelAndPurge) return false;

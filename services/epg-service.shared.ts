@@ -1,5 +1,8 @@
 import type {
+  EpgChannelOverrideItem,
   EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
   EpgSyncStatusResult,
 } from "@/modules/tv-memory/src/types";
 
@@ -25,10 +28,33 @@ export type JioDwellEligibility = () => boolean;
 /** Bounded batch chunk size guaranteeing chunk * 48 <= 2400 native row cap. */
 export const JIO_EPG_BATCH_CHUNK_SIZE = 48;
 
+export const MAX_EPG_TIME_SHIFT_MIN = 720; // ±12h
+export const EPG_TIME_SHIFT_STEP_MIN = 30;
+export const MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT = 50;
+export const MAX_EPG_PROGRAM_SEARCH_LIMIT = 30;
+export const MIN_EPG_PROGRAM_SEARCH_LEN = 3;
+
 export const isIptvEpgBuildEnabled = (): boolean => {
   const env = process.env as Record<string, string | undefined>;
   return env["EXPO_PUBLIC_IPTV_EPG_ENABLED"] !== "false";
 };
+
+/**
+ * Formats a minute offset clamped to [-720, +720] as `0:00`, `+0:30`, `-1:00`, etc.
+ * Prevents `-0:00` for small negative inputs.
+ */
+export function formatTimeOffset(offsetMin: number): string {
+  if (!Number.isFinite(offsetMin)) return "0:00";
+  const rounded = Math.round(
+    Math.max(-MAX_EPG_TIME_SHIFT_MIN, Math.min(MAX_EPG_TIME_SHIFT_MIN, offsetMin))
+  );
+  if (rounded === 0) return "0:00";
+  const sign = rounded > 0 ? "+" : "-";
+  const abs = Math.abs(rounded);
+  const hours = Math.floor(abs / 60);
+  const mins = (abs % 60).toString().padStart(2, "0");
+  return `${sign}${hours}:${mins}`;
+}
 
 /**
  * Formats an epoch millisecond timestamp as local `h:mm AM/PM`.
@@ -128,6 +154,17 @@ export interface IEpgService {
     xmltvId: string,
     timeShiftMin?: number
   ): Promise<boolean>;
+  getChannelOverride(channelId: string): Promise<EpgChannelOverrideItem | null>;
   clearChannelOverride(channelId: string): Promise<boolean>;
+  searchSourceChannels(
+    sourceId: string,
+    query: string,
+    limit?: number
+  ): Promise<EpgSourceChannelItem[]>;
+  searchPrograms(
+    query: string,
+    nowMs?: number,
+    limit?: number
+  ): Promise<EpgProgramSearchItem[]>;
   validateUrl?(url: string): boolean;
 }

@@ -1413,6 +1413,18 @@ class CatalogCacheDb(
     return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
   }
 
+  /**
+   * Clears HTTP conditional validators only, preserving sync status, failure counters,
+   * quarantine backoff, and last-synced metrics.
+   */
+  fun clearEpgSourceValidators(id: String): Boolean {
+    val cv = ContentValues(2).apply {
+      putNull("etag")
+      putNull("last_modified")
+    }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
   fun setChannelEpgOverride(
     channelId: String,
     sourceId: String,

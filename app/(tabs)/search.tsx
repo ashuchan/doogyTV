@@ -21,10 +21,32 @@ import { CuteEmptyState } from "@/components/CuteEmptyState";
 import { ChannelContextMenuModal } from "@/components/ChannelContextMenuModal";
 import { AddToGroupModal } from "@/components/AddToGroupModal";
 import { catalogDb } from "@/services/catalog-db";
+import {
+  MAX_EPG_PROGRAM_SEARCH_LIMIT,
+  MIN_EPG_PROGRAM_SEARCH_LEN,
+  epgService,
+  formatEpgTime,
+  isIptvEpgBuildEnabled,
+} from "@/services/epg-service";
+import type { EpgProgramSearchItem } from "@/modules/tv-memory/src/types";
+import { pickContrastText } from "@/components/TVConfirmModal";
 
 export const MAX_SEARCH_RESULTS = 200;
+export const PROGRAM_SEARCH_DEBOUNCE_MS = 350;
+const PROGRAM_ROW_HEIGHT = 68;
 
-type SearchFocusSlot = "input" | "clear" | "empty-clear" | number;
+interface ProgramSearchRow {
+  program: EpgProgramSearchItem;
+  channel: Channel;
+  isOnAir: boolean;
+}
+
+type SearchFocusSlot =
+  | "input"
+  | "clear"
+  | "empty-clear"
+  | { kind: "program"; index: number }
+  | number;
 
 export default function SearchScreen() {
   const router = useRouter();
@@ -41,6 +63,8 @@ export default function SearchScreen() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Channel[]>([]);
+  const [programResults, setProgramResults] = useState<ProgramSearchRow[]>([]);
+  const [programRefreshNonce, setProgramRefreshNonce] = useState(0);
   const [totalMatches, setTotalMatches] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
   const [focusSlot, setFocusSlot] = useState<SearchFocusSlot>("input");
@@ -53,6 +77,8 @@ export default function SearchScreen() {
   const inputRef = useRef<TextInput>(null);
   const flatListRef = useRef<FlatList<Channel>>(null);
   const jioSearchReqIdRef = useRef(0);
+  const epgSearchReqIdRef = useRef(0);
+  const epgSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestM3uMatchesRef = useRef<Channel[]>([]);
   const latestJioMatchesRef = useRef<Channel[]>([]);
   const latestM3uTotalRef = useRef(0);
@@ -62,7 +88,8 @@ export default function SearchScreen() {
   const numColumns = isTV ? 3 : isLarge ? 2 : 1;
 
   const safePlaylists = useMemo(() => (Array.isArray(playlists) ? playlists : []), [playlists]);
-  const allChannels = useMemo(() => getPlaylistIndex(safePlaylists).allChannels, [safePlaylists]);
+  const playlistIndex = useMemo(() => getPlaylistIndex(safePlaylists), [safePlaylists]);
+  const allChannels = playlistIndex.allChannels;
 
   // Debounced search function (M3U 250ms + optional JioTV native 150ms, capped for low-RAM TV)
   const performSearch = useCallback(
@@ -210,6 +237,97 @@ export default function SearchScreen() {
     };
   }, [searchQuery, performSearch]);
 
+  // Independent bounded live program search (350ms debounce, minLen >= 3, LIMIT 30, zero FTS)
+  useEffect(() => {
+    if (epgSearchTimerRef.current) {
+      clearTimeout(epgSearchTimerRef.current);
+      epgSearchTimerRef.current = null;
+    }
+    const reqId = ++epgSearchReqIdRef.current;
+    // Always clear stale program hits immediately on query change.
+    setProgramResults([]);
+
+    const trimmed = searchQuery.trim();
+    if (
+      !isIptvEpgBuildEnabled() ||
+      trimmed.replace(/\s+/g, "").length < MIN_EPG_PROGRAM_SEARCH_LEN
+    ) {
+      return () => {
+        if (epgSearchReqIdRef.current === reqId) {
+          epgSearchReqIdRef.current += 1;
+        }
+      };
+    }
+
+    epgSearchTimerRef.current = setTimeout(() => {
+      epgSearchTimerRef.current = null;
+      const nowMs = Date.now();
+      epgService
+        .searchPrograms(trimmed, nowMs, MAX_EPG_PROGRAM_SEARCH_LIMIT)
+        .then(async (rows) => {
+          if (reqId !== epgSearchReqIdRef.current) return;
+          if (!Array.isArray(rows) || rows.length === 0) {
+            setProgramResults([]);
+            return;
+          }
+
+          const channelMap = new Map<string, Channel>();
+          const missingIdSet = new Set<string>();
+          for (const row of rows) {
+            if (channelMap.has(row.channelId) || missingIdSet.has(row.channelId)) continue;
+            const local = playlistIndex.channelById.get(row.channelId);
+            if (local) {
+              channelMap.set(row.channelId, local);
+            } else {
+              missingIdSet.add(row.channelId);
+            }
+          }
+          const missingIds = Array.from(missingIdSet);
+
+          if (missingIds.length > 0) {
+            try {
+              const dbChannels = await catalogDb.getChannelsByIds(missingIds);
+              if (reqId !== epgSearchReqIdRef.current) return;
+              for (const ch of dbChannels) {
+                channelMap.set(ch.id, ch);
+              }
+            } catch {
+              // Fail closed: omit unresolvable orphan rows
+            }
+          }
+
+          const resolved: ProgramSearchRow[] = [];
+          for (const program of rows) {
+            const channel = channelMap.get(program.channelId);
+            if (!channel) continue;
+            resolved.push({
+              program,
+              channel,
+              isOnAir: program.startEpochMs <= nowMs && nowMs < program.endEpochMs,
+            });
+          }
+          if (reqId === epgSearchReqIdRef.current) {
+            setProgramResults(resolved);
+          }
+        })
+        .catch(() => {
+          if (reqId === epgSearchReqIdRef.current) {
+            setProgramResults([]);
+          }
+        });
+    }, PROGRAM_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      if (epgSearchReqIdRef.current === reqId) {
+        epgSearchReqIdRef.current += 1;
+      }
+      if (epgSearchTimerRef.current) {
+        clearTimeout(epgSearchTimerRef.current);
+        epgSearchTimerRef.current = null;
+      }
+    };
+  }, [searchQuery, playlistIndex, programRefreshNonce]);
+
   useEffect(() => {
     if (!isTV) return undefined;
     const sub = Keyboard.addListener("keyboardDidHide", () => {
@@ -223,14 +341,30 @@ export default function SearchScreen() {
   const hasQuery = searchQuery.trim().length > 0;
 
   useEffect(() => {
-    if (typeof focusSlot === "number" && focusSlot >= searchResults.length) {
-      setFocusSlot(searchResults.length > 0 ? searchResults.length - 1 : "input");
+    if (typeof focusSlot === "object" && focusSlot.kind === "program") {
+      if (focusSlot.index >= programResults.length) {
+        setFocusSlot(
+          programResults.length > 0
+            ? { kind: "program", index: programResults.length - 1 }
+            : searchResults.length > 0
+              ? 0
+              : "input"
+        );
+      }
+    } else if (typeof focusSlot === "number" && focusSlot >= searchResults.length) {
+      setFocusSlot(
+        searchResults.length > 0
+          ? searchResults.length - 1
+          : programResults.length > 0
+            ? { kind: "program", index: programResults.length - 1 }
+            : "input"
+      );
     } else if ((focusSlot === "clear" || focusSlot === "empty-clear") && !hasQuery) {
       setFocusSlot("input");
-    } else if (focusSlot === "empty-clear" && searchResults.length > 0) {
-      setFocusSlot(0);
+    } else if (focusSlot === "empty-clear" && (searchResults.length > 0 || programResults.length > 0)) {
+      setFocusSlot(programResults.length > 0 ? { kind: "program", index: 0 } : 0);
     }
-  }, [searchResults.length, hasQuery, focusSlot]);
+  }, [searchResults.length, programResults.length, hasQuery, focusSlot]);
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
@@ -240,8 +374,14 @@ export default function SearchScreen() {
   );
 
   const clearSearch = useCallback(() => {
+    epgSearchReqIdRef.current += 1;
+    if (epgSearchTimerRef.current) {
+      clearTimeout(epgSearchTimerRef.current);
+      epgSearchTimerRef.current = null;
+    }
     setSearchQuery("");
     setSearchResults([]);
+    setProgramResults([]);
     setTotalMatches(0);
     setFocusSlot("input");
   }, []);
@@ -266,16 +406,38 @@ export default function SearchScreen() {
     }
   };
 
+  const scrollToHeaderOffset = (offset: number) => {
+    if (!flatListRef.current) return;
+    try {
+      flatListRef.current.scrollToOffset({ offset: Math.max(0, offset), animated: true });
+    } catch {
+      // Ignore
+    }
+  };
+
   useTVRemoteControl({
     active: isNavActive,
     onUp: () => {
       if (focusSlot === "empty-clear") {
         setFocusSlot("input");
+      } else if (typeof focusSlot === "object" && focusSlot.kind === "program") {
+        if (focusSlot.index > 0) {
+          const prev = focusSlot.index - 1;
+          setFocusSlot({ kind: "program", index: prev });
+          scrollToHeaderOffset(prev * PROGRAM_ROW_HEIGHT);
+        } else {
+          setFocusSlot("input");
+          scrollToHeaderOffset(0);
+        }
       } else if (typeof focusSlot === "number") {
         const prev = focusSlot - numColumns;
         if (prev >= 0) {
           setFocusSlot(prev);
           scrollToResult(prev);
+        } else if (programResults.length > 0) {
+          const lastProg = programResults.length - 1;
+          setFocusSlot({ kind: "program", index: lastProg });
+          scrollToHeaderOffset(lastProg * PROGRAM_ROW_HEIGHT);
         } else {
           setFocusSlot("input");
         }
@@ -287,11 +449,23 @@ export default function SearchScreen() {
           inputRef.current?.blur();
           Keyboard.dismiss();
         }
-        if (searchResults.length > 0) {
+        if (programResults.length > 0) {
+          setFocusSlot({ kind: "program", index: 0 });
+          scrollToHeaderOffset(0);
+        } else if (searchResults.length > 0) {
           setFocusSlot(0);
           scrollToResult(0);
         } else if (hasQuery) {
           setFocusSlot("empty-clear");
+        }
+      } else if (typeof focusSlot === "object" && focusSlot.kind === "program") {
+        if (focusSlot.index + 1 < programResults.length) {
+          const next = focusSlot.index + 1;
+          setFocusSlot({ kind: "program", index: next });
+          scrollToHeaderOffset(next * PROGRAM_ROW_HEIGHT);
+        } else if (searchResults.length > 0) {
+          setFocusSlot(0);
+          scrollToResult(0);
         }
       } else if (typeof focusSlot === "number") {
         const next = focusSlot + numColumns;
@@ -308,7 +482,11 @@ export default function SearchScreen() {
     onLeft: () => {
       if (focusSlot === "clear") {
         setFocusSlot("input");
-      } else if (focusSlot === "input" || focusSlot === "empty-clear") {
+      } else if (
+        focusSlot === "input" ||
+        focusSlot === "empty-clear" ||
+        (typeof focusSlot === "object" && focusSlot.kind === "program")
+      ) {
         setActiveZone("sidebar");
         setSidebarIndex(2); // Search tab index
       } else if (typeof focusSlot === "number") {
@@ -336,12 +514,21 @@ export default function SearchScreen() {
         inputRef.current?.focus();
       } else if (focusSlot === "clear" || focusSlot === "empty-clear") {
         clearSearch();
+      } else if (typeof focusSlot === "object" && focusSlot.kind === "program") {
+        const hit = programResults[focusSlot.index];
+        if (hit) handleChannelPress(hit.program.channelId);
       } else if (typeof focusSlot === "number" && searchResults[focusSlot]) {
         handleChannelPress(searchResults[focusSlot].id);
       }
     },
     onMenu: () => {
-      if (typeof focusSlot === "number" && searchResults[focusSlot]) {
+      if (typeof focusSlot === "object" && focusSlot.kind === "program") {
+        const hit = programResults[focusSlot.index];
+        if (hit) {
+          setSelectedMenuChannel(hit.channel);
+          setMenuModalVisible(true);
+        }
+      } else if (typeof focusSlot === "number" && searchResults[focusSlot]) {
         setSelectedMenuChannel(searchResults[focusSlot]);
         setMenuModalVisible(true);
       }
@@ -359,6 +546,79 @@ export default function SearchScreen() {
     ),
     [handleChannelPress, isNavActive, focusSlot]
   );
+
+  const programsHeader = useMemo(() => {
+    if (programResults.length === 0) return null;
+    const onAirBg = colors.accent || colors.primary || "#F2B94B";
+    const onAirFg = pickContrastText(onAirBg, colors.textInverted || "#101116");
+    const upcomingBg = colors.surfaceElevated || "#2C3040";
+    const cardBg = colors.card || colors.surface || "#1A1C24";
+
+    return (
+      <View style={styles.programSection} testID="search-programs-section">
+        <Text style={[styles.programSectionTitle, { color: colors.text }]}>
+          On Air &amp; Upcoming Programs
+        </Text>
+        {programResults.map((row, index) => {
+          const isFocused =
+            isNavActive &&
+            typeof focusSlot === "object" &&
+            focusSlot.kind === "program" &&
+            focusSlot.index === index;
+          const startLabel = formatEpgTime(row.program.startEpochMs);
+          const endLabel = formatEpgTime(row.program.endEpochMs);
+          const timeSuffix = startLabel && endLabel ? ` • ${startLabel} – ${endLabel}` : "";
+
+          return (
+            <Pressable
+              key={`${row.program.channelId}:${row.program.startEpochMs}`}
+              accessibilityRole="button"
+              testID={`search-program-row-${index}`}
+              onPress={() => handleChannelPress(row.program.channelId)}
+              style={[
+                styles.programRow,
+                {
+                  backgroundColor: cardBg,
+                  borderColor: isFocused ? colors.primary : colors.border,
+                },
+              ]}
+            >
+              <View style={styles.programRowTop}>
+                <View
+                  style={[
+                    styles.programBadge,
+                    { backgroundColor: row.isOnAir ? onAirBg : upcomingBg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.programBadgeText,
+                      { color: row.isOnAir ? onAirFg : colors.text },
+                    ]}
+                  >
+                    {row.isOnAir ? "ON AIR" : "UPCOMING"}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.programTitle, { color: colors.text }]}
+                  numberOfLines={1}
+                >
+                  {row.program.title}
+                </Text>
+              </View>
+              <Text
+                style={[styles.programMeta, { color: colors.textSecondary }]}
+                numberOfLines={1}
+              >
+                {row.channel.name}
+                {timeSuffix}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  }, [programResults, colors, isNavActive, focusSlot, handleChannelPress]);
 
   const renderClearButton = () => {
     if (!hasQuery) return null;
@@ -387,6 +647,8 @@ export default function SearchScreen() {
       </Pressable>
     );
   };
+
+  const showResultsList = !isSearching || programResults.length > 0;
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={["bottom"]}>
@@ -438,7 +700,7 @@ export default function SearchScreen() {
           {renderClearButton()}
         </View>
 
-        {isTV && searchResults.length > 0 && (
+        {isTV && (searchResults.length > 0 || programResults.length > 0) && (
           <Text style={[styles.remoteHint, { color: colors.textSecondary }]}>
             OK Play  •  Menu Options  •  ◀ Sidebar
           </Text>
@@ -450,7 +712,7 @@ export default function SearchScreen() {
           </Text>
         )}
 
-        {isSearching ? (
+        {!showResultsList ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={colors.primary} />
           </View>
@@ -460,6 +722,7 @@ export default function SearchScreen() {
             data={searchResults}
             keyExtractor={(item) => item.id}
             renderItem={renderSearchItem}
+            ListHeaderComponent={programsHeader}
             contentContainerStyle={[
               styles.listContent,
               (isTV || isLarge) && {
@@ -475,7 +738,11 @@ export default function SearchScreen() {
             removeClippedSubviews={false}
             onScrollToIndexFailed={() => {}}
             ListEmptyComponent={
-              hasQuery ? (
+              isSearching && programResults.length > 0 ? (
+                <View style={styles.inlineSpinner}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                </View>
+              ) : programResults.length > 0 ? null : hasQuery ? (
                 <CuteEmptyState
                   icon="🐶"
                   title="Ruff day! No channels found."
@@ -506,6 +773,7 @@ export default function SearchScreen() {
           setSelectedGroupChannel(ch);
           setGroupModalVisible(true);
         }}
+        onEpgMappingSaved={() => setProgramRefreshNonce((n) => n + 1)}
       />
 
       <AddToGroupModal
@@ -549,6 +817,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+  inlineSpinner: {
+    paddingVertical: 16,
+    alignItems: "center",
+  },
   remoteHint: {
     fontSize: 14,
     fontWeight: "600",
@@ -560,5 +832,45 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     paddingHorizontal: 16,
     marginBottom: 8,
+  },
+  programSection: {
+    marginBottom: 12,
+    gap: 6,
+  },
+  programSectionTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    marginBottom: 2,
+  },
+  programRow: {
+    height: PROGRAM_ROW_HEIGHT - 6,
+    borderRadius: 10,
+    borderWidth: 2,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    justifyContent: "center",
+    gap: 4,
+  },
+  programRowTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  programBadge: {
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  programBadgeText: {
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  programTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    flex: 1,
+  },
+  programMeta: {
+    fontSize: 14,
   },
 });

@@ -35,6 +35,13 @@ A modern, cross-platform streaming application built with React Native and Expo.
 - **Dark Mode**: Toggle between light and dark themes
 - **Responsive Design**: Optimized layouts for phones, tablets, TVs, and web browsers
 - **Cross-Platform**: Works on iOS, Android, Android TV, Google TV, and web platforms
+- **EPG & 10-Foot TV Guide**: Unified IPTV XMLTV + JioTV schedules, inline Now/Next info, windowed 2D `/guide` grid, manual Tier-0 channel match / ±12h time-shift overrides (channel options menu), bounded live program search (`On Air & Upcoming Programs`), and cached Home Hero `NOW:` subtitle
+
+### EPG Self-Hosting & Architecture
+
+doggyTV ships zero hardcoded third-party EPG mirrors or embedded scrapers. Configure playlist auto-discovered `x-tvg-url` feeds or your own XMLTV URLs under **Settings > EPG Sources**.
+- [EPG Self-Host Guide](docs/epg-self-host-guide.md) — Docker LAN and GitHub Actions XMLTV recipes plus LAN opt-in SSRF boundaries.
+- [EPG & TV Guide Architecture ADR](specs/epg-xmltv-guide-architecture-adr.md) — Dual-DB schema, low-RAM Fire TV budgets, and Stage 0–4 design contracts.
 
 ## TV Mode Features
 

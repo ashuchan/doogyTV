@@ -385,4 +385,106 @@ class EpgSyncCoordinatorTest {
     assertNotNull(nowNext?.now)
     assertEquals("Movie 1", nowNext?.now?.title)
   }
+
+  @Test
+  fun testSetChannelOverrideValidatesInputsPreservesStatusAndHandlesMissingPk() = runBlocking {
+    val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    val coordinator = EpgSyncCoordinator(
+      context = context,
+      catalogDb = catalogDb,
+      epgDb = epgDb,
+      vault = vault,
+      clockMs = { 10_000L },
+      syncScope = testScope
+    )
+    // Keep mode OFF so no real network call executes during override tests
+    coordinator.setEpgMode(EpgSyncCoordinator.MODE_OFF)
+
+    // Invalid / missing source inputs fail closed returning false
+    assertFalse(coordinator.setChannelOverride("", "src-x", "x1", 0))
+    assertFalse(coordinator.setChannelOverride("cat.1", "nonexistent", "x1", 0))
+    assertFalse(coordinator.setChannelOverride("cat.1", "src-x", "", 0))
+    assertFalse(coordinator.clearChannelOverride("   "))
+
+    val srcId = "src-ov-preserve"
+    val enc = vault.encryptEpgSourceUrl("https://example.com/ov.xml", srcId)
+    catalogDb.upsertEpgSource(srcId, "OV Src", enc, "https://example.com/ov.xml", origin = "user", priority = 20)
+    catalogDb.updateEpgSourceSyncStatus(
+      id = srcId,
+      status = "idle",
+      etag = "\"v1\"",
+      lastModified = "Mon, 01 Jan 2027 00:00:00 GMT",
+      consecutiveFailures = 2,
+      nextRetryAfterMs = 50000L,
+      lastErrorCode = "EPG_HTTP_ERROR",
+      matchedChannels = 5,
+      programCount = 20,
+      lastSyncedMs = 9000L
+    )
+
+    // pk == null -> persists durable override, clears ONLY etag/lastModified, preserves failure counters/status
+    assertTrue(coordinator.setChannelOverride("cat.miss", srcId, "future.xmltv.id", 9999))
+    val savedOv = catalogDb.getChannelEpgOverride("cat.miss")
+    assertNotNull(savedOv)
+    assertEquals(720, savedOv!!["timeShiftMin"]) // clamped to ±720
+    val srcAfter = catalogDb.getEpgSource(srcId)!!
+    assertNull(srcAfter["etag"])
+    assertNull(srcAfter["lastModified"])
+    assertEquals(2, srcAfter["consecutiveFailures"])
+    assertEquals(20, srcAfter["programCount"])
+    assertEquals(9000L, srcAfter["lastSyncedMs"])
+
+    coordinator.cancelPendingJobs()
+  }
+
+  @Test
+  fun testSyncSourceScopesChannelShiftMapBySourceId() = runBlocking {
+    var capturedOptions: XmltvParseOptions? = null
+    val spyParser = object : EpgStreamParser {
+      override suspend fun parse(
+        stream: java.io.InputStream,
+        options: XmltvParseOptions,
+        onChannelBatch: (suspend (List<ParsedXmltvChannel>) -> Unit)?,
+        onProgramBatch: (suspend (List<ParsedXmltvProgram>) -> Unit)?
+      ): XmltvParseResult {
+        capturedOptions = options
+        return XmltvParseResult(emptyList(), emptyList(), 0)
+      }
+    }
+    val fakeFactory: (java.net.URL) -> java.net.HttpURLConnection = { url ->
+      object : java.net.HttpURLConnection(url) {
+        override fun disconnect() {}
+        override fun usingProxy(): Boolean = false
+        override fun connect() {}
+        override fun getResponseCode(): Int = 200
+        override fun getInputStream(): java.io.InputStream = java.io.ByteArrayInputStream(ByteArray(0))
+      }
+    }
+    val fetcher = com.ashuchan.tvmemory.SafeHttpFetcher(
+      context = context,
+      dnsResolver = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34.toByte()))) },
+      connectionFactory = fakeFactory
+    )
+    val coordinator = EpgSyncCoordinator(
+      context = context,
+      catalogDb = catalogDb,
+      epgDb = epgDb,
+      vault = vault,
+      fetcher = fetcher,
+      parser = spyParser,
+      clockMs = { 1_700_000_000_000L }
+    )
+
+    val srcA = "src-shift-a"
+    val srcB = "src-shift-b"
+    catalogDb.upsertEpgSource(srcA, "A", vault.encryptEpgSourceUrl("https://example.com/a.xml", srcA), "https://example.com/a.xml", origin = "user")
+    catalogDb.upsertEpgSource(srcB, "B", vault.encryptEpgSourceUrl("https://example.com/b.xml", srcB), "https://example.com/b.xml", origin = "user")
+    catalogDb.setChannelEpgOverride("ch-a1", srcA, "x.shared", 180)
+    catalogDb.setChannelEpgOverride("ch-a2", srcA, "x.shared", -240)
+    catalogDb.setChannelEpgOverride("ch-b1", srcB, "x.other", 720)
+
+    coordinator.syncSource(srcA, forceRefresh = true)
+    assertEquals(mapOf("ch-a1" to 180, "ch-a2" to -240), capturedOptions?.channelShiftMap)
+    coordinator.cancelPendingJobs()
+  }
 }

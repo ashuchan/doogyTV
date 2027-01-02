@@ -149,4 +149,155 @@ describe("ChannelContextMenuModal", () => {
     unmount();
     jest.useRealTimers();
   });
+
+  it("appends Fix TV Guide Match / Time Offset strictly after groups/remove-group and hides for JioTV/disabled flag", async () => {
+    jest.useFakeTimers();
+    const group = useCustomGroupStore.getState().createGroup("News");
+    useCustomGroupStore.getState().addChannelToGroup(group.id, "test-channel-1");
+
+    const { getAllByText, getByText, queryByText, findByTestId, rerender } = render(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={mockChannel}
+        currentGroupId={group.id}
+        onClose={jest.fn()}
+      />
+    );
+
+    const labels = getAllByText(
+      /Watch Live Stream|Add to Favorites|Manage Custom Groups|Remove from This Group|Fix TV Guide Match \/ Time Offset|Cancel/
+    ).map((node) => node.props.children);
+    expect(labels.indexOf("Manage Custom Groups (1)")).toBe(2);
+    expect(labels.indexOf("Remove from This Group")).toBe(3);
+    expect(labels.indexOf("Fix TV Guide Match / Time Offset")).toBe(4);
+    expect(labels.indexOf("Cancel")).toBe(5);
+
+    // Hidden for JioTV channels
+    rerender(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={{ ...mockChannel, id: "jiotv:101", source: "jiotv" }}
+        onClose={jest.fn()}
+      />
+    );
+    expect(queryByText("Fix TV Guide Match / Time Offset")).toBeNull();
+
+    // Hidden when EXPO_PUBLIC_IPTV_EPG_ENABLED === "false"
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    try {
+      rerender(
+        <ChannelContextMenuModal
+          visible={true}
+          channel={mockChannel}
+          onClose={jest.fn()}
+        />
+      );
+      expect(queryByText("Fix TV Guide Match / Time Offset")).toBeNull();
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+    }
+
+    // 100ms handoff opens EpgMappingModal cleanly even after menu visible becomes false
+    const onClose = jest.fn();
+    rerender(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={mockChannel}
+        onClose={onClose}
+      />
+    );
+    fireEvent.press(getByText("Fix TV Guide Match / Time Offset"));
+    expect(onClose).toHaveBeenCalled();
+    rerender(
+      <ChannelContextMenuModal
+        visible={false}
+        channel={mockChannel}
+        onClose={onClose}
+      />
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+    });
+    expect(await findByTestId("epg-mapping-modal")).toBeTruthy();
+    jest.useRealTimers();
+  });
+
+  it("cancels stale handoff timers on overwrite/reopen/unmount and closes EpgMappingModal in both branches", async () => {
+    jest.useFakeTimers();
+    const { EpgMappingModal } = require("../EpgMappingModal");
+    const onOpenGroupModal = jest.fn();
+    const onClose = jest.fn();
+
+    const { getByText, rerender, unmount, UNSAFE_getByType } = render(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={mockChannel}
+        onClose={onClose}
+        onOpenGroupModal={onOpenGroupModal}
+      />
+    );
+
+    // Trigger groups -> immediately overwrite with EPG mapping (covers L169) -> immediately overwrite with groups (covers L132)
+    fireEvent.press(getByText("Add to Custom Group"));
+    fireEvent.press(getByText("Fix TV Guide Match / Time Offset"));
+    fireEvent.press(getByText("Add to Custom Group"));
+
+    // Reopen/switch channel before 100ms cancels stale handoffTimerRef (covers L70-71)
+    rerender(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={{ ...mockChannel, id: "other-ch", name: "Other Channel" }}
+        onClose={onClose}
+        onOpenGroupModal={onOpenGroupModal}
+      />
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+    });
+    expect(onOpenGroupModal).not.toHaveBeenCalled();
+
+    // Open EpgMappingModal, close via open-menu branch onClose (L324)
+    fireEvent.press(getByText("Fix TV Guide Match / Time Offset"));
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+    });
+    act(() => {
+      UNSAFE_getByType(EpgMappingModal).props.onClose();
+    });
+
+    // Open EpgMappingModal, close menu first, then close EpgMappingModal via closed-menu branch onClose (L216)
+    fireEvent.press(getByText("Fix TV Guide Match / Time Offset"));
+    rerender(
+      <ChannelContextMenuModal
+        visible={false}
+        channel={{ ...mockChannel, id: "other-ch", name: "Other Channel" }}
+        onClose={onClose}
+        onOpenGroupModal={onOpenGroupModal}
+      />
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+    });
+    act(() => {
+      UNSAFE_getByType(EpgMappingModal).props.onClose();
+    });
+
+    // Reopen menu, schedule handoff timer, then unmount before 100ms (covers L59-60)
+    rerender(
+      <ChannelContextMenuModal
+        visible={true}
+        channel={mockChannel}
+        onClose={onClose}
+        onOpenGroupModal={onOpenGroupModal}
+      />
+    );
+    fireEvent.press(getByText("Add to Custom Group"));
+    unmount();
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+    });
+    expect(onOpenGroupModal).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
 });

@@ -1064,4 +1064,50 @@ describe("ChannelsScreen integration tests", () => {
       jest.useRealTimers();
     }
   });
+
+  it("refreshes inline EPG title on onEpgMappingSaved and respects focusScopeStack guard", async () => {
+    jest.useFakeTimers();
+    const { ChannelContextMenuModal } = require("@/components/ChannelContextMenuModal");
+    const { epgService } = require("@/services/epg-service");
+    const getNowNextSpy = jest
+      .spyOn(epgService, "getNowNext")
+      .mockResolvedValue({
+        channelId: "ch-epg-1",
+        source: "iptv",
+        now: {
+          channelId: "ch-epg-1",
+          title: "Updated Guide Show",
+          startEpochMs: Date.now() - 1000,
+          endEpochMs: Date.now() + 60_000,
+        },
+        next: null,
+        matchTier: 0,
+        effectiveShiftMin: 0,
+        updatedAtMs: Date.now(),
+      });
+
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", focusScopeStack: ["epg-mapping"] });
+    const { UNSAFE_getByType, unmount } = render(<ChannelsScreen />);
+    const menu = UNSAFE_getByType(ChannelContextMenuModal);
+    expect(typeof menu.props.onEpgMappingSaved).toBe("function");
+
+    act(() => {
+      menu.props.onEpgMappingSaved({
+        id: "ch-epg-1",
+        name: "News 1",
+        url: "https://example.com/1.m3u8",
+        category: "News",
+      });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+    expect(getNowNextSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "ch-epg-1" }));
+
+    unmount();
+    getNowNextSpy.mockRestore();
+    useTVNavigationStore.setState({ focusScopeStack: [] });
+    jest.useRealTimers();
+  });
 });
