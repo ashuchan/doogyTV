@@ -19,6 +19,9 @@ import type {
   TvMemoryDiagnostics,
   TvMemoryEventLog,
   TvMemoryStatus,
+  EpgNowNextItem,
+  EpgProgramItem,
+  EpgSyncStatusResult,
 } from "./types";
 
 export * from "./types";
@@ -621,6 +624,7 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         graphicsBytes: 20 * 1024 * 1024,
         catalogDbBytes: state.channels.size * 1024 * 20,
         jioDbBytes: 0,
+        epgDbBytes: 0,
         glideDiskBytes: 15 * 1024 * 1024,
         asyncStorageBytes: 8 * 1024,
         activePressureTier: "normal",
@@ -646,6 +650,26 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         bytesFreed: 0,
       };
     },
+
+    // Stage 1B EPG Web Fallbacks
+    epgAcquirePlaybackPreemption: () => true,
+    epgReleasePlaybackPreemption: () => true,
+    epgIsPlaybackPreempted: () => false,
+    epgSyncSource: async (sourceId: string): Promise<EpgSyncStatusResult> => ({
+      sourceId,
+      status: "disabled",
+      matchedChannels: 0,
+      programCount: 0,
+    }),
+    epgSyncAll: async (): Promise<EpgSyncStatusResult[]> => [],
+    epgGetNowNext: async (): Promise<EpgNowNextItem | null> => null,
+    epgGetGuideWindow: async (): Promise<Record<string, EpgProgramItem[]>> => ({}),
+    epgGetMode: async (): Promise<string> => "manual",
+    epgSetMode: async (): Promise<boolean> => true,
+    epgSetChannelOverride: async (): Promise<boolean> => true,
+    epgClearChannelOverride: async (): Promise<boolean> => true,
+    epgCancelAndPurge: async (): Promise<boolean> => true,
+    epgGetDatabaseSize: async (): Promise<number> => 0,
   };
 }
 

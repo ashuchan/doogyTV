@@ -30,7 +30,7 @@ class TvMemoryModuleTest {
     assertNotNull(def.asyncFunctions["catalogIngestM3uContent"])
     assertNotNull(def.syncFunctions["catalogGetPlaylists"])
     assertNotNull(def.syncFunctions["catalogGetPlaylist"])
-    assertNotNull(def.syncFunctions["catalogDeletePlaylist"])
+    assertNotNull(def.asyncFunctions["catalogDeletePlaylist"])
     assertNotNull(def.syncFunctions["catalogGetChannelsPaged"])
     assertNotNull(def.syncFunctions["catalogSearchChannels"])
     assertNotNull(def.syncFunctions["catalogGetDecryptedStreamUrl"])
@@ -47,6 +47,21 @@ class TvMemoryModuleTest {
     assertNotNull(def.syncFunctions["catalogRemoveChannelFromCustomGroup"])
     assertNotNull(def.syncFunctions["catalogPrune"])
     assertNotNull(def.syncFunctions["catalogGetDatabaseSize"])
+
+    // Stage 1B EPG functions
+    assertNotNull(def.syncFunctions["epgAcquirePlaybackPreemption"])
+    assertNotNull(def.syncFunctions["epgReleasePlaybackPreemption"])
+    assertNotNull(def.syncFunctions["epgIsPlaybackPreempted"])
+    assertNotNull(def.asyncFunctions["epgSyncSource"])
+    assertNotNull(def.asyncFunctions["epgSyncAll"])
+    assertNotNull(def.asyncFunctions["epgGetNowNext"])
+    assertNotNull(def.asyncFunctions["epgGetGuideWindow"])
+    assertNotNull(def.asyncFunctions["epgGetMode"])
+    assertNotNull(def.asyncFunctions["epgSetMode"])
+    assertNotNull(def.asyncFunctions["epgSetChannelOverride"])
+    assertNotNull(def.asyncFunctions["epgClearChannelOverride"])
+    assertNotNull(def.asyncFunctions["epgCancelAndPurge"])
+    assertNotNull(def.asyncFunctions["epgGetDatabaseSize"])
 
     // Stage 2C Governor & Diagnostics functions
     assertNotNull(def.syncFunctions["getGovernorMode"])
@@ -171,9 +186,11 @@ class TvMemoryModuleTest {
     assertNotNull(stats["processPssBytes"])
     assertNotNull(stats["activePressureTier"])
     assertNotNull(stats["governorMode"])
+    assertNotNull(stats["epgDbBytes"])
 
     val nullStats = module.getProcessMemoryStatsMap(null)
     assertNotNull(nullStats["processPssBytes"])
+    assertNotNull(nullStats["epgDbBytes"])
 
     // Purge caches with context and null
     val purge = module.purgeAllCachesInternal(context)
