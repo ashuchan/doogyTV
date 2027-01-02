@@ -835,8 +835,9 @@ class EndToEndRunnerTests(unittest.TestCase):
             '<node text="Featured"/><node text="Continue Watching"/>',
             '<node text="All Channels"/><node text="Live"/>',
             '<node text="OK Play  •  Menu Options  •  ◀ Sidebar"/>',
-            # Phase 10: Settings, Inspector, post-governor, scrolled bars, post-purge
-            '<node text="Appearance"/><node text="50 channels • Last updated: Today"/>',
+            # Phase 10: Settings, pre-EPG, Inspector, post-governor, scrolled bars, post-purge, post-EPG, post-Settings
+            '<node text="Appearance"/><node text="Playlists"/><node text="EPG Sources"/><node text="Memory &amp; Cache Inspector"/><node text="50 channels • Last updated: Today"/>',
+            '<node text="Configured XMLTV Sources (1)"/>',
             (
                 '<node text="Memory &amp; Cache Inspector"/>'
                 '<node text="NORMAL"/>'
@@ -848,8 +849,14 @@ class EndToEndRunnerTests(unittest.TestCase):
                 '<node text="Glide Disk Cache"/><node text="10.0 / 40.0 MB (25%)"/>'
                 '<node text="IPTV SQLite Catalog"/><node text="4.2 / 15.0 MB (28%)"/>'
                 '<node text="AsyncStorage Preferences"/><node text="0.2 / 0.5 MB (40%)"/>'
+                '<node text="IPTV EPG SQLite"/><node text="3.4 / 12.0 MB (28%)"/>'
             ),
-            '<node text="Purged successfully (Freed 10.0 MB)"/>',
+            (
+                '<node text="Purged successfully (Freed 10.0 MB)"/>'
+                '<node text="IPTV EPG SQLite"/><node text="0.0 / 12.0 MB (0%)"/>'
+            ),
+            '<node text="Configured XMLTV Sources (1)"/>',
+            '<node text="Appearance"/><node text="Playlists"/><node text="50 channels • Last updated: Today"/>',
         ]
 
         meminfo_calls = {"n": 0}
@@ -1693,6 +1700,14 @@ class MemoryPhases8To10Tests(unittest.TestCase):
 
     def test_phase_10_dry_run_pass_recovery_and_failures(self) -> None:
         budget = e2e.load_memory_budget()
+        settings_ok = [
+            "Appearance",
+            "Playlists",
+            "EPG Sources",
+            "Memory & Cache Inspector",
+            "50 channels • Last updated: Today",
+        ]
+        epg_ok = ["EPG Sources", "Configured XMLTV Sources (1)"]
         inspector_ok = [
             "Memory & Cache Inspector",
             "NORMAL",
@@ -1704,15 +1719,24 @@ class MemoryPhases8To10Tests(unittest.TestCase):
             "4.2 / 15.0 MB (28%)",
             "AsyncStorage Preferences",
             "0.2 / 0.5 MB (40%)",
+            "IPTV EPG SQLite",
+            "3.4 / 12.0 MB (28%)",
             "Telemetry Ring (2 Events)",
         ]
-        purge_ok = inspector_ok + ["Purged successfully (Freed 10.0 MB)"]
+        purge_ok = [
+            "Memory & Cache Inspector",
+            "Budget vs. Live Usage",
+            "IPTV EPG SQLite",
+            "0.1 / 12.0 MB (1%)",
+            "Purged successfully (Freed 10.0 MB)",
+        ]
 
         with tempfile.TemporaryDirectory() as tmp:
             dry_client = mock.MagicMock()
             dry_client.dry_run = True
             dry_res: list[e2e.CheckResult] = []
             e2e.run_phase_10(dry_client, dry_res, budget=budget)
+            self.assertEqual([r.name for r in dry_res], list(e2e._PHASE_10_CHECKS))
             self.assertTrue(all(r.passed for r in dry_res))
 
             # Live pass using async loading poll + 1-row recovery path + visual governor transitions
@@ -1730,13 +1754,16 @@ class MemoryPhases8To10Tests(unittest.TestCase):
                 (Path(tmp) / "p10_purge.png", None),
             ]
             client.dump_texts.side_effect = [
-                ["Playlists", "50 channels • Last updated: Today"],           # Settings
+                settings_ok,                                                   # Settings (pre)
+                epg_ok,                                                        # EPG Sources (pre)
                 ["About doggyTv"],                                             # First attempt missed by 1 row
                 ["Memory & Cache Inspector", "Reading memory snapshot..."],    # Recovery hit loading state
                 inspector_ok,                                                  # Recovery finished loading
                 inspector_ok,                                                  # After governor toggle
                 inspector_ok,                                                  # Scrolled bottom bars
                 purge_ok,                                                      # After purge
+                epg_ok,                                                        # EPG Sources (post)
+                settings_ok,                                                   # Settings (post)
             ]
             with (
                 mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
@@ -1747,8 +1774,9 @@ class MemoryPhases8To10Tests(unittest.TestCase):
             res_map = {r.name: r for r in results}
             self.assertTrue(all(r.passed for r in results), msg=str(results))
             self.assertIn("freed_mb=10.0", res_map["inspector-purge-all-caches"].detail)
+            self.assertIn("post_purge_max=0.5MB", res_map["inspector-epg-sqlite-post-purge"].detail)
 
-            # Budget overrun + UI budget mismatch + purge fail + governor screenshot decode fail
+            # Budget overrun + UI budget mismatch + purge fail + post-purge EPG overrun + back fail
             over_texts = [
                 "Memory & Cache Inspector",
                 "CRITICAL",
@@ -1759,19 +1787,27 @@ class MemoryPhases8To10Tests(unittest.TestCase):
                 "20.0 / 15.0 MB (100%)",
                 "AsyncStorage Preferences",
                 "0.9 / 0.5 MB (100%)",
+                "IPTV EPG SQLite",
+                "14.0 / 24.0 MB (58%)",
+            ]
+            over_purge_texts = [
+                "No toast",
+                "IPTV EPG SQLite",
+                "0.6 / 12.0 MB (5%)",
             ]
             over_client = mock.MagicMock()
             over_client.dry_run = False
             over_client.out_dir = Path(tmp)
-            # Stay in foreground through governor toggle & back so budget/purge failure checks execute
-            over_client.foreground_is_app.side_effect = [True, False]
+            # Foregrounds: pre-EPG back(True), post-gov(True), Inspector back(False)
+            over_client.foreground_is_app.side_effect = [True, True, False]
             over_client.capture_screen.return_value = (Path(tmp) / "p10_over.png", None)
             over_client.dump_texts.side_effect = [
-                ["Appearance"],  # Settings (0 playlists -> defaults to 1 row)
-                over_texts,      # Inspector opened
-                ["Other"],       # Governor check fails
-                over_texts,      # Scrolled bars
-                ["No toast"],    # Purge failed
+                ["Appearance", "Playlists"],  # Settings (0 playlists -> defaults to 1 row)
+                epg_ok,                       # EPG Sources (pre)
+                over_texts,                   # Inspector opened
+                ["Other"],                    # Governor check fails
+                over_texts,                   # Scrolled bars
+                over_purge_texts,             # Purge failed & post-purge EPG > 0.5 MB
             ]
             with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
                 over_res: list[e2e.CheckResult] = []
@@ -1782,18 +1818,24 @@ class MemoryPhases8To10Tests(unittest.TestCase):
             self.assertFalse(over_map["inspector-asyncstorage-budget"].passed)
             self.assertFalse(over_map["inspector-glide-disk-budget"].passed)
             self.assertIn("BUDGET MISMATCH", over_map["inspector-glide-disk-budget"].detail)
+            self.assertFalse(over_map["inspector-epg-sqlite-budget"].passed)
+            self.assertIn("BUDGET MISMATCH", over_map["inspector-epg-sqlite-budget"].detail)
             self.assertFalse(over_map["inspector-governor-mode-toggle"].passed)
             self.assertFalse(over_map["inspector-purge-all-caches"].passed)
+            self.assertFalse(over_map["inspector-epg-sqlite-post-purge"].passed)
             self.assertFalse(over_map["inspector-back-to-settings"].passed)
+            self.assertFalse(over_map["inspector-post-purge-playlists-retained"].passed)
+            self.assertFalse(over_map["inspector-post-purge-epg-sources-retained"].passed)
 
             # Fail-closed when app backgrounds/crashes during governor toggle: ZERO purge keys sent
             gov_bg_client = mock.MagicMock()
             gov_bg_client.dry_run = False
             gov_bg_client.out_dir = Path(tmp)
-            gov_bg_client.foreground_is_app.return_value = False
+            gov_bg_client.foreground_is_app.side_effect = [True, False]
             gov_bg_client.capture_screen.return_value = (Path(tmp) / "p10_bg.png", None)
             gov_bg_client.dump_texts.side_effect = [
-                ["Appearance"],
+                ["Appearance", "Playlists"],
+                epg_ok,
                 inspector_ok,
                 ["TvMemoryGovernor Mode"],
             ]
@@ -1801,7 +1843,12 @@ class MemoryPhases8To10Tests(unittest.TestCase):
                 gov_bg_res: list[e2e.CheckResult] = []
                 e2e.run_phase_10(gov_bg_client, gov_bg_res, budget=budget)
             gov_bg_map = {r.name: r for r in gov_bg_res}
+            self.assertEqual(len(gov_bg_res), len(e2e._PHASE_10_CHECKS))
             self.assertFalse(gov_bg_map["inspector-governor-mode-toggle"].passed)
+            self.assertFalse(gov_bg_map["inspector-epg-sqlite-budget"].passed)
+            self.assertFalse(gov_bg_map["inspector-epg-sqlite-post-purge"].passed)
+            self.assertFalse(gov_bg_map["inspector-post-purge-playlists-retained"].passed)
+            self.assertFalse(gov_bg_map["inspector-post-purge-epg-sources-retained"].passed)
             self.assertFalse(gov_bg_map["inspector-purge-all-caches"].passed)
             self.assertIn("no longer in foreground", gov_bg_map["inspector-purge-all-caches"].detail)
             gov_bg_keys = [c.args[0] for c in gov_bg_client.key.call_args_list]
@@ -1820,11 +1867,14 @@ class MemoryPhases8To10Tests(unittest.TestCase):
                 (Path(tmp) / "p10_s4.png", None),
             ]
             split_client.dump_texts.side_effect = [
-                ["Appearance"],
+                ["Appearance", "Playlists"],
+                epg_ok,
                 ["Memory & Cache Inspector", "Budget vs. Live Usage", "IPTV SQLite Catalog"],
                 ["TvMemoryGovernor Mode"],
                 ["5.0 / 40.0 MB (13%)", "Glide Disk Cache", "5.0 / 40.0 MB (13%)"],
                 purge_ok,
+                epg_ok,
+                ["Appearance", "Playlists"],
             ]
             with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
                 split_res: list[e2e.CheckResult] = []
@@ -1839,22 +1889,459 @@ class MemoryPhases8To10Tests(unittest.TestCase):
             miss_client.out_dir = Path(tmp)
             miss_client.foreground_is_app.return_value = True
             miss_client.capture_screen.return_value = (Path(tmp) / "p10_miss.png", None)
-            miss_client.dump_texts.return_value = ["Nothing here"]
+            miss_client.dump_texts.side_effect = [
+                ["Appearance", "Playlists"],
+                epg_ok,
+                ["Nothing here"],
+                ["Nothing here"],
+            ]
             with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
                 miss_res: list[e2e.CheckResult] = []
                 e2e.run_phase_10(miss_client, miss_res, budget=budget)
             miss_map = {r.name: r for r in miss_res}
+            self.assertEqual(len(miss_res), len(e2e._PHASE_10_CHECKS))
             self.assertFalse(miss_map["inspector-opened"].passed)
             self.assertFalse(miss_map["inspector-sqlite-catalog-budget"].passed)
             self.assertFalse(miss_map["inspector-asyncstorage-budget"].passed)
             self.assertFalse(miss_map["inspector-glide-disk-budget"].passed)
+            self.assertFalse(miss_map["inspector-epg-sqlite-budget"].passed)
             self.assertFalse(miss_map["inspector-governor-mode-toggle"].passed)
             self.assertFalse(miss_map["inspector-purge-all-caches"].passed)
+            self.assertFalse(miss_map["inspector-epg-sqlite-post-purge"].passed)
             self.assertFalse(miss_map["inspector-back-to-settings"].passed)
+            self.assertFalse(miss_map["inspector-post-purge-playlists-retained"].passed)
+            self.assertFalse(miss_map["inspector-post-purge-epg-sources-retained"].passed)
             self.assertIn("refusing to send mutating keys", miss_map["inspector-purge-all-caches"].detail)
             # Last key sent must be the recovery KEY_CENTER — no subsequent KEY_RIGHT/KEY_DOWN/KEY_CENTER purge sequence
             dispatched = [c.args[0] for c in miss_client.key.call_args_list]
             self.assertEqual(dispatched[-3:], [e2e.KEY_BACK, e2e.KEY_DOWN, e2e.KEY_CENTER])
+
+
+class EpgStage2BTests(unittest.TestCase):
+    def test_budget_loader_and_numeric_guards(self) -> None:
+        budget = e2e.load_memory_budget()
+        assert budget is not None
+        self.assertEqual(budget["subsystems"]["iptvEpgSqlite"]["lowRam"]["maxMb"], 12)
+        self.assertEqual(budget["subsystems"]["iptvEpgSqlite"]["standard"]["maxMb"], 24)
+        self.assertEqual(e2e.get_subsystem_max_mb(budget, "iptvEpgSqlite", "lowRam", 12.0, 24.0), 12.0)
+        self.assertEqual(e2e.get_subsystem_max_mb(budget, "iptvEpgSqlite", "standard", 12.0, 24.0), 24.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_json = Path(tmp) / "bad.json"
+            bad_json.write_text('["not", "a", "dict"]', encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertIsNone(e2e.load_memory_budget(bad_json))
+            self.assertIn("expected JSON object", buf.getvalue())
+
+        # Non-dict / missing / invalid / bool / non-finite / negative fallbacks
+        self.assertEqual(e2e.get_subsystem_max_mb(None, "iptvEpgSqlite", "lowRam", 12.0, 24.0), 12.0)
+        self.assertEqual(e2e.get_subsystem_max_mb({"subsystems": []}, "x", "lowRam", 12.0, 24.0), 12.0)
+        self.assertEqual(e2e.get_subsystem_max_mb({"subsystems": {"x": []}}, "x", "lowRam", 12.0, 24.0), 12.0)
+        self.assertEqual(e2e.get_subsystem_max_mb({"subsystems": {"x": {"lowRam": []}}}, "x", "lowRam", 12.0, 24.0), 12.0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            for bad_val in (True, "12", -1, 0, float("nan"), float("inf")):
+                cfg = {"subsystems": {"iptvEpgSqlite": {"standard": {"maxMb": bad_val}}}}
+                self.assertEqual(e2e.get_subsystem_max_mb(cfg, "iptvEpgSqlite", "standard", 12.0, 24.0), 24.0)
+            self.assertEqual(
+                e2e._get_async_storage_max_mb({"subsystems": {"asyncStorage": {"lowRam": {"maxBytes": False}}}}, "lowRam"),
+                0.5,
+            )
+        self.assertEqual(e2e._get_async_storage_max_mb(None, "standard"), 1.0)
+
+        # detect_ram_tier guards against non-dict budget and invalid threshold
+        client = mock.MagicMock()
+        client.dry_run = False
+        client.shell.side_effect = lambda *cmd, **_kw: "MemTotal:        2048000 kB\n" if "/proc/meminfo" in cmd else "false"
+        tbuf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            contextlib.redirect_stdout(tbuf),
+        ):
+            self.assertEqual(e2e.detect_ram_tier(client, budget="not-a-dict"), "standard")  # type: ignore[arg-type]
+            self.assertEqual(e2e.detect_ram_tier(client, budget={"thresholds": {"lowRamTotalMemMbCeiling": True}}), "standard")
+            self.assertEqual(e2e.detect_ram_tier(client, budget={"thresholds": {"lowRamTotalMemMbCeiling": float("nan")}}), "standard")
+        self.assertIn("thresholds.lowRamTotalMemMbCeiling", tbuf.getvalue())
+
+    def test_mask_url_for_display(self) -> None:
+        self.assertEqual(e2e.mask_url_for_display("https://example.com/epg.xml.gz"), "https://example.com/epg.xml.gz")
+        self.assertEqual(e2e.mask_url_for_display("http://example.com:80"), "http://example.com/")
+        self.assertEqual(e2e.mask_url_for_display("https://example.com:443/g.xml?tok=secret#frag"), "https://example.com/g.xml")
+        self.assertEqual(e2e.mask_url_for_display("http://user:pw@192.168.1.50:8080/guide.xml?a=1"), "http://192.168.1.50:8080/guide.xml")
+        self.assertEqual(e2e.mask_url_for_display("http://[::1]:8080/epg.xml"), "http://[::1]:8080/epg.xml")
+        long_path = "/" + "a" * 80
+        self.assertEqual(e2e.mask_url_for_display(f"https://example.com{long_path}"), f"https://example.com/{'a' * 63}...")
+        for bad in (
+            123,
+            "",
+            "ftp://example.com/epg.xml",
+            "http://user:secret?x@evil.com/epg.xml",
+            "http://example.com/\n[P10][PASS] fake",
+            "http://example.com/\x9b31mfake",
+            "http://example.com/\x85fake",
+            "http://example.com/\u2028fake",
+            "http://example.com/a\\b",
+            "http://evil.com\\@victim.com/",
+            "http://example.com:99999/epg.xml",
+            "http:///epg.xml",
+        ):
+            self.assertEqual(e2e.mask_url_for_display(bad), "<invalid-url>", msg=repr(bad))  # type: ignore[arg-type]
+
+    def test_validate_epg_fixture_url_and_cli(self) -> None:
+        self.assertEqual(e2e.validate_epg_fixture_url("https://epg.example.com/guide.xml.gz"), ("https://epg.example.com/guide.xml.gz", False))
+        self.assertEqual(e2e.validate_epg_fixture_url("http://192.168.1.50:8080/epg.xml"), ("http://192.168.1.50:8080/epg.xml", True))
+        self.assertEqual(e2e.validate_epg_fixture_url("http://10.0.0.5/epg.xml"), ("http://10.0.0.5/epg.xml", True))
+        self.assertEqual(e2e.validate_epg_fixture_url("http://172.16.4.2:9000/epg.xml"), ("http://172.16.4.2:9000/epg.xml", True))
+        self.assertEqual(e2e.validate_epg_fixture_url("http://172.32.0.1/epg.xml"), ("http://172.32.0.1/epg.xml", False))
+        self.assertEqual(e2e.validate_epg_fixture_url("https://123.example.com/a.xml"), ("https://123.example.com/a.xml", False))
+
+        invalid_urls = [
+            123,
+            "",
+            "-http://example.com/epg.xml",
+            "HTTP://example.com/epg.xml",
+            "ftp://example.com/epg.xml",
+            "file:///sdcard/epg.xml",
+            "javascript:alert(1)",
+            "https://example.com/" + "a" * 520,
+            "https://example.com/epg.xml?token=1&b=2",
+            "https://example.com/epg.xml#frag",
+            "https://example.com/a%20b.xml",
+            "https://example.com/epg.xml;id",
+            "https://user:pass@example.com/epg.xml",
+            "https://example.com:/epg.xml",
+            "http://example.com:5555/epg.xml",
+            "http://example.com:99999/epg.xml",
+            "http:///epg.xml",
+            "http://example.com./epg.xml",
+            "http://localhost/epg.xml",
+            "http://sub.localhost/epg.xml",
+            "http://nas.local/epg.xml",
+            "http://[::1]:8080/epg.xml",
+            "http://2130706433/epg.xml",
+            "http://0x7f000001/epg.xml",
+            "http://127.1/epg.xml",
+            "http://0177.0.0.1/epg.xml",
+            "http://0x7f.0.0.1/epg.xml",
+            "http://999.0.0.1/epg.xml",
+            "http://0.0.0.0/epg.xml",
+            "http://127.0.0.1/epg.xml",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/epg.xml",
+            "http://224.0.0.1/epg.xml",
+            "http://240.0.0.1/epg.xml",
+            "http://192.0.2.1/epg.xml",
+            "http://198.51.100.1/epg.xml",
+            "http://203.0.113.1/epg.xml",
+            "http://a..b.com/epg.xml",
+            "http://-bad.example.com/epg.xml",
+        ]
+        for bad in invalid_urls:
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                e2e.validate_epg_fixture_url(bad)  # type: ignore[arg-type]
+
+        # Default --phases preserved and CLI rejects empty/invalid --epg-fixture-url with exit 2
+        parser = e2e.build_parser()
+        default_args = parser.parse_args(["--ip", "192.168.1.50"])
+        self.assertEqual(default_args.phases, "0,1,2,3,4,5,6,7,8,9,10")
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            for bad_cli in ("", "http://127.0.0.1/epg.xml", "http://user:pw@example.com/a.xml?tok=1"):
+                with self.assertRaises(SystemExit) as ctx:
+                    e2e.main(["--ip", "192.168.1.50", "--epg-fixture-url", bad_cli])
+                self.assertEqual(ctx.exception.code, 2)
+        self.assertNotIn("pw", err_buf.getvalue())
+        self.assertNotIn("tok=1", err_buf.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                code = e2e.main([
+                    "--ip",
+                    "192.168.1.50",
+                    "--phases",
+                    "0,10",
+                    "--epg-fixture-url",
+                    "http://192.168.1.50:8080/epg.xml",
+                    "--dry-run",
+                    "--out-dir",
+                    tmp,
+                ])
+            self.assertEqual(code, 0)
+            payload = json.loads((Path(tmp) / "report.json").read_text(encoding="utf-8"))
+            names = {c["name"] for c in payload["checks"]}
+            self.assertIn("manifest-no-jiotv-scheme", names)
+            self.assertIn("inspector-epg-sqlite-budget", names)
+            self.assertIn("inspector-epg-sqlite-post-purge", names)
+            self.assertIn("inspector-post-purge-playlists-retained", names)
+            self.assertIn("inspector-post-purge-epg-sources-retained", names)
+
+    def test_screen_matchers_counters_polls_and_budget_evaluator(self) -> None:
+        # Real Fire TV Settings screen contains EPG Sources & Memory & Cache Inspector labels simultaneously
+        self.assertTrue(e2e._is_settings_screen(["Appearance", "Dark Mode: On", "Playlists", "Memory & Cache Inspector", "EPG Sources"]))
+        self.assertTrue(e2e._is_settings_screen(["Appearance", "Dark Mode: Off"]))
+        self.assertFalse(e2e._is_settings_screen([]))
+        self.assertFalse(e2e._is_settings_screen(["Appearance", "M3U playlists with x-tvg-url automatically appear here"]))
+        self.assertFalse(e2e._is_settings_screen(["Appearance", "Playlists", "Configured XMLTV Sources (1)"]))
+        self.assertFalse(e2e._is_settings_screen(["Appearance", "Playlists", "Budget vs. Live Usage"]))
+
+        self.assertEqual(e2e.parse_epg_source_count(["Configured XMLTV Sources (3)"]), 3)
+        self.assertEqual(e2e.parse_epg_source_count(["Configured XMLTV Sources (0)", "No XMLTV Sources Configured"]), 0)
+        self.assertIsNone(e2e.parse_epg_source_count(["Configured XMLTV Sources (0)"]))  # still loading
+        self.assertIsNone(e2e.parse_epg_source_count(["Unrelated"]))
+
+        # _poll_epg_sources_loaded waits past loading (0), exits early on wrong screen, and times out
+        c1 = mock.MagicMock()
+        c1.dump_texts.side_effect = [
+            ["Configured XMLTV Sources (0)"],
+            ["Configured XMLTV Sources (2)"],
+        ]
+        with mock.patch.object(e2e.time, "sleep"):
+            self.assertEqual(e2e._poll_epg_sources_loaded(c1), ["Configured XMLTV Sources (2)"])
+
+        c2 = mock.MagicMock()
+        c2.dump_texts.return_value = ["About doggyTv"]
+        self.assertEqual(e2e._poll_epg_sources_loaded(c2), ["About doggyTv"])
+
+        c3 = mock.MagicMock()
+        c3.dump_texts.return_value = ["Configured XMLTV Sources (0)"]
+        mono = iter([0.0, 6.0])
+        with mock.patch.object(e2e.time, "monotonic", side_effect=lambda: next(mono, 7.0)):
+            self.assertEqual(e2e._poll_epg_sources_loaded(c3), ["Configured XMLTV Sources (0)"])
+
+        # _poll_purge_completed retries transient empty dumps and waits while Purging... is visible
+        p1 = mock.MagicMock()
+        p1.dump_texts.side_effect = [[], ["Purging..."], ["Purged successfully (Freed 2.0 MB)"]]
+        with mock.patch.object(e2e.time, "sleep"):
+            self.assertEqual(e2e._poll_purge_completed(p1), ["Purged successfully (Freed 2.0 MB)"])
+
+        p2 = mock.MagicMock()
+        p2.dump_texts.return_value = ["Purging..."]
+        pmono = iter([0.0, 5.0])
+        with mock.patch.object(e2e.time, "monotonic", side_effect=lambda: next(pmono, 6.0)):
+            self.assertEqual(e2e._poll_purge_completed(p2), ["Purging..."])
+
+        # _evaluate_budget_bar edge cases
+        ok, detail = e2e._evaluate_budget_bar({"used_mb": 0.5, "budget_mb": 12.0}, "IPTV EPG SQLite", 12.0, "lowRam", ceiling_mb=0.5)
+        self.assertTrue(ok)
+        self.assertIn("post_purge_max=0.5MB", detail)
+        self.assertFalse(e2e._evaluate_budget_bar(None, "IPTV EPG SQLite", 12.0, "lowRam")[0])
+        self.assertFalse(e2e._evaluate_budget_bar({"used_mb": True, "budget_mb": 12.0}, "IPTV EPG SQLite", 12.0, "lowRam")[0])
+        self.assertFalse(e2e._evaluate_budget_bar({"used_mb": float("inf"), "budget_mb": 12.0}, "IPTV EPG SQLite", 12.0, "lowRam")[0])
+
+    def test_phase_10_epg_fail_closed_standard_tier_and_retention(self) -> None:
+        budget = e2e.load_memory_budget()
+        img_a = e2e.decode_png(_gold_box_png(40, 20, 2, 2))
+        img_b = e2e.decode_png(_gold_box_png(40, 20, 16, 2))
+        img_c = e2e.decode_png(_gold_box_png(40, 20, 30, 2))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Invalid fixture URL passed directly fails closed with 0 keys even in dry-run
+            bad_url_client = mock.MagicMock()
+            bad_url_client.dry_run = True
+            bad_url_res: list[e2e.CheckResult] = []
+            e2e.run_phase_10(bad_url_client, bad_url_res, budget=budget, epg_fixture_url="http://127.0.0.1/epg.xml")
+            self.assertEqual(len(bad_url_res), len(e2e._PHASE_10_CHECKS))
+            self.assertTrue(all(not r.passed for r in bad_url_res))
+            bad_url_client.key.assert_not_called()
+
+            # 2. Unconfirmed Settings fails closed with 0 KEY_DOWN/KEY_CENTER keys
+            no_set = mock.MagicMock()
+            no_set.dry_run = False
+            no_set.out_dir = Path(tmp)
+            no_set.dump_texts.return_value = ["M3U playlists with x-tvg-url automatically appear here"]
+            no_set_res: list[e2e.CheckResult] = []
+            e2e.run_phase_10(no_set, no_set_res, budget=budget)
+            self.assertEqual(len(no_set_res), len(e2e._PHASE_10_CHECKS))
+            self.assertTrue(all(not r.passed for r in no_set_res))
+            no_set_keys = [c.args[0] for c in no_set.key.call_args_list]
+            # Only _open_sidebar_tab(4) (12 keys) + scroll-to-top (12 KEY_UP) — 0 post-Settings keys
+            self.assertEqual(len(no_set_keys), 24)
+            self.assertEqual(no_set_keys[-12:], [e2e.KEY_UP] * 12)
+
+            # 3. Unconfirmed pre-EPG Sources (not Settings) fails closed with 0 UP/BACK keys
+            bad_epg = mock.MagicMock()
+            bad_epg.dry_run = False
+            bad_epg.out_dir = Path(tmp)
+            bad_epg.dump_texts.side_effect = [["Appearance", "Playlists"], ["Unknown screen"]]
+            bad_epg_res: list[e2e.CheckResult] = []
+            e2e.run_phase_10(bad_epg, bad_epg_res, budget=budget)
+            self.assertTrue(all(not r.passed for r in bad_epg_res))
+            self.assertIn("EPG Sources screen unconfirmed", bad_epg_res[0].detail)
+
+            # 4. Foreground loss returning from pre-EPG Sources fails closed
+            bg_pre = mock.MagicMock()
+            bg_pre.dry_run = False
+            bg_pre.out_dir = Path(tmp)
+            bg_pre.foreground_is_app.return_value = False
+            bg_pre.dump_texts.side_effect = [["Appearance", "Playlists"], ["Configured XMLTV Sources (1)"]]
+            bg_pre_res: list[e2e.CheckResult] = []
+            e2e.run_phase_10(bg_pre, bg_pre_res, budget=budget)
+            self.assertTrue(all(not r.passed for r in bg_pre_res))
+            self.assertIn("left foreground", bg_pre_res[0].detail)
+
+            # 5. Pre-EPG stayed on Settings recovers via UP+CENTER; standard tier 24 MB + fixture retention pass
+            std_client = mock.MagicMock()
+            std_client.dry_run = False
+            std_client.out_dir = Path(tmp)
+            std_client.foreground_is_app.return_value = True
+            std_client.capture_screen.side_effect = [
+                (Path(tmp) / "a.png", img_a),
+                (Path(tmp) / "b.png", img_b),
+                (Path(tmp) / "c.png", img_c),
+                (Path(tmp) / "p.png", None),
+            ]
+            std_insp = [
+                "Memory & Cache Inspector",
+                "NORMAL",
+                "TvMemoryGovernor Mode",
+                "Budget vs. Live Usage",
+                "Glide Disk Cache",
+                "20.0 / 80.0 MB (25%)",
+                "IPTV SQLite Catalog",
+                "8.0 / 25.0 MB (32%)",
+                "AsyncStorage Preferences",
+                "0.3 / 1.0 MB (30%)",
+                "IPTV EPG SQLite",
+                "18.0 / 24.0 MB (75%)",
+            ]
+            std_client.dump_texts.side_effect = [
+                ["Appearance", "Playlists", "10 channels • Last updated: Today"],
+                ["Appearance", "Playlists"],  # pre-EPG stayed on Settings
+                std_insp,
+                std_insp,
+                std_insp,
+                ["Purged successfully (Freed 18.0 MB)", "IPTV EPG SQLite", "0.5 / 24.0 MB (2%)"],
+                ["Configured XMLTV Sources (1)"],
+                ["Appearance", "Playlists", "10 channels • Last updated: Today"],
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "standard"}):
+                std_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(
+                    std_client,
+                    std_res,
+                    budget=budget,
+                    epg_fixture_url="http://192.168.1.50:8080/epg.xml",
+                )
+            std_map = {r.name: r for r in std_res}
+            self.assertTrue(std_map["inspector-epg-sqlite-budget"].passed)
+            self.assertTrue(std_map["inspector-epg-sqlite-post-purge"].passed)
+            self.assertFalse(std_map["inspector-post-purge-epg-sources-retained"].passed)  # pre_epg_sources was None
+            self.assertIn("lan=True", std_map["inspector-post-purge-epg-sources-retained"].detail)
+            self.assertTrue(std_map["inspector-post-purge-playlists-retained"].passed)
+
+            # 6. Pre+post EPG retention with fixture (pass & fail when 0) + dropped playlist + missing post-purge bar
+            ret_client = mock.MagicMock()
+            ret_client.dry_run = False
+            ret_client.out_dir = Path(tmp)
+            ret_client.foreground_is_app.return_value = True
+            ret_client.capture_screen.side_effect = [
+                (Path(tmp) / "a2.png", img_a),
+                (Path(tmp) / "b2.png", img_b),
+                (Path(tmp) / "c2.png", img_c),
+                (Path(tmp) / "p2.png", None),
+            ]
+            low_insp = [
+                "Memory & Cache Inspector",
+                "Budget vs. Live Usage",
+                "TvMemoryGovernor Mode",
+                "Glide Disk Cache",
+                "10.0 / 40.0 MB (25%)",
+                "IPTV SQLite Catalog",
+                "4.0 / 15.0 MB (27%)",
+                "AsyncStorage Preferences",
+                "0.2 / 0.5 MB (40%)",
+                "IPTV EPG SQLite",
+                "3.0 / 12.0 MB (25%)",
+            ]
+            ret_client.dump_texts.side_effect = [
+                ["Appearance", "Playlists", "10 channels • Last updated: Today", "20 channels • Last updated: Today"],
+                ["Configured XMLTV Sources (0)", "No XMLTV Sources Configured"],
+                low_insp,
+                low_insp,
+                low_insp,
+                ["Purged successfully (Freed 3.0 MB)"],  # missing bar #8 post-purge
+                ["Configured XMLTV Sources (0)", "No XMLTV Sources Configured"],
+                ["Appearance", "Playlists", "10 channels • Last updated: Today"],  # dropped 2 -> 1
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                ret_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(
+                    ret_client,
+                    ret_res,
+                    budget=budget,
+                    epg_fixture_url="https://example.com/guide.xml.gz",
+                )
+            ret_map = {r.name: r for r in ret_res}
+            self.assertFalse(ret_map["inspector-epg-sqlite-post-purge"].passed)
+            self.assertIn("Missing 'IPTV EPG SQLite'", ret_map["inspector-epg-sqlite-post-purge"].detail)
+            self.assertFalse(ret_map["inspector-post-purge-epg-sources-retained"].passed)
+            self.assertIn("fixture_ok=False", ret_map["inspector-post-purge-epg-sources-retained"].detail)
+            self.assertFalse(ret_map["inspector-post-purge-playlists-retained"].passed)
+
+            # 7. Still-purging timeout + unconfirmed post-EPG screen skips scroll keys
+            tp_client = mock.MagicMock()
+            tp_client.dry_run = False
+            tp_client.out_dir = Path(tmp)
+            tp_client.foreground_is_app.return_value = True
+            tp_client.capture_screen.side_effect = [
+                (Path(tmp) / "a3.png", img_a),
+                (Path(tmp) / "b3.png", img_b),
+                (Path(tmp) / "c3.png", img_c),
+                (Path(tmp) / "p3.png", None),
+            ]
+            tp_client.dump_texts.side_effect = [
+                ["Appearance", "Playlists"],
+                ["Configured XMLTV Sources (1)"],
+                low_insp,
+                low_insp,
+                low_insp,
+                ["Purging..."],
+                ["Unknown screen"],
+            ]
+            pmono = iter([0.0, 0.0, 0.0, 5.0])
+            with (
+                mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}),
+                mock.patch.object(e2e.time, "monotonic", side_effect=lambda: next(pmono, 6.0)),
+                mock.patch.object(e2e.time, "sleep"),
+            ):
+                tp_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(tp_client, tp_res, budget=budget)
+            tp_map = {r.name: r for r in tp_res}
+            self.assertFalse(tp_map["inspector-purge-all-caches"].passed)
+            self.assertFalse(tp_map["inspector-epg-sqlite-post-purge"].passed)
+            self.assertIn("still in progress", tp_map["inspector-epg-sqlite-post-purge"].detail)
+            self.assertFalse(tp_map["inspector-post-purge-playlists-retained"].passed)
+            self.assertIn("post-purge screen unconfirmed", tp_map["inspector-post-purge-playlists-retained"].detail)
+
+            # 8. Foreground loss returning from post-EPG Sources skips scroll keys
+            fg_post = mock.MagicMock()
+            fg_post.dry_run = False
+            fg_post.out_dir = Path(tmp)
+            fg_post.foreground_is_app.side_effect = [True, True, True, False]
+            fg_post.capture_screen.side_effect = [
+                (Path(tmp) / "a4.png", img_a),
+                (Path(tmp) / "b4.png", img_b),
+                (Path(tmp) / "c4.png", img_c),
+                (Path(tmp) / "p4.png", None),
+            ]
+            fg_post.dump_texts.side_effect = [
+                ["Appearance", "Playlists"],
+                ["Configured XMLTV Sources (1)"],
+                low_insp,
+                low_insp,
+                low_insp,
+                ["Purged successfully (Freed 3.0 MB)", "IPTV EPG SQLite", "0.0 / 12.0 MB (0%)"],
+                ["Configured XMLTV Sources (1)"],
+            ]
+            with mock.patch.dict(os.environ, {"DOGGYTV_RAM_TIER": "lowRam"}):
+                fg_post_res: list[e2e.CheckResult] = []
+                e2e.run_phase_10(fg_post, fg_post_res, budget=budget)
+            fg_post_map = {r.name: r for r in fg_post_res}
+            self.assertTrue(fg_post_map["inspector-post-purge-epg-sources-retained"].passed)
+            self.assertFalse(fg_post_map["inspector-post-purge-playlists-retained"].passed)
+            self.assertIn("left foreground", fg_post_map["inspector-post-purge-playlists-retained"].detail)
 
 
 if __name__ == "__main__":
