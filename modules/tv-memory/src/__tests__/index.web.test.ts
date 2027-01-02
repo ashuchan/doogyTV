@@ -230,4 +230,39 @@ describe("modules/tv-memory web adapter", () => {
     expect(favs[0].tvgName).toBe("Shift Channel");
     expect(favs[0].tvgShiftMin).toBe(-120);
   });
+
+  it("supports stateful EPG override CRUD with ±720 clamp, source validation, cascade delete, and empty searches", async () => {
+    const state = new WebCatalogState();
+    const adapter = createTvMemoryAdapter(state);
+
+    // Fails closed when source doesn't exist
+    expect(await adapter.epgSetChannelOverride("c1", "missing", "x1", 30)).toBe(false);
+    expect(await adapter.epgGetChannelOverride("c1")).toBeNull();
+
+    const src = await adapter.epgAddSource("Web Src", "https://example.com/epg.xml");
+    expect(src).not.toBeNull();
+    expect(await adapter.epgSetChannelOverride("c1", src!.id, "xmltv.1", 9999)).toBe(true);
+    const saved = await adapter.epgGetChannelOverride("c1");
+    expect(saved?.xmltvId).toBe("xmltv.1");
+    expect(saved?.timeShiftMin).toBe(720);
+
+    // Blank inputs rejected
+    expect(await adapter.epgSetChannelOverride(" ", src!.id, "xmltv.1", 0)).toBe(false);
+    expect(await adapter.epgSetChannelOverride("c1", src!.id, " ", 0)).toBe(false);
+
+    // Search fallbacks return []
+    expect(await adapter.epgSearchSourceChannels(src!.id, "news", 30)).toEqual([]);
+    expect(await adapter.epgSearchPrograms("news", 1000, 30)).toEqual([]);
+
+    // Deleting source cascades matching overrides
+    expect(await adapter.epgDeleteSource(src!.id)).toBe(true);
+    expect(await adapter.epgGetChannelOverride("c1")).toBeNull();
+
+    // Clear returns false when absent, true when present
+    expect(await adapter.epgClearChannelOverride("c1")).toBe(false);
+    const src2 = await adapter.epgAddSource("Web Src 2", "https://example.com/2.xml");
+    await adapter.epgSetChannelOverride("c2", src2!.id, "xmltv.2", -9999);
+    expect((await adapter.epgGetChannelOverride("c2"))?.timeShiftMin).toBe(-720);
+    expect(await adapter.epgClearChannelOverride("c2")).toBe(true);
+  });
 });

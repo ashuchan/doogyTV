@@ -301,8 +301,20 @@ describe("epgService core logic", () => {
     expect(webEpgMod.epgService.acquirePlaybackPreemption("p")).toBe(true);
     expect(webEpgMod.epgService.releasePlaybackPreemption("p")).toBe(true);
     expect(webEpgMod.epgService.isPlaybackPreempted()).toBe(false);
-    expect(await webEpgMod.epgService.setChannelOverride("c1", "s1", "x1")).toBe(true);
-    expect(await webEpgMod.epgService.clearChannelOverride("c1")).toBe(true);
+    const setOvSpy = jest.spyOn(tvMemory, "epgSetChannelOverride").mockResolvedValueOnce(false);
+    const getOvSpy = jest.spyOn(tvMemory, "epgGetChannelOverride").mockResolvedValueOnce(null);
+    const clrOvSpy = jest.spyOn(tvMemory, "epgClearChannelOverride").mockResolvedValueOnce(false);
+    expect(await webEpgMod.epgService.setChannelOverride("c1", "s1", "x1")).toBe(false);
+    expect(setOvSpy).toHaveBeenCalledWith("c1", "s1", "x1", undefined);
+    expect(await webEpgMod.epgService.getChannelOverride("c1")).toBeNull();
+    expect(getOvSpy).toHaveBeenCalledWith("c1");
+    expect(await webEpgMod.epgService.clearChannelOverride("c1")).toBe(false);
+    expect(clrOvSpy).toHaveBeenCalledWith("c1");
+    expect(await webEpgMod.epgService.setChannelOverride("jiotv:101", "s1", "x1")).toBe(false);
+    expect(await webEpgMod.epgService.getChannelOverride("jiotv:101")).toBeNull();
+    expect(await webEpgMod.epgService.clearChannelOverride("jiotv:101")).toBe(false);
+    expect(await webEpgMod.epgService.searchSourceChannels("s1", "news")).toEqual([]);
+    expect(await webEpgMod.epgService.searchPrograms("news")).toEqual([]);
     expect(typeof webEpgMod.epgService.validateUrl?.("https://example.com/a.xml")).toBe("boolean");
 
     jest.spyOn(jioAdapterMod, "getJioTVAdapter").mockReturnValue({} as any);
@@ -497,6 +509,58 @@ describe("epgService core logic", () => {
     } finally {
       limiter.resetJioEpgLimiterForTest();
       jest.useRealTimers();
+    }
+  });
+
+  it("formats time offsets cleanly and enforces Stage 4 EpgService gates and clamps", async () => {
+    const { formatTimeOffset } = require("../epg-service.shared");
+    expect(formatTimeOffset(0)).toBe("0:00");
+    expect(formatTimeOffset(-0.1)).toBe("0:00");
+    expect(formatTimeOffset(Number.NaN)).toBe("0:00");
+    expect(formatTimeOffset(30)).toBe("+0:30");
+    expect(formatTimeOffset(-60)).toBe("-1:00");
+    expect(formatTimeOffset(90)).toBe("+1:30");
+    expect(formatTimeOffset(999)).toBe("+12:00");
+    expect(formatTimeOffset(-999)).toBe("-12:00");
+
+    // JioTV and blank IDs rejected for overrides
+    expect(await epgService.setChannelOverride("jiotv:101", "s1", "x1", 0)).toBe(false);
+    expect(await epgService.getChannelOverride("jiotv:101")).toBeNull();
+    expect(await epgService.clearChannelOverride("jiotv:101")).toBe(false);
+
+    const getOvSpy = jest.spyOn(tvMemory, "epgGetChannelOverride").mockResolvedValueOnce({
+      channelId: "c1",
+      sourceId: "s1",
+      xmltvId: "x1",
+      timeShiftMin: 0,
+      updatedAtMs: 1,
+    });
+    const srcChSpy = jest.spyOn(tvMemory, "epgSearchSourceChannels").mockResolvedValueOnce([]);
+    const progSpy = jest.spyOn(tvMemory, "epgSearchPrograms").mockResolvedValueOnce([]);
+
+    expect((await epgService.getChannelOverride("c1"))?.xmltvId).toBe("x1");
+    expect(getOvSpy).toHaveBeenCalledWith("c1");
+    expect(await epgService.searchSourceChannels(" ", "abc")).toEqual([]);
+    await epgService.searchSourceChannels("s1", "abc", 999);
+    expect(srcChSpy).toHaveBeenCalledWith("s1", "abc", 50);
+
+    // minLen >= 3 non-whitespace enforced before native bridge
+    expect(await epgService.searchPrograms("ab")).toEqual([]);
+    expect(await epgService.searchPrograms("a b")).toEqual([]);
+    expect(progSpy).not.toHaveBeenCalled();
+    await epgService.searchPrograms("news", 5000, 100);
+    expect(progSpy).toHaveBeenCalledWith("news", 5000, 30);
+
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    try {
+      expect(await epgService.setChannelOverride("c1", "s1", "x1", 0)).toBe(false);
+      expect(await epgService.getChannelOverride("c1")).toBeNull();
+      expect(await epgService.clearChannelOverride("c1")).toBe(false);
+      expect(await epgService.searchSourceChannels("s1", "news")).toEqual([]);
+      expect(await epgService.searchPrograms("news")).toEqual([]);
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
     }
   });
 });

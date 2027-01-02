@@ -133,4 +133,60 @@ describe("epgStore and EpgLruCache", () => {
     expect(useEpgStore.getState().lastSyncMs).not.toBeNull();
     expect(useEpgStore.getState().isSyncing).toBe(false);
   });
+
+  it("prevents stale in-flight write-back and task clobber on invalidateChannel and clearCache", async () => {
+    const cache = new EpgLruCache(5);
+    cache.set("del-me", createMockItem("del-me"));
+    expect(cache.delete("del-me")).toBe(true);
+    expect(cache.get("del-me")).toBeNull();
+
+    // 1. invalidateChannel mid-flight must reject old result and allow immediate fresh fetch
+    let resolveStale!: (v: EpgNowNext | null) => void;
+    let resolveFresh!: (v: EpgNowNext | null) => void;
+    const stalePromise = new Promise<EpgNowNext | null>((r) => {
+      resolveStale = r;
+    });
+    const freshPromise = new Promise<EpgNowNext | null>((r) => {
+      resolveFresh = r;
+    });
+    const getSpy = jest
+      .spyOn(epgService, "getNowNext")
+      .mockReturnValueOnce(stalePromise)
+      .mockReturnValueOnce(freshPromise);
+
+    const store = useEpgStore.getState();
+    const p1 = store.fetchNowNext("race-ch", true);
+    store.invalidateChannel("race-ch");
+    const p2 = store.fetchNowNext("race-ch", true);
+
+    const freshItem = createMockItem("race-ch");
+    (freshItem.now as any).title = "Fresh Override Show";
+    resolveFresh(freshItem);
+    await p2;
+    expect(useEpgStore.getState().nowNextByChannel["race-ch"]?.now?.title).toBe(
+      "Fresh Override Show"
+    );
+
+    const staleItem = createMockItem("race-ch");
+    (staleItem.now as any).title = "Stale Old Show";
+    resolveStale(staleItem);
+    expect(await p1).toBeNull();
+    expect(useEpgStore.getState().nowNextByChannel["race-ch"]?.now?.title).toBe(
+      "Fresh Override Show"
+    );
+    expect(getSpy).toHaveBeenCalledTimes(2);
+
+    // 2. clearCache mid-flight on an unmapped channel must also discard write-back
+    let resolveUnmapped!: (v: EpgNowNext | null) => void;
+    getSpy.mockReturnValueOnce(
+      new Promise<EpgNowNext | null>((r) => {
+        resolveUnmapped = r;
+      })
+    );
+    const p3 = store.fetchNowNext("brand-new-ch", true);
+    store.clearCache();
+    resolveUnmapped(createMockItem("brand-new-ch"));
+    expect(await p3).toBeNull();
+    expect(useEpgStore.getState().nowNextByChannel["brand-new-ch"]).toBeUndefined();
+  });
 });

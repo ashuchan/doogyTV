@@ -4,10 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.util.Log
 import com.ashuchan.tvmemory.DeviceTier
 import com.ashuchan.tvmemory.MemoryBudgetContract
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 
 data class EpgProgram(
   val channelId: String,
@@ -19,6 +22,27 @@ data class EpgProgram(
   val category: String? = null,
   val episodeLabel: String? = null,
   val iconUrl: String? = null
+)
+
+data class EpgSourceChannelOption(
+  val epgChannelPk: Long,
+  val sourceId: String,
+  val xmltvId: String,
+  val displayName: String,
+  val iconUrl: String? = null
+)
+
+data class EpgProgramSearchRow(
+  val channelId: String,
+  val sourceId: String,
+  val startEpochMs: Long,
+  val endEpochMs: Long,
+  val title: String,
+  val subTitle: String? = null,
+  val category: String? = null,
+  val episodeLabel: String? = null,
+  val effectiveShiftMin: Int = 0,
+  val matchTier: Int = -1
 )
 
 data class EpgNowNext(
@@ -96,6 +120,56 @@ class EpgCacheDb(
     const val BUSY_TIMEOUT_MS = 3000
     const val VACUUM_CHUNK_PAGES = 512
     const val MAX_VACUUM_CHUNKS = 64
+    const val MAX_SOURCE_CHANNEL_SEARCH_LIMIT = 50
+    const val MAX_PROGRAM_SEARCH_LIMIT = 30
+    const val MAX_SEARCH_QUERY_LEN = 128
+    const val MIN_PROGRAM_SEARCH_CHARS = 3
+    const val MAX_SHIFT_WINDOW_MS = 43_200_000L // 12h (720 min)
+    const val MAX_EPOCH_MS = 4_102_444_800_000L // 2100-01-01 UTC
+
+    internal val SEARCH_PROGRAMS_SQL = """
+      SELECT
+        m.catalog_channel_id,
+        m.source_id,
+        p.start_epoch_ms + (m.effective_shift_min * 60000) AS disp_start_ms,
+        p.end_epoch_ms + (m.effective_shift_min * 60000) AS disp_end_ms,
+        p.title,
+        p.sub_title,
+        p.category,
+        p.episode_label,
+        m.effective_shift_min,
+        m.match_tier
+      FROM (
+        SELECT p0.epg_channel_pk, p0.start_epoch_ms, p0.end_epoch_ms
+        FROM epg_programs p0 INDEXED BY idx_epg_programs_title_window
+        WHERE p0.title_norm LIKE ? ESCAPE '\'
+          AND p0.end_epoch_ms > CAST(? AS INTEGER)
+      ) hit
+      CROSS JOIN epg_channel_map m ON m.epg_channel_pk = hit.epg_channel_pk
+      CROSS JOIN epg_programs p ON p.epg_channel_pk = hit.epg_channel_pk AND p.start_epoch_ms = hit.start_epoch_ms
+      WHERE (hit.end_epoch_ms + (m.effective_shift_min * 60000)) > CAST(? AS INTEGER)
+        AND NOT EXISTS (
+          SELECT 1 FROM epg_channel_map m2
+          WHERE m2.catalog_channel_id = m.catalog_channel_id
+            AND (
+              (CASE WHEN m2.match_tier = 0 THEN 0 ELSE 1 END) < (CASE WHEN m.match_tier = 0 THEN 0 ELSE 1 END)
+              OR ((CASE WHEN m2.match_tier = 0 THEN 0 ELSE 1 END) = (CASE WHEN m.match_tier = 0 THEN 0 ELSE 1 END)
+                  AND (m2.source_priority < m.source_priority
+                       OR (m2.source_priority = m.source_priority
+                           AND (m2.match_tier < m.match_tier
+                                OR (m2.match_tier = m.match_tier
+                                    AND (m2.updated_at_ms > m.updated_at_ms
+                                         OR (m2.updated_at_ms = m.updated_at_ms AND m2.source_id < m.source_id)))))))
+            )
+        )
+      ORDER BY disp_start_ms ASC, m.catalog_channel_id ASC
+      LIMIT CAST(? AS INTEGER)
+    """.trimIndent()
+
+    internal fun escapeLike(raw: String): String = raw
+      .replace("\\", "\\\\") // Must escape backslash first.
+      .replace("%", "\\%")
+      .replace("_", "\\_")
 
     fun execPragmaQuery(db: SQLiteDatabase, sql: String): Long {
       return try {
@@ -761,6 +835,136 @@ class EpgCacheDb(
       }
     }
     return list
+  }
+
+  /**
+   * Resolves a single EPG channel PK via UNIQUE(source_id, xmltv_id), falling back to normalized ID
+   * (bounded scan of idx_epg_channels_source) to match EpgChannelMatcher case-insensitive semantics.
+   */
+  fun getChannelPk(sourceId: String, xmltvId: String): Long? {
+    if (sourceId.isBlank() || xmltvId.isBlank()) return null
+    val db = readableDatabase
+    db.rawQuery(
+      "SELECT epg_channel_pk FROM epg_channels WHERE source_id = ? AND xmltv_id = ? LIMIT 1",
+      arrayOf(sourceId, xmltvId)
+    ).use { cursor ->
+      if (cursor.moveToFirst()) return cursor.getLong(0)
+    }
+
+    val normId = EpgChannelMatcher.normalizeId(xmltvId)
+    if (normId.isEmpty()) return null
+    db.rawQuery(
+      "SELECT epg_channel_pk FROM epg_channels WHERE source_id = ? AND xmltv_id_norm = ? ORDER BY epg_channel_pk ASC LIMIT 1",
+      arrayOf(sourceId, normId)
+    ).use { cursor ->
+      if (cursor.moveToFirst()) return cursor.getLong(0)
+    }
+    return null
+  }
+
+  /**
+   * Bounded XMLTV channel picker query for a single source. Touches only epg_channels (never epg_sources URLs).
+   */
+  fun searchSourceChannels(
+    sourceId: String,
+    query: String,
+    limit: Int = 30,
+    signal: CancellationSignal? = null
+  ): List<EpgSourceChannelOption> {
+    if (sourceId.isBlank()) return emptyList()
+    val safeLimit = limit.coerceIn(1, MAX_SOURCE_CHANNEL_SEARCH_LIMIT)
+    val trimmed = query.trim().take(MAX_SEARCH_QUERY_LEN)
+    val idNorm = if (trimmed.isNotEmpty()) EpgChannelMatcher.normalizeId(trimmed) else ""
+    val nameNorm = if (trimmed.isNotEmpty()) EpgChannelMatcher.normalizeChannelName(trimmed) else ""
+
+    val whereParts = mutableListOf<String>()
+    val args = mutableListOf<String>(sourceId)
+    if (idNorm.isNotEmpty()) {
+      whereParts.add("xmltv_id_norm LIKE ? ESCAPE '\\'")
+      args.add("%${escapeLike(idNorm)}%")
+    }
+    if (nameNorm.isNotEmpty()) {
+      whereParts.add("display_names_norm LIKE ? ESCAPE '\\'")
+      args.add("%${escapeLike(nameNorm)}%")
+    }
+    val filterSql = if (whereParts.isNotEmpty()) " AND (${whereParts.joinToString(" OR ")})" else ""
+    args.add(safeLimit.toString())
+
+    val sql = """
+      SELECT epg_channel_pk, source_id, xmltv_id, display_name, icon_url
+      FROM epg_channels
+      WHERE source_id = ?$filterSql
+      ORDER BY display_name ASC, xmltv_id ASC
+      LIMIT CAST(? AS INTEGER)
+    """.trimIndent()
+
+    val out = ArrayList<EpgSourceChannelOption>()
+    try {
+      readableDatabase.rawQuery(sql, args.toTypedArray(), signal).use { c ->
+        while (c.moveToNext() && out.size < safeLimit) {
+          if (signal?.isCanceled == true) throw CancellationException("EPG_SEARCH_CANCELLED")
+          out.add(
+            EpgSourceChannelOption(
+              epgChannelPk = c.getLong(0),
+              sourceId = c.getString(1),
+              xmltvId = c.getString(2),
+              displayName = c.getString(3),
+              iconUrl = if (c.isNull(4)) null else c.getString(4)
+            )
+          )
+        }
+      }
+    } catch (e: OperationCanceledException) {
+      throw CancellationException("EPG_SEARCH_CANCELLED").apply { initCause(e) }
+    }
+    return out
+  }
+
+  /**
+   * Bounded live/upcoming program title search using the covering index idx_epg_programs_title_window
+   * (zero FTS on API 24/28, zero description column). ASCII-Latin normalization matches stored title_norm.
+   */
+  fun searchPrograms(
+    query: String,
+    nowMs: Long = clockMs(),
+    limit: Int = MAX_PROGRAM_SEARCH_LIMIT,
+    signal: CancellationSignal? = null
+  ): List<EpgProgramSearchRow> {
+    if (nowMs < 0L || nowMs > MAX_EPOCH_MS) return emptyList()
+    val trimmed = query.trim().take(MAX_SEARCH_QUERY_LEN)
+    val norm = EpgChannelMatcher.normalizeChannelName(trimmed)
+    if (norm.count { !it.isWhitespace() } < MIN_PROGRAM_SEARCH_CHARS) return emptyList()
+
+    val safeLimit = limit.coerceIn(1, MAX_PROGRAM_SEARCH_LIMIT)
+    val pattern = "%${escapeLike(norm)}%"
+    val coarseEndLower = (nowMs - MAX_SHIFT_WINDOW_MS).toString()
+
+    val args = arrayOf(pattern, coarseEndLower, nowMs.toString(), safeLimit.toString())
+    val out = ArrayList<EpgProgramSearchRow>()
+    try {
+      readableDatabase.rawQuery(SEARCH_PROGRAMS_SQL, args, signal).use { c ->
+        while (c.moveToNext() && out.size < safeLimit) {
+          if (signal?.isCanceled == true) throw CancellationException("EPG_SEARCH_CANCELLED")
+          out.add(
+            EpgProgramSearchRow(
+              channelId = c.getString(0),
+              sourceId = c.getString(1),
+              startEpochMs = c.getLong(2),
+              endEpochMs = c.getLong(3),
+              title = c.getString(4),
+              subTitle = if (c.isNull(5)) null else c.getString(5),
+              category = if (c.isNull(6)) null else c.getString(6),
+              episodeLabel = if (c.isNull(7)) null else c.getString(7),
+              effectiveShiftMin = c.getInt(8),
+              matchTier = c.getInt(9)
+            )
+          )
+        }
+      }
+    } catch (e: OperationCanceledException) {
+      throw CancellationException("EPG_SEARCH_CANCELLED").apply { initCause(e) }
+    }
+    return out
   }
 
   fun getDatabaseFile(): File = dbFile

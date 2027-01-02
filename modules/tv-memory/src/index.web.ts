@@ -19,8 +19,11 @@ import type {
   TvMemoryDiagnostics,
   TvMemoryEventLog,
   TvMemoryStatus,
+  EpgChannelOverrideItem,
   EpgNowNextItem,
   EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
   EpgSyncStatusResult,
   EpgSourceItem,
   EpgUrlValidationResult,
@@ -67,6 +70,7 @@ export class WebCatalogState {
   recentlyWatched: CatalogRecentlyWatchedItem[] = []; // capped to 10
   customGroups = new Map<string, CatalogCustomGroup>();
   epgSources = new Map<string, EpgSourceItem>();
+  epgOverrides = new Map<string, EpgChannelOverrideItem>();
   epgMode: string = "auto";
   governorMode: GovernorMode = "enforce";
   events: TvMemoryEventLog[] = [];
@@ -673,8 +677,36 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
       state.epgMode = mode;
       return true;
     },
-    epgSetChannelOverride: async (): Promise<boolean> => true,
-    epgClearChannelOverride: async (): Promise<boolean> => true,
+    epgSetChannelOverride: async (
+      channelId: string,
+      sourceId: string,
+      xmltvId: string,
+      timeShiftMin?: number
+    ): Promise<boolean> => {
+      const ch = channelId.trim();
+      const src = sourceId.trim();
+      const xmltv = xmltvId.trim();
+      if (!ch || !src || !xmltv || !state.epgSources.has(src)) return false;
+      const clampedShift = Number.isFinite(timeShiftMin)
+        ? Math.max(-720, Math.min(720, Math.round(timeShiftMin!)))
+        : 0;
+      state.epgOverrides.set(ch, {
+        channelId: ch,
+        sourceId: src,
+        xmltvId: xmltv,
+        timeShiftMin: clampedShift,
+        updatedAtMs: Date.now(),
+      });
+      return true;
+    },
+    epgGetChannelOverride: async (channelId: string): Promise<EpgChannelOverrideItem | null> => {
+      return state.epgOverrides.get(channelId.trim()) ?? null;
+    },
+    epgClearChannelOverride: async (channelId: string): Promise<boolean> => {
+      return state.epgOverrides.delete(channelId.trim());
+    },
+    epgSearchSourceChannels: async (): Promise<EpgSourceChannelItem[]> => [],
+    epgSearchPrograms: async (): Promise<EpgProgramSearchItem[]> => [],
     epgCancelAndPurge: async (): Promise<boolean> => true,
     epgGetDatabaseSize: async (): Promise<number> => 0,
 
@@ -708,7 +740,15 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
       return src;
     },
     epgDeleteSource: async (sourceId: string): Promise<boolean> => {
-      return state.epgSources.delete(sourceId);
+      const deleted = state.epgSources.delete(sourceId);
+      if (deleted) {
+        for (const [chId, ov] of state.epgOverrides.entries()) {
+          if (ov.sourceId === sourceId) {
+            state.epgOverrides.delete(chId);
+          }
+        }
+      }
+      return deleted;
     },
     epgSetSourceEnabled: async (sourceId: string, enabled: boolean): Promise<boolean> => {
       const s = state.epgSources.get(sourceId);

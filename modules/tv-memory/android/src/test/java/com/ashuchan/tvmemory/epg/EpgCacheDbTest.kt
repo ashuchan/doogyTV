@@ -328,4 +328,154 @@ class EpgCacheDbTest {
     epgDb.purgeAll()
     assertFalse(testDbFile.exists())
   }
+
+  @Test
+  fun testGetChannelPkExactAndNormalizedFallback() {
+    val srcId = "src-pk"
+    epgDb.stageChannels(
+      srcId,
+      listOf(
+        ParsedXmltvChannel(id = "HBO.HD", displayName = "HBO HD"),
+        ParsedXmltvChannel(id = "CNN.US", displayName = "CNN")
+      )
+    )
+    epgDb.commitStagingSwap(srcId, emptyList(), 0L, 1000L, 0L)
+
+    val exact = epgDb.getChannelPk(srcId, "HBO.HD")
+    assertNotNull(exact)
+    // Case-insensitive normalized fallback
+    assertEquals(exact, epgDb.getChannelPk(srcId, "hbo.hd"))
+    assertNull(epgDb.getChannelPk(srcId, "nonexistent"))
+    assertNull(epgDb.getChannelPk("", "HBO.HD"))
+    assertNull(epgDb.getChannelPk(srcId, ""))
+  }
+
+  @Test
+  fun testSearchSourceChannelsEscapingAndLimits() {
+    val srcA = "src-pick-a"
+    val srcB = "src-pick-b"
+    epgDb.stageChannels(
+      srcA,
+      listOf(
+        ParsedXmltvChannel(id = "alpha.1", displayName = "Alpha News", displayNames = listOf("Alpha News", "AN HD")),
+        ParsedXmltvChannel(id = "beta.2", displayName = "Beta 100% Sports"),
+        ParsedXmltvChannel(id = "gamma_3", displayName = "Gamma Movie")
+      )
+    )
+    epgDb.commitStagingSwap(srcA, emptyList(), 0L, 1000L, 0L)
+    epgDb.stageChannels(srcB, listOf(ParsedXmltvChannel(id = "alpha.b", displayName = "Alpha Other Source")))
+    epgDb.commitStagingSwap(srcB, emptyList(), 0L, 1000L, 0L)
+
+    // Blank query lists channels in source ordered by display_name, isolated from srcB
+    val allA = epgDb.searchSourceChannels(srcA, "", limit = 10)
+    assertEquals(3, allA.size)
+    assertEquals("alpha.1", allA[0].xmltvId)
+
+    // Limit clamping
+    assertEquals(1, epgDb.searchSourceChannels(srcA, "", limit = 0).size)
+
+    // Normalized name match (secondary alias)
+    val byAlias = epgDb.searchSourceChannels(srcA, "alpha", limit = 30)
+    assertEquals(1, byAlias.size)
+    assertEquals("alpha.1", byAlias[0].xmltvId)
+
+    // Escaping LIKE wildcards: '%' / '_' / '\'
+    val esc = EpgCacheDb.escapeLike("a\\b%c_d")
+    assertEquals("a\\\\b\\%c\\_d", esc)
+    assertTrue(epgDb.searchSourceChannels(srcA, "%%%").isEmpty()) // ESCAPE '\' treats '%' literally (not wildcard)
+    assertTrue(epgDb.searchSourceChannels("   ", "alpha").isEmpty())
+    assertEquals(1, epgDb.searchSourceChannels(srcA, "gamma_3").size)
+
+    // Cancellation signal
+    val cancelled = android.os.CancellationSignal().apply { cancel() }
+    var caughtCancel = false
+    try {
+      epgDb.searchSourceChannels(srcA, "", 10, cancelled)
+    } catch (_: kotlin.coroutines.cancellation.CancellationException) {
+      caughtCancel = true
+    }
+    assertTrue(caughtCancel)
+  }
+
+  @Test
+  fun testSearchProgramsIndexPlanShiftDedupAndGuards() {
+    val nowMs = 1_700_000_000_000L
+    val srcHi = "src-hi"
+    val srcLo = "src-lo"
+
+    epgDb.stageChannels(
+      srcHi,
+      listOf(
+        ParsedXmltvChannel("news.hi", "World News Hi"),
+        ParsedXmltvChannel("shift.ch", "Shift Channel"),
+        ParsedXmltvChannel("unmapped.ch", "Unmapped Channel")
+      )
+    )
+    epgDb.stagePrograms(
+      srcHi,
+      listOf(
+        ParsedXmltvProgram("news.hi", nowMs - 1_800_000L, nowMs + 1_800_000L, "Evening World News", subTitle = "Live Desk"),
+        ParsedXmltvProgram("news.hi", nowMs - 7_200_000L, nowMs - 3_600_000L, "Expired World News"),
+        // Shifted +120m: raw end is nowMs - 30m (expired unshifted), shifted end is nowMs + 90m (live!)
+        ParsedXmltvProgram("shift.ch", nowMs - 5_400_000L, nowMs - 1_800_000L, "Shifted World News"),
+        ParsedXmltvProgram("unmapped.ch", nowMs, nowMs + 3_600_000L, "Unmapped World News")
+      )
+    )
+    epgDb.commitStagingSwap(srcHi, emptyList(), nowMs - 86_400_000L, nowMs + 86_400_000L, nowMs)
+
+    epgDb.stageChannels(srcLo, listOf(ParsedXmltvChannel("news.lo", "World News Lo")))
+    epgDb.stagePrograms(
+      srcLo,
+      listOf(
+        ParsedXmltvProgram("news.lo", nowMs - 1_800_000L, nowMs + 1_800_000L, "Duplicate World News")
+      )
+    )
+    epgDb.commitStagingSwap(srcLo, emptyList(), nowMs - 86_400_000L, nowMs + 86_400_000L, nowMs)
+
+    val hiPk = epgDb.getChannelPk(srcHi, "news.hi")!!
+    val shiftPk = epgDb.getChannelPk(srcHi, "shift.ch")!!
+    val loPk = epgDb.getChannelPk(srcLo, "news.lo")!!
+
+    // Map cat.dup to BOTH srcHi (priority 10) and srcLo (priority 50) -> srcHi must win (no dup!)
+    epgDb.upsertChannelMapEntry(EpgChannelMapEntry("cat.dup", srcHi, hiPk, matchTier = 2, sourcePriority = 10, updatedAtMs = nowMs))
+    epgDb.upsertChannelMapEntry(EpgChannelMapEntry("cat.dup", srcLo, loPk, matchTier = 1, sourcePriority = 50, updatedAtMs = nowMs))
+    // Map cat.shift with +120m effective shift
+    epgDb.upsertChannelMapEntry(EpgChannelMapEntry("cat.shift", srcHi, shiftPk, matchTier = 0, sourcePriority = 10, effectiveShiftMin = 120, updatedAtMs = nowMs))
+
+    val hits = epgDb.searchPrograms("World News", nowMs = nowMs, limit = 30)
+    assertEquals(2, hits.size)
+    // cat.dup wins from srcHi, cat.shift appears with shifted display times
+    val dupHit = hits.first { it.channelId == "cat.dup" }
+    assertEquals(srcHi, dupHit.sourceId)
+    assertEquals("Evening World News", dupHit.title)
+    assertEquals("Live Desk", dupHit.subTitle)
+
+    val shiftHit = hits.first { it.channelId == "cat.shift" }
+    assertEquals(120, shiftHit.effectiveShiftMin)
+    assertEquals(nowMs - 5_400_000L + 120 * 60_000L, shiftHit.startEpochMs)
+    assertEquals(nowMs - 1_800_000L + 120 * 60_000L, shiftHit.endEpochMs)
+
+    // Guard rails: < 3 chars, non-Latin normalizing to empty, wildcards, invalid nowMs
+    assertTrue(epgDb.searchPrograms("ne", nowMs).isEmpty())
+    assertTrue(epgDb.searchPrograms("a!b", nowMs).isEmpty())
+    assertTrue(epgDb.searchPrograms("समाचार", nowMs).isEmpty())
+    assertTrue(epgDb.searchPrograms("%%%", nowMs).isEmpty())
+    assertTrue(epgDb.searchPrograms("World News", -1L).isEmpty())
+    assertTrue(epgDb.searchPrograms("World News", EpgCacheDb.MAX_EPOCH_MS + 1L).isEmpty())
+
+    // Verify EXPLAIN QUERY PLAN against the exact production SEARCH_PROGRAMS_SQL query
+    val planLines = mutableListOf<String>()
+    epgDb.readableDatabase.rawQuery(
+      "EXPLAIN QUERY PLAN ${EpgCacheDb.SEARCH_PROGRAMS_SQL}",
+      arrayOf("%world news%", (nowMs - 43_200_000L).toString(), nowMs.toString(), "30")
+    ).use { c ->
+      while (c.moveToNext()) {
+        val detailIdx = c.getColumnIndex("detail")
+        if (detailIdx >= 0) planLines.add(c.getString(detailIdx).lowercase())
+      }
+    }
+    val planText = planLines.joinToString("\n")
+    assertTrue("Expected idx_epg_programs_title_window in plan: $planText", planText.contains("idx_epg_programs_title_window"))
+    assertTrue("Expected idx_epg_channel_map_pk in plan: $planText", planText.contains("idx_epg_channel_map_pk"))
+  }
 }

@@ -37,6 +37,10 @@ export class EpgLruCache {
     this.map.set(channelId, item);
   }
 
+  delete(channelId: string): boolean {
+    return this.map.delete(channelId);
+  }
+
   trimTo(targetCount: number): void {
     while (this.map.size > targetCount) {
       const oldestKey = this.map.keys().next().value;
@@ -74,12 +78,19 @@ export interface EpgState {
   ) => Promise<EpgNowNext | null>;
   prefetchNowNextBatch: (channels: Array<Channel | { id: string; source?: string }>) => Promise<void>;
   syncSources: (forceRefresh?: boolean) => Promise<void>;
+  invalidateChannel: (channelId: string) => void;
   clearCache: () => void;
   evictOnTrim: (level: number) => void;
 }
 
 const lruCache = new EpgLruCache(MAX_EPG_LRU_ENTRIES);
 const inflightRequests = new Map<string, Promise<EpgNowNext | null>>();
+const channelEpochs = new Map<string, number>();
+let clearEpoch = 0;
+
+function getChannelEpoch(channelId: string): number {
+  return channelEpochs.get(channelId) ?? 0;
+}
 
 export const useEpgStore = create<EpgState>((set, get) => ({
   nowNextByChannel: Object.create(null),
@@ -109,13 +120,20 @@ export const useEpgStore = create<EpgState>((set, get) => ({
     const inflight = inflightRequests.get(channelId);
     if (inflight) return inflight;
 
+    const reqClearEpoch = clearEpoch;
+    const reqChannelEpoch = getChannelEpoch(channelId);
+
     set((state) => ({
       loadingByChannel: { ...state.loadingByChannel, [channelId]: true },
     }));
 
-    const task = (async () => {
+    let task!: Promise<EpgNowNext | null>;
+    task = (async () => {
       try {
         const result = await epgService.getNowNext(channel, nowMs);
+        if (reqClearEpoch !== clearEpoch || reqChannelEpoch !== getChannelEpoch(channelId)) {
+          return null;
+        }
         if (result) {
           lruCache.set(channelId, result);
           set({
@@ -127,12 +145,14 @@ export const useEpgStore = create<EpgState>((set, get) => ({
         console.warn(`[EpgStore] Failed to fetch EPG for ${channelId}:`, err);
         return null;
       } finally {
-        inflightRequests.delete(channelId);
-        set((state) => {
-          const nextLoading = { ...state.loadingByChannel };
-          delete nextLoading[channelId];
-          return { loadingByChannel: nextLoading };
-        });
+        if (inflightRequests.get(channelId) === task) {
+          inflightRequests.delete(channelId);
+          set((state) => {
+            const nextLoading = { ...state.loadingByChannel };
+            delete nextLoading[channelId];
+            return { loadingByChannel: nextLoading };
+          });
+        }
       }
     })();
 
@@ -156,9 +176,28 @@ export const useEpgStore = create<EpgState>((set, get) => ({
     }
   },
 
+  invalidateChannel: (channelId: string): void => {
+    channelEpochs.set(channelId, getChannelEpoch(channelId) + 1);
+    inflightRequests.delete(channelId);
+    lruCache.delete(channelId);
+    set((state) => {
+      const nextLoading = { ...state.loadingByChannel };
+      delete nextLoading[channelId];
+      return {
+        nowNextByChannel: lruCache.toRecord(),
+        loadingByChannel: nextLoading,
+      };
+    });
+  },
+
   clearCache: (): void => {
+    clearEpoch += 1;
+    inflightRequests.clear();
     lruCache.clear();
-    set({ nowNextByChannel: Object.create(null) });
+    set({
+      nowNextByChannel: Object.create(null),
+      loadingByChannel: Object.create(null),
+    });
   },
 
   evictOnTrim: (level: number): void => {

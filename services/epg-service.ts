@@ -1,7 +1,10 @@
 import { tvMemory } from "@/modules/tv-memory";
 import type {
+  EpgChannelOverrideItem,
   EpgNowNextItem,
   EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
   EpgSyncStatusResult,
 } from "@/modules/tv-memory/src/types";
 import type { JioEpgResponse } from "@/modules/jiotv-player/src/types";
@@ -18,10 +21,16 @@ import {
   subscribeJioEpgSlotAvailable,
 } from "@/services/jio-epg-limiter";
 import {
+  EPG_TIME_SHIFT_STEP_MIN,
   JIO_EPG_BATCH_CHUNK_SIZE,
+  MAX_EPG_PROGRAM_SEARCH_LIMIT,
+  MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT,
+  MAX_EPG_TIME_SHIFT_MIN,
+  MIN_EPG_PROGRAM_SEARCH_LEN,
   computeNowNext,
   computeProgramProgress,
   formatEpgTime,
+  formatTimeOffset,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
@@ -31,10 +40,16 @@ import {
 } from "./epg-service.shared";
 
 export {
+  EPG_TIME_SHIFT_STEP_MIN,
   JIO_EPG_BATCH_CHUNK_SIZE,
+  MAX_EPG_PROGRAM_SEARCH_LIMIT,
+  MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT,
+  MAX_EPG_TIME_SHIFT_MIN,
+  MIN_EPG_PROGRAM_SEARCH_LEN,
   computeNowNext,
   computeProgramProgress,
   formatEpgTime,
+  formatTimeOffset,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
@@ -517,11 +532,54 @@ export class EpgService implements IEpgService {
     xmltvId: string,
     timeShiftMin?: number
   ): Promise<boolean> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return false;
+    }
     return tvMemory.epgSetChannelOverride(channelId, sourceId, xmltvId, timeShiftMin);
   }
 
+  async getChannelOverride(channelId: string): Promise<EpgChannelOverrideItem | null> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return null;
+    }
+    return tvMemory.epgGetChannelOverride(channelId);
+  }
+
   async clearChannelOverride(channelId: string): Promise<boolean> {
+    if (!isIptvEpgBuildEnabled() || !channelId.trim() || isJioTVChannelId(channelId)) {
+      return false;
+    }
     return tvMemory.epgClearChannelOverride(channelId);
+  }
+
+  async searchSourceChannels(
+    sourceId: string,
+    query: string,
+    limit: number = 30
+  ): Promise<EpgSourceChannelItem[]> {
+    if (!isIptvEpgBuildEnabled() || !sourceId.trim()) {
+      return [];
+    }
+    const safeLimit = Number.isFinite(limit) ? Math.round(limit) : 30;
+    const clampedLimit = Math.max(1, Math.min(MAX_EPG_SOURCE_CHANNEL_SEARCH_LIMIT, safeLimit));
+    return tvMemory.epgSearchSourceChannels(sourceId, query, clampedLimit);
+  }
+
+  async searchPrograms(
+    query: string,
+    nowMs: number = Date.now(),
+    limit: number = MAX_EPG_PROGRAM_SEARCH_LIMIT
+  ): Promise<EpgProgramSearchItem[]> {
+    if (!isIptvEpgBuildEnabled()) {
+      return [];
+    }
+    const trimmed = query.trim();
+    if (trimmed.replace(/\s+/g, "").length < MIN_EPG_PROGRAM_SEARCH_LEN) {
+      return [];
+    }
+    const safeLimit = Number.isFinite(limit) ? Math.round(limit) : MAX_EPG_PROGRAM_SEARCH_LIMIT;
+    const clampedLimit = Math.max(1, Math.min(MAX_EPG_PROGRAM_SEARCH_LIMIT, safeLimit));
+    return tvMemory.epgSearchPrograms(trimmed, nowMs, clampedLimit);
   }
 }
 

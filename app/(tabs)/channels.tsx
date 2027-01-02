@@ -126,7 +126,11 @@ export default function ChannelsScreen() {
   const [languageModalVisible, setLanguageModalVisible] = useState(false);
   const [jumpModalVisible, setJumpModalVisible] = useState(false);
   const isAnyModalOpen =
-    menuModalVisible || groupModalVisible || languageModalVisible || jumpModalVisible;
+    menuModalVisible ||
+    groupModalVisible ||
+    languageModalVisible ||
+    jumpModalVisible ||
+    focusScopeStackLength > 0;
 
   // JioTV state
   const [jioActiveCol, setJioActiveCol] = useState<0 | 1>(0);
@@ -221,6 +225,17 @@ export default function ChannelsScreen() {
       if (epgBatchTimerRef.current) clearTimeout(epgBatchTimerRef.current);
     };
   }, []);
+
+  const handleEpgMappingSaved = useCallback(
+    (ch: Channel) => {
+      const nextTitles = { ...epgNowTitlesRef.current };
+      delete nextTitles[ch.id];
+      epgNowTitlesRef.current = nextTitles;
+      setEpgNowTitles(nextTitles);
+      scheduleEpgTitleFetch([ch]);
+    },
+    [scheduleEpgTitleFetch]
+  );
 
   const flatListBudget = useMemo(() => tvMemory.getBudget().flatList, []);
   const isNativeLowRam = useMemo(
@@ -2184,6 +2199,7 @@ export default function ChannelsScreen() {
             setSelectedGroupChannel(ch);
             setGroupModalVisible(true);
           }}
+          onEpgMappingSaved={handleEpgMappingSaved}
         />
 
         <AddToGroupModal
@@ -2239,6 +2255,7 @@ export default function ChannelsScreen() {
           setSelectedGroupChannel(ch);
           setGroupModalVisible(true);
         }}
+        onEpgMappingSaved={handleEpgMappingSaved}
       />
 
       <AddToGroupModal
