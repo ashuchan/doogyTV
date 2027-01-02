@@ -624,30 +624,7 @@ class TvMemoryModule : Module() {
       runBlocking(Dispatchers.IO) {
         val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking null
 
-        val rawUri = try { URI(url) } catch (t: Throwable) {
-          throw EpgCodedException(EpgErrorCode.EPG_HTTP_ERROR, "Invalid URL format: ${t.message}")
-        }
-        val scheme = rawUri.scheme?.lowercase() ?: ""
-        if (scheme != "http" && scheme != "https") {
-          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Only HTTP and HTTPS protocols allowed")
-        }
-        if (rawUri.port == 5555) {
-          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Port 5555 (ADB daemon) is strictly forbidden")
-        }
-        val host = SafeHttpFetcher.normalizeAndValidateHost(rawUri)
-
-        val resolved = SystemDnsResolver.resolve(host)
-        var isLan = false
-        for (addr in resolved) {
-          val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
-          if (verdict == IpVerdict.DISALLOWED) {
-            throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Disallowed IP address: ${addr.hostAddress}")
-          }
-          if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
-        }
-        if (isLan && allowLan != true) {
-          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Private LAN IP requires explicit opt-in")
-        }
+        validateEpgAddSourceUrlOrThrow(url, allowLan == true)
 
         val vault = getVault()
         if (!vault.ensurePersistentKeyAvailable()) {
@@ -707,32 +684,144 @@ class TvMemoryModule : Module() {
 
     AsyncFunction("epgValidateSourceUrl") { url: String, allowLan: Boolean? ->
       runBlocking(Dispatchers.IO) {
-        try {
-          val rawUri = URI(url)
-          val scheme = rawUri.scheme?.lowercase() ?: ""
-          if (scheme != "http" && scheme != "https") {
-            return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "INVALID_SCHEME", "errorMessage" to "Protocol must be http or https")
-          }
-          if (rawUri.port == 5555) {
-            return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "PORT_BLOCKED", "errorMessage" to "Port 5555 (ADB) is blocked")
-          }
-          val host = SafeHttpFetcher.normalizeAndValidateHost(rawUri)
-          val resolved = SystemDnsResolver.resolve(host)
-          var isLan = false
-          for (addr in resolved) {
-            val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
-            if (verdict == IpVerdict.DISALLOWED) {
-              return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "IP_DISALLOWED", "errorMessage" to "Loopback or metadata IP blocked")
-            }
-            if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
-          }
-          val masked = CatalogUrlVault.maskUrlForDisplay(url)
-          mapOf("valid" to true, "isLan" to isLan, "maskedUrl" to masked)
-        } catch (t: Throwable) {
-          mapOf("valid" to false, "isLan" to false, "errorCode" to "VALIDATION_FAILED", "errorMessage" to (t.message ?: "Invalid URL"))
-        }
+        validateEpgSourceUrlInternal(url, allowLan == true)
       }
     }
+  }
+
+  internal fun validateEpgSourceUrlInternal(
+    url: String,
+    allowLan: Boolean,
+    dnsResolver: DnsResolver = SystemDnsResolver
+  ): Map<String, Any?> {
+    return try {
+      val rawUri = URI(url)
+      val scheme = rawUri.scheme?.lowercase() ?: ""
+      if (scheme != "http" && scheme != "https") {
+        return mapOf(
+          "valid" to false,
+          "isLan" to false,
+          "errorCode" to "INVALID_SCHEME",
+          "errorMessage" to "Protocol must be http or https"
+        )
+      }
+      if (rawUri.rawUserInfo != null) {
+        return mapOf(
+          "valid" to false,
+          "isLan" to false,
+          "errorCode" to EpgErrorCode.EPG_SSRF_BLOCKED.name,
+          "errorMessage" to "Credentials in URL are not allowed"
+        )
+      }
+      if (rawUri.port == 5555) {
+        return mapOf(
+          "valid" to false,
+          "isLan" to false,
+          "errorCode" to "PORT_BLOCKED",
+          "errorMessage" to "Port 5555 (ADB) is blocked"
+        )
+      }
+      val host = SafeHttpFetcher.normalizeAndValidateHost(rawUri)
+      val resolved = dnsResolver.resolve(host)
+      if (resolved.isEmpty()) {
+        return mapOf(
+          "valid" to false,
+          "isLan" to false,
+          "errorCode" to "VALIDATION_FAILED",
+          "errorMessage" to "Host did not resolve to any IP address"
+        )
+      }
+      var isLan = false
+      for (addr in resolved) {
+        val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
+        if (verdict == IpVerdict.DISALLOWED) {
+          return mapOf(
+            "valid" to false,
+            "isLan" to false,
+            "errorCode" to "IP_DISALLOWED",
+            "errorMessage" to "Loopback or metadata IP blocked"
+          )
+        }
+        if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
+      }
+      val masked = CatalogUrlVault.maskUrlForDisplay(url)
+      if (isLan && !allowLan) {
+        return mapOf(
+          "valid" to false,
+          "isLan" to true,
+          "maskedUrl" to masked,
+          "errorCode" to EpgErrorCode.EPG_SSRF_BLOCKED.name,
+          "errorMessage" to "Private LAN IP requires explicit opt-in"
+        )
+      }
+      mapOf("valid" to true, "isLan" to isLan, "maskedUrl" to masked)
+    } catch (e: EpgCodedException) {
+      mapOf(
+        "valid" to false,
+        "isLan" to false,
+        "errorCode" to e.errorCode.name,
+        "errorMessage" to "URL failed security validation"
+      )
+    } catch (e: com.ashuchan.tvmemory.EpgCodedException) {
+      // SafeHttpFetcher.kt defines a separate com.ashuchan.tvmemory.EpgCodedException
+      mapOf(
+        "valid" to false,
+        "isLan" to false,
+        "errorCode" to e.errorCode.name,
+        "errorMessage" to "URL failed security validation"
+      )
+    } catch (_: Throwable) {
+      mapOf(
+        "valid" to false,
+        "isLan" to false,
+        "errorCode" to "VALIDATION_FAILED",
+        "errorMessage" to "Invalid URL or host resolution failed"
+      )
+    }
+  }
+
+  internal fun validateEpgAddSourceUrlOrThrow(
+    url: String,
+    allowLan: Boolean,
+    dnsResolver: DnsResolver = SystemDnsResolver
+  ): Boolean {
+    val rawUri = try {
+      URI(url)
+    } catch (_: Throwable) {
+      throw EpgCodedException(EpgErrorCode.EPG_HTTP_ERROR, "Invalid URL format")
+    }
+    val scheme = rawUri.scheme?.lowercase() ?: ""
+    if (scheme != "http" && scheme != "https") {
+      throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Only HTTP and HTTPS protocols allowed")
+    }
+    if (rawUri.rawUserInfo != null) {
+      throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Credentials in URL are not allowed")
+    }
+    if (rawUri.port == 5555) {
+      throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Port 5555 (ADB daemon) is strictly forbidden")
+    }
+    val host = try {
+      SafeHttpFetcher.normalizeAndValidateHost(rawUri)
+    } catch (e: com.ashuchan.tvmemory.EpgCodedException) {
+      val mapped = runCatching { EpgErrorCode.valueOf(e.errorCode.name) }.getOrDefault(EpgErrorCode.EPG_SSRF_BLOCKED)
+      throw EpgCodedException(mapped, "Host failed security validation")
+    }
+    val resolved = dnsResolver.resolve(host)
+    if (resolved.isEmpty()) {
+      throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Host did not resolve to any IP address")
+    }
+    var isLan = false
+    for (addr in resolved) {
+      val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
+      if (verdict == IpVerdict.DISALLOWED) {
+        throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Disallowed IP address")
+      }
+      if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
+    }
+    if (isLan && !allowLan) {
+      throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Private LAN IP requires explicit opt-in")
+    }
+    return isLan
   }
 
   private fun serializeProgram(p: EpgProgram): Map<String, Any?> {
