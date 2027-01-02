@@ -6,6 +6,7 @@ import { usePlaylistStore } from "@/store/playlist-store";
 import { useFavoritesStore } from "@/store/favorites-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { tvMemory } from "@/modules/tv-memory";
 import * as tvUtils from "@/utils/tv-utils";
 
 const mockBack = jest.fn();
@@ -1155,5 +1156,20 @@ describe("PlayerScreen", () => {
         playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
       });
     }
+  });
+
+  it("enforces playback preemption acquire on mount and release on unmount", () => {
+    const acquireSpy = jest.spyOn(tvMemory, "epgAcquirePlaybackPreemption");
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+
+    const { unmount } = render(<PlayerScreen />);
+    expect(acquireSpy).toHaveBeenCalledWith("player");
+
+    act(() => {
+      unmount();
+    });
+    expect(releaseSpy).toHaveBeenCalledWith("player");
+    acquireSpy.mockRestore();
+    releaseSpy.mockRestore();
   });
 });

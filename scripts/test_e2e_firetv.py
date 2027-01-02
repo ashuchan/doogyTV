@@ -1425,6 +1425,8 @@ class MemoryPhases8To10Tests(unittest.TestCase):
                 "0.0 / 25.0 MB (0%)",
                 "AsyncStorage Preferences",
                 "0.1 / 0.5 MB (20%)",
+                "IPTV EPG SQLite",
+                "1.5 / 12.0 MB (12%)",
                 "Purged successfully (Freed 12.4 MB)",
                 "Telemetry Ring (3 Events)",
             ]
@@ -1435,6 +1437,8 @@ class MemoryPhases8To10Tests(unittest.TestCase):
         self.assertEqual(parsed["subsystems"]["IPTV SQLite Catalog"]["used_mb"], 4.8)
         self.assertEqual(parsed["subsystems"]["AsyncStorage Preferences"]["used_mb"], 0.1)
         self.assertEqual(parsed["subsystems"]["Glide Disk Cache"]["used_mb"], 12.4)
+        self.assertEqual(parsed["subsystems"]["IPTV EPG SQLite"]["used_mb"], 1.5)
+        self.assertEqual(len(parsed["subsystems"]), 8)
 
         empty = e2e.parse_memory_inspector_texts(["Unrelated", "Text"])
         self.assertEqual(empty["subsystems"], {})

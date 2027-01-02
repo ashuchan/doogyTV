@@ -1125,6 +1125,7 @@ _INSPECTOR_SUBSYSTEM_LABELS: tuple[str, ...] = (
     "IPTV SQLite Catalog",
     "JioTV SQLite Catalog",
     "AsyncStorage Preferences",
+    "IPTV EPG SQLite",
 )
 
 _INSPECTOR_USAGE_RE = re.compile(

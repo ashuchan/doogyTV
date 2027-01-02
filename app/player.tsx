@@ -22,6 +22,9 @@ import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
 import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
 import { parseChannelCategories } from "@/utils/category-utils";
 import { catalogDb } from "@/services/catalog-db";
+import { tvMemory } from "@/modules/tv-memory";
+import { epgService } from "@/services/epg-service";
+import type { EpgProgramItem } from "@/modules/tv-memory/src/types";
 import { Channel } from "@/types/channel";
 import {
   ArrowLeft,
@@ -151,15 +154,24 @@ export default function PlayerScreen() {
     };
   }, [isJioTV]);
 
+  // Lock-free playback preemption canceling active background sync
+  useEffect(() => {
+    tvMemory.epgAcquirePlaybackPreemption("player");
+    return () => {
+      tvMemory.epgReleasePlaybackPreemption("player");
+    };
+  }, []);
+
   const hudActions: HudActionId[] = useMemo(() => {
     if (isTV && isJioTV) {
-      return ["play", "mute", "guide", "audio", "quality", "favorite", "groups"];
+      // Invariant: indices 0..3 are strictly ['play', 'mute', 'guide', 'favorite']
+      return ["play", "mute", "guide", "favorite", "audio", "quality", "groups"];
     }
     if (isTV) {
       return ["play", "mute", "guide", "favorite", "groups"];
     }
     if (isJioTV) {
-      return ["back", "play", "mute", "guide", "audio", "quality", "favorite", "groups"];
+      return ["back", "play", "mute", "guide", "favorite", "audio", "quality", "groups"];
     }
     return ["back", "play", "mute", "guide", "favorite", "groups", "fullscreen"];
   }, [isTV, isJioTV]);
@@ -289,6 +301,58 @@ export default function PlayerScreen() {
   );
   const currentEpg = jioRawId ? jioEpgByChannel[jioRawId] : undefined;
   const nowProgram = currentEpg?.programs?.[0] ?? null;
+
+  const [activeNowProgram, setActiveNowProgram] = useState<EpgProgramItem | null>(null);
+  const [activeNextProgram, setActiveNextProgram] = useState<EpgProgramItem | null>(null);
+
+  useEffect(() => {
+    if (!channel) {
+      setActiveNowProgram(null);
+      setActiveNextProgram(null);
+      return;
+    }
+    let cancelled = false;
+    epgService
+      .getNowNext(channel)
+      .then((res) => {
+        if (cancelled) return;
+        setActiveNowProgram(res?.now ?? null);
+        setActiveNextProgram(res?.next ?? null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setActiveNowProgram(null);
+        setActiveNextProgram(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channel]);
+
+  // Boundary update when nowProgram expires
+  useEffect(() => {
+    if (!activeNowProgram?.endEpochMs) return;
+    const now = Date.now();
+    const delay = Math.max(1000, activeNowProgram.endEpochMs - now + 1000);
+    if (delay > 86400000) return; // clamp 24h
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (channel) {
+        epgService
+          .getNowNext(channel)
+          .then((res) => {
+            if (cancelled) return;
+            setActiveNowProgram(res?.now ?? null);
+            setActiveNextProgram(res?.next ?? null);
+          })
+          .catch(() => {});
+      }
+    }, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeNowProgram, channel]);
 
   const hideControlsWithDelay = useCallback(() => {
     if (controlsTimeout.current) {
@@ -847,7 +911,7 @@ export default function PlayerScreen() {
       }
     });
     return () => {
-      subscription.remove();
+      subscription?.remove?.();
       if (bgUnloadTimerRef.current) {
         clearTimeout(bgUnloadTimerRef.current);
         bgUnloadTimerRef.current = null;
@@ -859,7 +923,9 @@ export default function PlayerScreen() {
     const subscription = Dimensions.addEventListener("change", ({ window }) => {
       setDimensions(window);
     });
-    return () => subscription.remove();
+    return () => {
+      subscription?.remove?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -1174,15 +1240,20 @@ export default function PlayerScreen() {
                 </Text>
               </View>
             )}
-            <Text
-              style={[
-                styles.guideItemName,
-                isCurrent && { color: TV_COLORS.focusRing },
-              ]}
-              numberOfLines={1}
-            >
-              {item.name}
-            </Text>
+            <View style={styles.guideItemTextContainer}>
+              <Text
+                style={[
+                  styles.guideItemName,
+                  isCurrent && { color: TV_COLORS.focusRing },
+                ]}
+                numberOfLines={1}
+              >
+                {item.name}
+              </Text>
+              <Text style={styles.guideItemSubtitle} numberOfLines={1}>
+                {item.category || "Live TV"}
+              </Text>
+            </View>
           </View>
         </TVFocusable>
       );
@@ -1441,7 +1512,9 @@ export default function PlayerScreen() {
                       </View>
                     </View>
                     <Text style={styles.epgText} numberOfLines={1}>
-                      {isJioTV && nowProgram
+                      {activeNowProgram
+                        ? `Now: ${activeNowProgram.title}${activeNextProgram ? ` • Next: ${activeNextProgram.title}` : ""}`
+                        : isJioTV && nowProgram
                         ? `Now: ${nowProgram.title}`
                         : status.isPlaying
                         ? "Live Broadcast • Playing"
@@ -1873,10 +1946,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "bold",
   },
+  guideItemTextContainer: {
+    flex: 1,
+    justifyContent: "center",
+  },
   guideItemName: {
     color: "#F3EFEA",
     fontSize: 16,
     fontWeight: "500",
-    flex: 1,
+  },
+  guideItemSubtitle: {
+    color: "rgba(243, 239, 234, 0.6)",
+    fontSize: 14,
+    marginTop: 2,
   },
 });

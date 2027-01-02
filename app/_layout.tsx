@@ -352,6 +352,7 @@ function RootLayoutNav() {
       <Stack.Screen name="settings/about" options={{ title: "About" }} />
       <Stack.Screen name="settings/update-settings" options={{ title: "Update Settings" }} />
       <Stack.Screen name="settings/memory-inspector" options={{ title: "Memory & Cache Inspector" }} />
+      <Stack.Screen name="settings/epg-sources" options={{ title: "EPG Sources" }} />
     </Stack>
   );
 }

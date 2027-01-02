@@ -28,6 +28,8 @@ import {
   type FilterRowItem,
 } from "@/components/ChannelsListRows";
 import { tvMemory } from "@/modules/tv-memory";
+import { epgService } from "@/services/epg-service";
+import { EpgNowNextPanel } from "@/components/EpgNowNextPanel";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { useIsFocused } from "@react-navigation/native";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
@@ -172,6 +174,53 @@ export default function ChannelsScreen() {
   const jioChannelsScrollOffsetRef = useRef(0);
   const jioChannelsLastNavMsRef = useRef(0);
   const jioChannelsRapidRepeatRef = useRef(false);
+
+  const [epgNowTitles, setEpgNowTitles] = useState<Record<string, string>>({});
+  const epgNowTitlesRef = useRef<Record<string, string>>({});
+  const epgBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleEpgTitleFetch = useCallback((channels: Channel[]) => {
+    if (epgBatchTimerRef.current) clearTimeout(epgBatchTimerRef.current);
+    epgBatchTimerRef.current = setTimeout(async () => {
+      if (!channels || channels.length === 0) return;
+      const missing = channels.filter((ch) => !epgNowTitlesRef.current[ch.id]);
+      if (missing.length === 0) return;
+      const batch = missing.slice(0, 20);
+      try {
+        const results = await Promise.all(
+          batch.map(async (ch) => {
+            try {
+              const res = await epgService.getNowNext(ch);
+              return { id: ch.id, title: res?.now?.title || "" };
+            } catch {
+              return { id: ch.id, title: "" };
+            }
+          })
+        );
+        let changed = false;
+        const nextTitles = { ...epgNowTitlesRef.current };
+        for (const r of results) {
+          if (r.title && nextTitles[r.id] !== r.title) {
+            nextTitles[r.id] = r.title;
+            changed = true;
+          }
+        }
+        if (changed) {
+          epgNowTitlesRef.current = nextTitles;
+          setEpgNowTitles(nextTitles);
+        }
+      } catch {
+        // Safe fail-closed
+      }
+    }, 300);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (epgBatchTimerRef.current) clearTimeout(epgBatchTimerRef.current);
+    };
+  }, []);
+
   const flatListBudget = useMemo(() => tvMemory.getBudget().flatList, []);
   const isNativeLowRam = useMemo(
     () => tvMemory.getCapabilities().isLowRamDevice,
@@ -493,6 +542,18 @@ export default function ChannelsScreen() {
     previewErrorChannelId,
     stopPreviewNow,
   ]);
+
+  // Preview playback preemption canceling active background sync
+  useEffect(() => {
+    if (previewReadyChannelId && isScreenFocused && isForeground) {
+      tvMemory.epgAcquirePlaybackPreemption("channels-preview");
+    } else {
+      tvMemory.epgReleasePlaybackPreemption("channels-preview");
+    }
+    return () => {
+      tvMemory.epgReleasePlaybackPreemption("channels-preview");
+    };
+  }, [previewReadyChannelId, isScreenFocused, isForeground]);
 
   const handleChannelPress = useCallback(
     (channelId: string) => {
@@ -842,6 +903,21 @@ export default function ChannelsScreen() {
     }
   }, [jioCol0Items.length, jioCol0Idx]);
 
+  // Viewport prefetching on focus change
+  useEffect(() => {
+    if (!isTivimateLayout || filteredChannels.length === 0) return;
+    const start = Math.max(0, focusedChannelIdx - 5);
+    const end = Math.min(filteredChannels.length, focusedChannelIdx + 12);
+    scheduleEpgTitleFetch(filteredChannels.slice(start, end));
+  }, [isTivimateLayout, focusedChannelIdx, filteredChannels, scheduleEpgTitleFetch]);
+
+  useEffect(() => {
+    if (!isJioTVMode || jioFilteredChannels.length === 0) return;
+    const start = Math.max(0, jioCol1Idx - 5);
+    const end = Math.min(jioFilteredChannels.length, jioCol1Idx + 12);
+    scheduleEpgTitleFetch(jioFilteredChannels.slice(start, end));
+  }, [isJioTVMode, jioCol1Idx, jioFilteredChannels, scheduleEpgTitleFetch]);
+
   // 300ms dwell-debounced EPG fetch (canceled on blur/unmount/change)
   useEffect(() => {
     if (jioEpgTimerRef.current) {
@@ -1152,6 +1228,7 @@ export default function ChannelsScreen() {
           primaryColor={colors.primary}
           textColor={colors.text}
           textSecondaryColor={colors.textSecondary}
+          epgNowTitle={epgNowTitles[item.id]}
           onFocusChannel={handleJioChannelFocus}
           onPressChannel={handleChannelPress}
         />
@@ -1166,6 +1243,7 @@ export default function ChannelsScreen() {
       colors.primary,
       colors.text,
       colors.textSecondary,
+      epgNowTitles,
       handleJioChannelFocus,
       handleChannelPress,
     ]
@@ -1377,6 +1455,7 @@ export default function ChannelsScreen() {
           textColor={colors.text}
           textSecondaryColor={colors.textSecondary}
           showWebOptions={Platform.OS === "web"}
+          epgNowTitle={epgNowTitles[item.id]}
           onFocusChannel={handleTivimateChannelFocus}
           onPressChannel={handleChannelPress}
           onOpenMenu={handleOpenChannelMenu}
@@ -1393,6 +1472,7 @@ export default function ChannelsScreen() {
       colors.primary,
       colors.text,
       colors.textSecondary,
+      epgNowTitles,
       handleTivimateChannelFocus,
       handleChannelPress,
       handleOpenChannelMenu,
@@ -1997,12 +2077,7 @@ export default function ChannelsScreen() {
                         </Text>
                       </View>
                     </View>
-                    <Text style={[styles.epgTitle, { color: colors.text }]} numberOfLines={1}>
-                      Live Program Broadcast
-                    </Text>
-                    <Text style={[styles.epgDescription, { color: colors.textSecondary }]} numberOfLines={3}>
-                      Press OK to play fullscreen, Left/Right to switch columns, Menu for options.
-                    </Text>
+                    <EpgNowNextPanel channel={focusedChannel} isTV={isTV} />
                   </View>
                 </View>
               ) : (

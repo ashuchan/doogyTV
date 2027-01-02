@@ -1403,6 +1403,16 @@ class CatalogCacheDb(
     return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
   }
 
+  fun resetEpgSourceQuarantine(id: String): Boolean {
+    val cv = ContentValues().apply {
+      put("consecutive_failures", 0)
+      put("next_retry_after_ms", 0L)
+      put("status", "idle")
+      putNull("last_error_code")
+    }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
   fun setChannelEpgOverride(
     channelId: String,
     sourceId: String,

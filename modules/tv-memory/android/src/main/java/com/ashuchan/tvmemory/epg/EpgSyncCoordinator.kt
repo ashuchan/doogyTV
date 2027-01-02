@@ -393,6 +393,29 @@ class EpgSyncCoordinator(
     }
   }
 
+  suspend fun deleteSource(sourceId: String) = withContext(ioDispatcher) {
+    deleteSourceEpgData(sourceId)
+    catalogDb.deleteEpgSource(sourceId)
+  }
+
+  suspend fun setSourceEnabled(sourceId: String, enabled: Boolean) = withContext(ioDispatcher) {
+    if (!enabled) {
+      deleteSourceEpgData(sourceId)
+    }
+    catalogDb.setEpgSourceEnabled(sourceId, enabled)
+  }
+
+  suspend fun setSourcePriority(sourceId: String, priority: Int) = withContext(ioDispatcher) {
+    catalogDb.setEpgSourcePriority(sourceId, priority)
+    syncMutex.withLock {
+      epgDb.updateSourcePriority(sourceId, priority)
+    }
+  }
+
+  suspend fun resetSourceQuarantine(sourceId: String): Boolean = withContext(ioDispatcher) {
+    catalogDb.resetEpgSourceQuarantine(sourceId)
+  }
+
   suspend fun cancelAndPurge() = withContext(ioDispatcher) {
     activeSyncJob.getAndSet(null)?.cancel(CancellationException("EPG_PREEMPTED"))
 
