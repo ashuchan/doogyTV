@@ -9,8 +9,12 @@ import {
   getUpdateInterval,
   setUpdateInterval,
   DEFAULT_UPDATE_INTERVAL,
+  checkEpgUpdatesIfNeeded,
+  LAST_EPG_UPDATE_CHECK_KEY,
 } from "../background-fetch";
 import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { tvMemory } from "@/modules/tv-memory";
 
 describe("background-fetch", () => {
   beforeEach(() => {
@@ -169,5 +173,74 @@ describe("background-fetch", () => {
     expect(AsyncStorage.setItem).toHaveBeenCalledWith("update_interval", "720");
     (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error("err"));
     await setUpdateInterval(120);
+  });
+
+  describe("checkEpgUpdatesIfNeeded", () => {
+    beforeEach(() => {
+      usePlaylistStore.setState({ diskCacheHydrated: true });
+      useTVNavigationStore.setState({ focusScopeStack: [] });
+      jest.spyOn(tvMemory, "epgGetMode").mockResolvedValue("auto");
+      jest.spyOn(tvMemory, "epgIsPlaybackPreempted").mockReturnValue(false);
+      jest.spyOn(tvMemory, "getPressureTier").mockResolvedValue("normal");
+      jest.spyOn(tvMemory, "epgSyncAll").mockResolvedValue([]);
+    });
+
+    it("skips on web or when IPTV EPG is disabled", async () => {
+      jest.replaceProperty(Platform, "OS", "web");
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+
+      jest.replaceProperty(Platform, "OS", "android");
+      const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+      try {
+        process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+        expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+      } finally {
+        process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+      }
+    });
+
+    it("skips while intro splash overlay is visible", async () => {
+      useTVNavigationStore.setState({ focusScopeStack: ["intro-splash"] });
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+    });
+
+    it("skips when EPG mode is not auto", async () => {
+      jest.spyOn(tvMemory, "epgGetMode").mockResolvedValue("manual");
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+    });
+
+    it("skips when playback preemption is active", async () => {
+      jest.spyOn(tvMemory, "epgIsPlaybackPreempted").mockReturnValue(true);
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+    });
+
+    it("skips under critical or tight memory pressure", async () => {
+      jest.spyOn(tvMemory, "getPressureTier").mockResolvedValue("tight");
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+
+      jest.spyOn(tvMemory, "getPressureTier").mockResolvedValue("critical");
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+    });
+
+    it("skips if 4h cooldown has not elapsed", async () => {
+      const now = Date.now();
+      // Last checked 2 hours ago (< 4h)
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce((now - 2 * 3600 * 1000).toString());
+      expect(await checkEpgUpdatesIfNeeded()).toBe(false);
+    });
+
+    it("syncs opportunistically when all conditions pass and records timestamp", async () => {
+      const now = Date.now();
+      // Last checked 5 hours ago (> 4h)
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce((now - 5 * 3600 * 1000).toString());
+
+      const res = await checkEpgUpdatesIfNeeded();
+      expect(res).toBe(true);
+      expect(tvMemory.epgSyncAll).toHaveBeenCalledWith(false);
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+        LAST_EPG_UPDATE_CHECK_KEY,
+        expect.any(String)
+      );
+    });
   });
 });

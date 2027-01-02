@@ -5,6 +5,8 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Debug
 import com.ashuchan.tvmemory.epg.EpgCacheDb
+import com.ashuchan.tvmemory.epg.EpgCodedException
+import com.ashuchan.tvmemory.epg.EpgErrorCode
 import com.ashuchan.tvmemory.epg.EpgProgram
 import com.ashuchan.tvmemory.epg.EpgSyncCoordinator
 import expo.modules.kotlin.modules.Module
@@ -14,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 class TvMemoryModule : Module() {
@@ -590,6 +593,127 @@ class TvMemoryModule : Module() {
       runBlocking(Dispatchers.IO) {
         val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking 0L
         getEpgDb(context).getDatabaseSize()
+      }
+    }
+
+    AsyncFunction("epgGetSources") {
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking emptyList<Map<String, Any?>>()
+        getDb(context).getEpgSources()
+      }
+    }
+
+    AsyncFunction("epgAddSource") { name: String, url: String, allowLan: Boolean?, priority: Int? ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking null
+
+        val rawUri = try { URI(url) } catch (t: Throwable) {
+          throw EpgCodedException(EpgErrorCode.EPG_HTTP_ERROR, "Invalid URL format: ${t.message}")
+        }
+        val scheme = rawUri.scheme?.lowercase() ?: ""
+        if (scheme != "http" && scheme != "https") {
+          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Only HTTP and HTTPS protocols allowed")
+        }
+        if (rawUri.port == 5555) {
+          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Port 5555 (ADB daemon) is strictly forbidden")
+        }
+        val host = SafeHttpFetcher.normalizeAndValidateHost(rawUri)
+
+        val resolved = SystemDnsResolver.resolve(host)
+        var isLan = false
+        for (addr in resolved) {
+          val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
+          if (verdict == IpVerdict.DISALLOWED) {
+            throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Disallowed IP address: ${addr.hostAddress}")
+          }
+          if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
+        }
+        if (isLan && allowLan != true) {
+          throw EpgCodedException(EpgErrorCode.EPG_SSRF_BLOCKED, "Private LAN IP requires explicit opt-in")
+        }
+
+        val vault = getVault()
+        if (!vault.ensurePersistentKeyAvailable()) {
+          throw EpgCodedException(EpgErrorCode.EPG_VAULT_UNAVAILABLE, "Keystore unavailable; refusing to persist in fallback mode")
+        }
+
+        val id = "user_" + CatalogHashUtils.sha256Hex("user:$url").take(16)
+        val encUrl = vault.encryptEpgSourceUrl(url, id, context)
+        val urlDisplay = CatalogUrlVault.maskUrlForDisplay(url)
+
+        val db = getDb(context)
+        db.upsertEpgSource(
+          id = id,
+          name = name.ifBlank { "EPG Source" },
+          urlEnc = encUrl,
+          urlDisplay = urlDisplay,
+          origin = "user",
+          allowLan = (allowLan == true),
+          priority = priority ?: 100,
+          enabled = true
+        )
+
+        db.getEpgSource(id)
+      }
+    }
+
+    AsyncFunction("epgDeleteSource") { sourceId: String ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).deleteSource(sourceId)
+        true
+      }
+    }
+
+    AsyncFunction("epgSetSourceEnabled") { sourceId: String, enabled: Boolean ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).setSourceEnabled(sourceId, enabled)
+        true
+      }
+    }
+
+    AsyncFunction("epgSetSourcePriority") { sourceId: String, priority: Int ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).setSourcePriority(sourceId, priority)
+        true
+      }
+    }
+
+    AsyncFunction("epgResetSourceQuarantine") { sourceId: String ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).resetSourceQuarantine(sourceId)
+      }
+    }
+
+    AsyncFunction("epgValidateSourceUrl") { url: String, allowLan: Boolean? ->
+      runBlocking(Dispatchers.IO) {
+        try {
+          val rawUri = URI(url)
+          val scheme = rawUri.scheme?.lowercase() ?: ""
+          if (scheme != "http" && scheme != "https") {
+            return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "INVALID_SCHEME", "errorMessage" to "Protocol must be http or https")
+          }
+          if (rawUri.port == 5555) {
+            return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "PORT_BLOCKED", "errorMessage" to "Port 5555 (ADB) is blocked")
+          }
+          val host = SafeHttpFetcher.normalizeAndValidateHost(rawUri)
+          val resolved = SystemDnsResolver.resolve(host)
+          var isLan = false
+          for (addr in resolved) {
+            val verdict = IpAddressPolicy.evaluate(addr, IpPolicyMode.ALLOW_RFC1918_LAN)
+            if (verdict == IpVerdict.DISALLOWED) {
+              return@runBlocking mapOf("valid" to false, "isLan" to false, "errorCode" to "IP_DISALLOWED", "errorMessage" to "Loopback or metadata IP blocked")
+            }
+            if (verdict == IpVerdict.ALLOWED_LAN) isLan = true
+          }
+          val masked = CatalogUrlVault.maskUrlForDisplay(url)
+          mapOf("valid" to true, "isLan" to isLan, "maskedUrl" to masked)
+        } catch (t: Throwable) {
+          mapOf("valid" to false, "isLan" to false, "errorCode" to "VALIDATION_FAILED", "errorMessage" to (t.message ?: "Invalid URL"))
+        }
       }
     }
   }

@@ -838,6 +838,11 @@ class EpgCacheDb(
     orderedReclaim(db)
   }
 
+  fun updateSourcePriority(sourceId: String, priority: Int) {
+    val cv = ContentValues(1).apply { put("source_priority", priority) }
+    writableDatabase.update("epg_channel_map", cv, "source_id = ?", arrayOf(sourceId))
+  }
+
   override fun deleteSourcesData(sourceIds: List<String>) {
     if (sourceIds.isEmpty()) return
     val db = writableDatabase

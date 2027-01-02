@@ -22,6 +22,8 @@ import type {
   EpgNowNextItem,
   EpgProgramItem,
   EpgSyncStatusResult,
+  EpgSourceItem,
+  EpgUrlValidationResult,
 } from "./types";
 
 export * from "./types";
@@ -64,6 +66,8 @@ export class WebCatalogState {
   favorites = new Map<string, CatalogFavoriteItem>();
   recentlyWatched: CatalogRecentlyWatchedItem[] = []; // capped to 10
   customGroups = new Map<string, CatalogCustomGroup>();
+  epgSources = new Map<string, EpgSourceItem>();
+  epgMode: string = "auto";
   governorMode: GovernorMode = "enforce";
   events: TvMemoryEventLog[] = [];
 }
@@ -664,12 +668,86 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
     epgSyncAll: async (): Promise<EpgSyncStatusResult[]> => [],
     epgGetNowNext: async (): Promise<EpgNowNextItem | null> => null,
     epgGetGuideWindow: async (): Promise<Record<string, EpgProgramItem[]>> => ({}),
-    epgGetMode: async (): Promise<string> => "manual",
-    epgSetMode: async (): Promise<boolean> => true,
+    epgGetMode: async (): Promise<string> => state.epgMode,
+    epgSetMode: async (mode: string): Promise<boolean> => {
+      state.epgMode = mode;
+      return true;
+    },
     epgSetChannelOverride: async (): Promise<boolean> => true,
     epgClearChannelOverride: async (): Promise<boolean> => true,
     epgCancelAndPurge: async (): Promise<boolean> => true,
     epgGetDatabaseSize: async (): Promise<number> => 0,
+
+    // Stage 2A EPG Source Management APIs
+    epgGetSources: async (): Promise<EpgSourceItem[]> => {
+      return Array.from(state.epgSources.values());
+    },
+    epgAddSource: async (name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null> => {
+      const id = "web_src_" + Math.random().toString(36).slice(2, 10);
+      const masked = url.replace(/\/\/([^:]+):[^@]+@/, "//$1:***@").split("?")[0].slice(0, 64);
+      const src: EpgSourceItem = {
+        id,
+        name: name || "EPG Source",
+        urlDisplay: masked,
+        origin: "user",
+        playlistId: null,
+        allowLan: allowLan === true,
+        priority: priority ?? 100,
+        enabled: true,
+        etag: null,
+        lastModified: null,
+        lastSyncedMs: 0,
+        consecutiveFailures: 0,
+        nextRetryAfterMs: 0,
+        status: "idle",
+        lastErrorCode: null,
+        matchedChannels: 0,
+        programCount: 0,
+      };
+      state.epgSources.set(id, src);
+      return src;
+    },
+    epgDeleteSource: async (sourceId: string): Promise<boolean> => {
+      return state.epgSources.delete(sourceId);
+    },
+    epgSetSourceEnabled: async (sourceId: string, enabled: boolean): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.enabled = enabled;
+      return true;
+    },
+    epgSetSourcePriority: async (sourceId: string, priority: number): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.priority = priority;
+      return true;
+    },
+    epgResetSourceQuarantine: async (sourceId: string): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.consecutiveFailures = 0;
+      s.nextRetryAfterMs = 0;
+      s.status = "idle";
+      s.lastErrorCode = null;
+      return true;
+    },
+    epgValidateSourceUrl: async (url: string, allowLan?: boolean): Promise<EpgUrlValidationResult> => {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { valid: false, isLan: false, errorCode: "INVALID_SCHEME", errorMessage: "Must be http or https" };
+        }
+        if (parsed.port === "5555") {
+          return { valid: false, isLan: false, errorCode: "PORT_BLOCKED", errorMessage: "Port 5555 is blocked" };
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isLan = host === "localhost" || host.startsWith("192.168.") || host.startsWith("10.") || host.endsWith(".local");
+        const masked = url.split("?")[0].slice(0, 64);
+        return { valid: true, isLan, maskedUrl: masked };
+      } catch {
+        return { valid: false, isLan: false, errorCode: "INVALID_URL", errorMessage: "Invalid URL" };
+      }
+    },
   };
 }
 

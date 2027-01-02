@@ -23,6 +23,8 @@ import type {
   EpgNowNextItem,
   EpgProgramItem,
   EpgSyncStatusResult,
+  EpgSourceItem,
+  EpgUrlValidationResult,
 } from "./types";
 
 export * from "./types";
@@ -156,7 +158,7 @@ export function createTvMemoryAdapter(
       epgAcquirePlaybackPreemption: () => true,
       epgReleasePlaybackPreemption: () => true,
       epgIsPlaybackPreempted: () => false,
-      epgSyncSource: async (sourceId = "") => ({ sourceId, status: "disabled", matchedChannels: 0, programCount: 0 }),
+      epgSyncSource: async () => ({ sourceId: "", status: "disabled", matchedChannels: 0, programCount: 0 }),
       epgSyncAll: async () => [],
       epgGetNowNext: async () => null,
       epgGetGuideWindow: async () => ({}),
@@ -166,6 +168,15 @@ export function createTvMemoryAdapter(
       epgClearChannelOverride: async () => true,
       epgCancelAndPurge: async () => true,
       epgGetDatabaseSize: async () => 0,
+
+      // Stage 2A EPG Source Management Fallbacks
+      epgGetSources: async () => [],
+      epgAddSource: async () => null,
+      epgDeleteSource: async () => false,
+      epgSetSourceEnabled: async () => false,
+      epgSetSourcePriority: async () => false,
+      epgResetSourceQuarantine: async () => false,
+      epgValidateSourceUrl: async () => ({ valid: false, isLan: false, errorCode: "UNAVAILABLE" }),
     };
   }
 
@@ -457,6 +468,36 @@ export function createTvMemoryAdapter(
     epgGetDatabaseSize: async (): Promise<number> => {
       if (!nativeBinding.epgGetDatabaseSize) return 0;
       return nativeBinding.epgGetDatabaseSize();
+    },
+
+    // Stage 2A EPG Source Management APIs
+    epgGetSources: async (): Promise<EpgSourceItem[]> => {
+      if (!nativeBinding.epgGetSources) return [];
+      return nativeBinding.epgGetSources();
+    },
+    epgAddSource: async (name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null> => {
+      if (!nativeBinding.epgAddSource) return null;
+      return nativeBinding.epgAddSource(name, url, allowLan ?? null, priority ?? null);
+    },
+    epgDeleteSource: async (sourceId: string): Promise<boolean> => {
+      if (!nativeBinding.epgDeleteSource) return false;
+      return nativeBinding.epgDeleteSource(sourceId);
+    },
+    epgSetSourceEnabled: async (sourceId: string, enabled: boolean): Promise<boolean> => {
+      if (!nativeBinding.epgSetSourceEnabled) return false;
+      return nativeBinding.epgSetSourceEnabled(sourceId, enabled);
+    },
+    epgSetSourcePriority: async (sourceId: string, priority: number): Promise<boolean> => {
+      if (!nativeBinding.epgSetSourcePriority) return false;
+      return nativeBinding.epgSetSourcePriority(sourceId, priority);
+    },
+    epgResetSourceQuarantine: async (sourceId: string): Promise<boolean> => {
+      if (!nativeBinding.epgResetSourceQuarantine) return false;
+      return nativeBinding.epgResetSourceQuarantine(sourceId);
+    },
+    epgValidateSourceUrl: async (url: string, allowLan?: boolean): Promise<EpgUrlValidationResult> => {
+      if (!nativeBinding.epgValidateSourceUrl) return { valid: false, isLan: false };
+      return nativeBinding.epgValidateSourceUrl(url, allowLan ?? null);
     },
   };
 }

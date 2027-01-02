@@ -140,6 +140,7 @@ describe("MemoryInspectorScreen", () => {
       expect(getByText("Glide Disk Cache")).toBeTruthy();
       expect(getByText("IPTV SQLite Catalog")).toBeTruthy();
       expect(getByText("JioTV SQLite Catalog")).toBeTruthy();
+      expect(getByText("IPTV EPG SQLite")).toBeTruthy();
       expect(getByText("Purge All Caches")).toBeTruthy();
       expect(getByText("Refresh")).toBeTruthy();
       expect(getByText("Clear Log")).toBeTruthy();

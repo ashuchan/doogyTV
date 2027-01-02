@@ -187,6 +187,34 @@ export interface EpgSyncStatusResult {
   errorCode?: string | null;
 }
 
+export interface EpgSourceItem {
+  id: string;
+  name: string;
+  urlDisplay: string;
+  origin: "user" | "playlist";
+  playlistId?: string | null;
+  allowLan: boolean;
+  priority: number;
+  enabled: boolean;
+  etag?: string | null;
+  lastModified?: string | null;
+  lastSyncedMs: number;
+  consecutiveFailures: number;
+  nextRetryAfterMs: number;
+  status: string;
+  lastErrorCode?: string | null;
+  matchedChannels: number;
+  programCount: number;
+}
+
+export interface EpgUrlValidationResult {
+  valid: boolean;
+  isLan: boolean;
+  maskedUrl?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
 export interface PurgeResult {
   cleared: boolean;
   bytesFreed: number;
@@ -341,6 +369,15 @@ export interface TvMemoryAdapter {
   epgClearChannelOverride(channelId: string): Promise<boolean>;
   epgCancelAndPurge(): Promise<boolean>;
   epgGetDatabaseSize(): Promise<number>;
+
+  // Stage 2A EPG Source Management APIs
+  epgGetSources(): Promise<EpgSourceItem[]>;
+  epgAddSource(name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null>;
+  epgDeleteSource(sourceId: string): Promise<boolean>;
+  epgSetSourceEnabled(sourceId: string, enabled: boolean): Promise<boolean>;
+  epgSetSourcePriority(sourceId: string, priority: number): Promise<boolean>;
+  epgResetSourceQuarantine(sourceId: string): Promise<boolean>;
+  epgValidateSourceUrl(url: string, allowLan?: boolean): Promise<EpgUrlValidationResult>;
 }
 
 export interface TvMemoryNativeBinding {
@@ -410,4 +447,13 @@ export interface TvMemoryNativeBinding {
   epgClearChannelOverride?(channelId: string): Promise<boolean>;
   epgCancelAndPurge?(): Promise<boolean>;
   epgGetDatabaseSize?(): Promise<number>;
+
+  // Stage 2A EPG Source Management APIs
+  epgGetSources?(): Promise<EpgSourceItem[]>;
+  epgAddSource?(name: string, url: string, allowLan: boolean | null, priority: number | null): Promise<EpgSourceItem | null>;
+  epgDeleteSource?(sourceId: string): Promise<boolean>;
+  epgSetSourceEnabled?(sourceId: string, enabled: boolean): Promise<boolean>;
+  epgSetSourcePriority?(sourceId: string, priority: number): Promise<boolean>;
+  epgResetSourceQuarantine?(sourceId: string): Promise<boolean>;
+  epgValidateSourceUrl?(url: string, allowLan: boolean | null): Promise<EpgUrlValidationResult>;
 }
