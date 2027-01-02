@@ -46,6 +46,26 @@ import {
 
 type EpgSyncMode = "off" | "manual" | "auto";
 
+const QUARANTINE_FAILURE_THRESHOLD = 5;
+
+export function isEpgSourceQuarantined(
+  src: Pick<EpgSourceItem, "status" | "consecutiveFailures"> | undefined
+): boolean {
+  return (
+    src?.status === "quarantined" ||
+    (src?.consecutiveFailures ?? 0) >= QUARANTINE_FAILURE_THRESHOLD
+  );
+}
+
+export function isEpgSourceSynced(
+  src: Pick<EpgSourceItem, "status" | "lastSyncedMs" | "consecutiveFailures">
+): boolean {
+  return (
+    src.status === "synced" ||
+    (src.status === "idle" && src.lastSyncedMs > 0 && src.consecutiveFailures === 0)
+  );
+}
+
 export default function EpgSourcesScreen() {
   const router = useRouter();
   const { colors } = useTheme();
@@ -272,7 +292,7 @@ export default function EpgSourcesScreen() {
         if (focusSection === 1) return Math.min(1, prev + 1);
         const sourceIdx = focusSection - 2;
         const source = sources[sourceIdx];
-        const isQuar = source?.status === "quarantined" || (source?.consecutiveFailures ?? 0) >= 3;
+        const isQuar = isEpgSourceQuarantined(source);
         const maxSub = isQuar ? 4 : 3;
         return Math.min(maxSub, prev + 1);
       });
@@ -288,7 +308,7 @@ export default function EpgSourcesScreen() {
         const sourceIdx = focusSection - 2;
         const source = sources[sourceIdx];
         if (!source) return;
-        const isQuar = source.status === "quarantined" || source.consecutiveFailures >= 3;
+        const isQuar = isEpgSourceQuarantined(source);
 
         if (focusSubIdx === 0) {
           handleToggleSource(source);
@@ -441,7 +461,8 @@ export default function EpgSourcesScreen() {
         ) : (
           sources.map((src, srcIdx) => {
             const sectionIdx = 2 + srcIdx;
-            const isQuarantined = src.status === "quarantined" || src.consecutiveFailures >= 3;
+            const isQuarantined = isEpgSourceQuarantined(src);
+            const isSynced = isEpgSourceSynced(src);
 
             return (
               <View
@@ -472,7 +493,7 @@ export default function EpgSourcesScreen() {
                         backgroundColor:
                           isQuarantined
                             ? "rgba(231, 76, 60, 0.2)"
-                            : src.status === "synced"
+                            : isSynced
                             ? "rgba(46, 204, 113, 0.2)"
                             : "rgba(242, 185, 75, 0.2)",
                       },
@@ -485,13 +506,13 @@ export default function EpgSourcesScreen() {
                           color:
                             isQuarantined
                               ? "#E74C3C"
-                              : src.status === "synced"
+                              : isSynced
                               ? "#2ECC71"
                               : "#F2B94B",
                         },
                       ]}
                     >
-                      {isQuarantined ? "QUARANTINED" : src.status.toUpperCase()}
+                      {isQuarantined ? "QUARANTINED" : isSynced ? "SYNCED" : src.status.toUpperCase()}
                     </Text>
                   </View>
                 </View>

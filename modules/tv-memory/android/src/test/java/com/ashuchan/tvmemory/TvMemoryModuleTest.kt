@@ -349,4 +349,100 @@ class TvMemoryModuleTest {
       epgDb.purgeAll()
     }
   }
+
+  @Test
+  fun testValidateEpgSourceUrlInternalAndAddSourceGuard() {
+    val module = TvMemoryModule()
+    val lanResolver = DnsResolver { listOf(java.net.InetAddress.getByName("192.168.1.50")) }
+    val publicResolver = DnsResolver { listOf(java.net.InetAddress.getByName("93.184.216.34")) }
+    val loopbackResolver = DnsResolver { listOf(java.net.InetAddress.getByName("127.0.0.1")) }
+    val metadataResolver = DnsResolver { listOf(java.net.InetAddress.getByName("169.254.169.254")) }
+    val emptyResolver = DnsResolver { emptyList() }
+
+    // 1. Private LAN IP / hostname requires explicit allowLan opt-in
+    val lanBlocked = module.validateEpgSourceUrlInternal("http://192.168.1.50/epg.xml", false, lanResolver)
+    assertEquals(false, lanBlocked["valid"])
+    assertEquals(true, lanBlocked["isLan"])
+    assertEquals("EPG_SSRF_BLOCKED", lanBlocked["errorCode"])
+    assertNotNull(lanBlocked["maskedUrl"])
+
+    val lanHostBlocked = module.validateEpgSourceUrlInternal("http://homelab.local/epg.xml", false, lanResolver)
+    assertEquals(false, lanHostBlocked["valid"])
+    assertEquals(true, lanHostBlocked["isLan"])
+    assertEquals("EPG_SSRF_BLOCKED", lanHostBlocked["errorCode"])
+    assertNotNull(lanHostBlocked["maskedUrl"])
+
+    val lanAllowed = module.validateEpgSourceUrlInternal("http://192.168.1.50/epg.xml", true, lanResolver)
+    assertEquals(true, lanAllowed["valid"])
+    assertEquals(true, lanAllowed["isLan"])
+    assertNotNull(lanAllowed["maskedUrl"])
+
+    // 2. Public IP succeeds even when allowLan = false
+    val pubOk = module.validateEpgSourceUrlInternal("https://93.184.216.34/epg.xml", false, publicResolver)
+    assertEquals(true, pubOk["valid"])
+    assertEquals(false, pubOk["isLan"])
+
+    // 3. Loopback & metadata remain hard-blocked even when allowLan = true
+    val loopbackBlocked = module.validateEpgSourceUrlInternal("http://127.0.0.1/epg.xml", true, loopbackResolver)
+    assertEquals(false, loopbackBlocked["valid"])
+    assertEquals(false, loopbackBlocked["isLan"])
+    assertEquals("IP_DISALLOWED", loopbackBlocked["errorCode"])
+
+    val metadataBlocked = module.validateEpgSourceUrlInternal("http://169.254.169.254/latest/meta-data", true, metadataResolver)
+    assertEquals(false, metadataBlocked["valid"])
+    assertEquals(false, metadataBlocked["isLan"])
+    assertEquals("IP_DISALLOWED", metadataBlocked["errorCode"])
+
+    // 4. Userinfo (both populated and empty @) rejected without leaking credentials
+    for (badUserUrl in listOf("http://user:pass@93.184.216.34/epg.xml", "http://@93.184.216.34/epg.xml")) {
+      val res = module.validateEpgSourceUrlInternal(badUserUrl, false, publicResolver)
+      assertEquals(false, res["valid"])
+      assertEquals("EPG_SSRF_BLOCKED", res["errorCode"])
+      val msg = (res["errorMessage"] as String).lowercase()
+      assertTrue(!msg.contains("user") && !msg.contains("pass"))
+    }
+
+    // 5. Scheme, port 5555, empty DNS, trailing dot (EpgCodedException), malformed URI
+    assertEquals("INVALID_SCHEME", module.validateEpgSourceUrlInternal("ftp://93.184.216.34/epg.xml", false, publicResolver)["errorCode"])
+    assertEquals("PORT_BLOCKED", module.validateEpgSourceUrlInternal("http://93.184.216.34:5555/epg.xml", false, publicResolver)["errorCode"])
+    assertEquals("VALIDATION_FAILED", module.validateEpgSourceUrlInternal("https://empty.example/epg.xml", false, emptyResolver)["errorCode"])
+    assertEquals("EPG_SSRF_BLOCKED", module.validateEpgSourceUrlInternal("https://example.com./epg.xml", false, publicResolver)["errorCode"])
+    assertEquals("VALIDATION_FAILED", module.validateEpgSourceUrlInternal("http://[invalid", false, publicResolver)["errorCode"])
+
+    // 6. validateEpgAddSourceUrlOrThrow parity
+    assertEquals(false, module.validateEpgAddSourceUrlOrThrow("https://93.184.216.34/epg.xml", false, publicResolver))
+    assertEquals(true, module.validateEpgAddSourceUrlOrThrow("http://192.168.1.50/epg.xml", true, lanResolver))
+
+    val ssrfCases = listOf(
+      "ftp://93.184.216.34/epg.xml" to Pair(false, publicResolver),
+      "http://user:pass@93.184.216.34/epg.xml" to Pair(false, publicResolver),
+      "http://@93.184.216.34/epg.xml" to Pair(false, publicResolver),
+      "http://93.184.216.34:5555/epg.xml" to Pair(false, publicResolver),
+      "http://192.168.1.50/epg.xml" to Pair(false, lanResolver),
+      "http://127.0.0.1/epg.xml" to Pair(true, loopbackResolver),
+      "http://169.254.169.254/latest/meta-data" to Pair(true, metadataResolver),
+      "https://example.com./epg.xml" to Pair(false, publicResolver),
+      "https://empty.example/epg.xml" to Pair(false, emptyResolver)
+    )
+    for ((badUrl, cfg) in ssrfCases) {
+      var caught: com.ashuchan.tvmemory.epg.EpgCodedException? = null
+      try {
+        module.validateEpgAddSourceUrlOrThrow(badUrl, cfg.first, cfg.second)
+      } catch (e: com.ashuchan.tvmemory.epg.EpgCodedException) {
+        caught = e
+      }
+      assertNotNull("Expected EpgCodedException for $badUrl", caught)
+      assertEquals(com.ashuchan.tvmemory.epg.EpgErrorCode.EPG_SSRF_BLOCKED, caught!!.errorCode)
+      val msg = (caught.message ?: "").lowercase()
+      assertTrue(!msg.contains("user") && !msg.contains("pass"))
+    }
+
+    var malformedCaught: com.ashuchan.tvmemory.epg.EpgCodedException? = null
+    try {
+      module.validateEpgAddSourceUrlOrThrow("http://[invalid", false, publicResolver)
+    } catch (e: com.ashuchan.tvmemory.epg.EpgCodedException) {
+      malformedCaught = e
+    }
+    assertEquals(com.ashuchan.tvmemory.epg.EpgErrorCode.EPG_HTTP_ERROR, malformedCaught?.errorCode)
+  }
 }
