@@ -1,8 +1,8 @@
 import type {
-  EpgNowNextItem,
   EpgProgramItem,
   EpgSyncStatusResult,
 } from "@/modules/tv-memory/src/types";
+import type { JioEpgResponse } from "@/modules/jiotv-player/src/types";
 import {
   extractJioTVChannelId,
   getJioTVAdapter,
@@ -10,22 +10,28 @@ import {
 } from "@/services/jiotv-adapter";
 import { canUseCorsProxy } from "@/utils/m3u-parser";
 import {
+  JIO_EPG_BATCH_CHUNK_SIZE,
   computeNowNext,
   computeProgramProgress,
+  formatEpgTime,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
   type IEpgService,
+  type JioDwellEligibility,
   type NowNextResult,
-} from "./epg-service";
+} from "./epg-service.shared";
 
 export {
+  JIO_EPG_BATCH_CHUNK_SIZE,
   computeNowNext,
   computeProgramProgress,
+  formatEpgTime,
   isIptvEpgBuildEnabled,
   type EpgNowNext,
   type EpgSourceType,
   type IEpgService,
+  type JioDwellEligibility,
   type NowNextResult,
 };
 
@@ -74,29 +80,49 @@ export class WebEpgService implements IEpgService {
     windowStartMs: number,
     windowEndMs: number
   ): Promise<Record<string, EpgProgramItem[]>> {
-    const jioIds: string[] = [];
+    const adapter = getJioTVAdapter();
+    if (typeof adapter.getEpgWindowBatch !== "function") {
+      return {};
+    }
+
+    const rawToCallerIds = new Map<string, string[]>();
     for (const ch of channels.slice(0, MAX_WEB_EPG_CHANNELS)) {
       const channelId = typeof ch === "string" ? ch : ch.id;
       const source = typeof ch === "string" ? undefined : ch.source;
       if (source === "jiotv" || isJioTVChannelId(channelId)) {
-        jioIds.push(channelId);
+        const cleanId = (extractJioTVChannelId(channelId) || channelId).trim();
+        if (!cleanId) continue;
+        const existing = rawToCallerIds.get(cleanId);
+        if (existing) {
+          if (!existing.includes(channelId)) existing.push(channelId);
+        } else {
+          rawToCallerIds.set(cleanId, [channelId]);
+        }
       }
     }
 
-    if (jioIds.length === 0) return {};
+    const rawIds = Array.from(rawToCallerIds.keys());
+    if (rawIds.length === 0) return {};
 
-    const adapter = getJioTVAdapter();
     const result: Record<string, EpgProgramItem[]> = {};
+    for (let i = 0; i < rawIds.length; i += JIO_EPG_BATCH_CHUNK_SIZE) {
+      const chunk = rawIds.slice(i, i + JIO_EPG_BATCH_CHUNK_SIZE);
+      let batch: Record<string, JioEpgResponse> = {};
+      try {
+        batch = (await adapter.getEpgWindowBatch(chunk, windowStartMs, windowEndMs)) ?? {};
+      } catch {
+        continue;
+      }
 
-    await Promise.all(
-      jioIds.map(async (chId) => {
-        const cleanId = extractJioTVChannelId(chId) || chId;
-        const res = await adapter.getEpg(cleanId);
-        if (res && res.programs) {
-          result[chId] = res.programs
+      for (const rawId of chunk) {
+        const entry = batch[rawId];
+        if (!entry || !Array.isArray(entry.programs)) continue;
+        const callers = rawToCallerIds.get(rawId) ?? [];
+        for (const callerId of callers) {
+          result[callerId] = entry.programs
             .filter((p) => p.endEpochMs > windowStartMs && p.startEpochMs < windowEndMs)
             .map((p) => ({
-              channelId: chId,
+              channelId: callerId,
               startEpochMs: p.startEpochMs,
               endEpochMs: p.endEpochMs,
               title: p.title,
@@ -104,10 +130,18 @@ export class WebEpgService implements IEpgService {
               category: p.category,
             }));
         }
-      })
-    );
+      }
+    }
 
     return result;
+  }
+
+  requestFocusedJioRefresh(): () => void {
+    return () => {};
+  }
+
+  cancelAndDrainRefreshQueue(): void {
+    // No-op on web.
   }
 
   async syncAll(): Promise<EpgSyncStatusResult[]> {

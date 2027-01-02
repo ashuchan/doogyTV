@@ -28,7 +28,7 @@ import {
   type FilterRowItem,
 } from "@/components/ChannelsListRows";
 import { tvMemory } from "@/modules/tv-memory";
-import { epgService } from "@/services/epg-service";
+import { epgService, isIptvEpgBuildEnabled } from "@/services/epg-service";
 import { EpgNowNextPanel } from "@/components/EpgNowNextPanel";
 import { useTVRemoteControl } from "@/hooks/useTVRemoteControl";
 import { useIsFocused } from "@react-navigation/native";
@@ -141,6 +141,7 @@ export default function ChannelsScreen() {
   const jioPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioPreviewChannelRef = useRef<string | null>(null);
   const jioNavigatingToPlayerRef = useRef(false);
+  const openingGuideRef = useRef(false);
   const jioJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jioCategoriesListRef = useRef<FlatList<JioFilterItem>>(null);
   const jioChannelsListRef = useRef<FlatList<Channel>>(null);
@@ -449,6 +450,42 @@ export default function ChannelsScreen() {
     setPreviewReadyChannelId((prev) => (prev === null ? prev : null));
     setPreviewDecryptedUrl((prev) => (prev === null ? prev : null));
   }, []);
+
+  const handleOpenFullGuide = useCallback(() => {
+    if (!isIptvEpgBuildEnabled() || openingGuideRef.current) return;
+    openingGuideRef.current = true;
+    if (epgBatchTimerRef.current) {
+      clearTimeout(epgBatchTimerRef.current);
+      epgBatchTimerRef.current = null;
+    }
+    if (categoryCommitTimerRef.current) {
+      clearTimeout(categoryCommitTimerRef.current);
+      categoryCommitTimerRef.current = null;
+      pendingCategoryIdxRef.current = null;
+    }
+    if (jioEpgTimerRef.current) {
+      clearTimeout(jioEpgTimerRef.current);
+      jioEpgTimerRef.current = null;
+    }
+    if (jioPreviewTimerRef.current) {
+      clearTimeout(jioPreviewTimerRef.current);
+      jioPreviewTimerRef.current = null;
+    }
+    if (jioJumpTimerRef.current) {
+      clearTimeout(jioJumpTimerRef.current);
+      jioJumpTimerRef.current = null;
+    }
+    setJioJumpDigits("");
+    stopPreviewNow();
+    tvMemory.epgReleasePlaybackPreemption("channels-preview");
+    if (jioPreviewChannelRef.current) {
+      const prev = jioPreviewChannelRef.current;
+      jioPreviewChannelRef.current = null;
+      jioNavigatingToPlayerRef.current = false;
+      getJioTVAdapter().stopPreview(prev).catch(() => {});
+    }
+    router.push("/guide");
+  }, [router, stopPreviewNow]);
 
   // Suspend mini-player only under real memory pressure (RUNNING_CRITICAL=15, MODERATE=60, COMPLETE=80).
   // Ignore UI_HIDDEN (20) / BACKGROUND (40) so routine Home/resume never shows a false low-memory pause.
@@ -810,6 +847,7 @@ export default function ChannelsScreen() {
     onLeft: handleLeft,
     onRight: handleRight,
     onSelect: handleSelect,
+    onGuide: handleOpenFullGuide,
     onMenu: () => {
       const channel = filteredChannels[focusedChannelIdx] || focusedChannel;
       if (channel) {
@@ -978,6 +1016,7 @@ export default function ChannelsScreen() {
   useEffect(() => {
     if (isScreenFocused) {
       jioNavigatingToPlayerRef.current = false;
+      openingGuideRef.current = false;
     }
   }, [isScreenFocused]);
 
@@ -1251,6 +1290,7 @@ export default function ChannelsScreen() {
 
   useTVRemoteControl({
     active: jioNavActive,
+    onGuide: handleOpenFullGuide,
     onUp: () => {
       const now = Date.now();
       if (isJioEmptyFiltered) {

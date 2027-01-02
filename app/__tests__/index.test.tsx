@@ -12,9 +12,11 @@ jest.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
 }));
 
+const mockPush = jest.fn();
+
 jest.mock("expo-router", () => ({
   useRouter: () => ({
-    push: jest.fn(),
+    push: mockPush,
     replace: jest.fn(),
   }),
 }));
@@ -437,5 +439,31 @@ describe("HomeScreen integration tests", () => {
     expect(getCategoryShelves()).toEqual(["Art", "Cartoons"]);
     fireEvent.press(getByTestId("genre-pill-Art"));
     expect(getCategoryShelves()).toEqual(["Art"]);
+  });
+
+  it("opens /guide on KEYCODE_GUIDE and respects EXPO_PUBLIC_IPTV_EPG_ENABLED=false", () => {
+    const { DeviceEventEmitter } = require("react-native");
+    jest.replaceProperty(Platform, "OS", "android");
+    useTVNavigationStore.setState({ activeZone: "content", focusScopeStack: [] });
+    mockPush.mockClear();
+    render(<HomeScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/guide");
+
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    mockPush.mockClear();
+    try {
+      render(<HomeScreen />);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(mockPush).not.toHaveBeenCalledWith("/guide");
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+    }
   });
 });

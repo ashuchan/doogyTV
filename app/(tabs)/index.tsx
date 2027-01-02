@@ -24,6 +24,7 @@ import { useJioTVStore } from "@/store/jio-tv-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
 import { resolveUnifiedChannelsByIds } from "@/services/unified-channels";
 import { catalogDb } from "@/services/catalog-db";
+import { isIptvEpgBuildEnabled } from "@/services/epg-service";
 import { CategoryList } from "@/components/CategoryList";
 import { ChannelCard, TV_CARD_WIDTH, TV_CARD_GAP } from "@/components/ChannelCard";
 import { HomeHeroBanner } from "@/components/HomeHeroBanner";
@@ -529,6 +530,14 @@ export default function HomeScreen() {
       : 0;
   const initialCol = initialHomeFocus?.col ?? 0;
 
+  const openingGuideRef = useRef(false);
+
+  useEffect(() => {
+    if (isScreenFocused) {
+      openingGuideRef.current = false;
+    }
+  }, [isScreenFocused]);
+
   useEffect(() => {
     return () => {
       if (spotlightDwellTimerRef.current) {
@@ -537,11 +546,22 @@ export default function HomeScreen() {
     };
   }, []);
 
+  const handleOpenFullGuide = useCallback(() => {
+    if (!isIptvEpgBuildEnabled() || openingGuideRef.current) return;
+    openingGuideRef.current = true;
+    if (spotlightDwellTimerRef.current) {
+      clearTimeout(spotlightDwellTimerRef.current);
+      spotlightDwellTimerRef.current = null;
+    }
+    router.push("/guide");
+  }, [router]);
+
   const { focusedRow, focusedCol } = useSpatialNavigation({
     enabled: isScreenFocused && !isAnyModalOpen,
     rows: spatialRows,
     initialRow,
     initialCol,
+    onGuide: handleOpenFullGuide,
     onFocusChange: (row, col) => {
       setScreenFocus("home", row, col);
       if (spotlightDwellTimerRef.current) {

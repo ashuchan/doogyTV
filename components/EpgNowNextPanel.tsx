@@ -8,7 +8,11 @@ import {
 } from "react-native";
 import { Clock } from "lucide-react-native";
 import { useTheme } from "@/context/theme-context";
-import { computeProgramProgress, epgService } from "@/services/epg-service";
+import {
+  computeProgramProgress,
+  epgService,
+  formatEpgTime,
+} from "@/services/epg-service";
 import type { EpgProgramItem } from "@/modules/tv-memory/src/types";
 import type { Channel } from "@/types/channel";
 
@@ -17,15 +21,6 @@ export interface EpgNowNextPanelProps {
   isTV?: boolean;
   style?: StyleProp<ViewStyle>;
   onProgramBoundary?: () => void;
-}
-
-function formatTime(epochMs: number): string {
-  const d = new Date(epochMs);
-  const hours = d.getHours();
-  const minutes = d.getMinutes().toString().padStart(2, "0");
-  const ampm = hours >= 12 ? "PM" : "AM";
-  const h12 = hours % 12 || 12;
-  return `${h12}:${minutes} ${ampm}`;
 }
 
 export function EpgNowNextPanel({
@@ -116,12 +111,12 @@ export function EpgNowNextPanel({
 
   const timeRange = useMemo(() => {
     if (!nowProgram) return "";
-    return `${formatTime(nowProgram.startEpochMs)} - ${formatTime(nowProgram.endEpochMs)}`;
+    return `${formatEpgTime(nowProgram.startEpochMs)} - ${formatEpgTime(nowProgram.endEpochMs)}`;
   }, [nowProgram]);
 
   const nextTime = useMemo(() => {
     if (!nextProgram) return "";
-    return formatTime(nextProgram.startEpochMs);
+    return formatEpgTime(nextProgram.startEpochMs);
   }, [nextProgram]);
 
   return (
