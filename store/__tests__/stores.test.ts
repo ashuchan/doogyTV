@@ -490,6 +490,7 @@ describe("Store Tests", () => {
       store.setActiveSource("jiotv");
       store.setSidebarFocusSlot("source");
       store.setScreenFocus("home", 1, 2);
+      store.setScreenFocus("guide", 2, 1);
       store.setScreenFocus("jiotv:channels", 3, 1);
       store.setScreenFocus("iptv:channels", 2, 0);
       store.setScreenFocus("unbounded:arbitrary-key", 9, 9);
@@ -502,6 +503,7 @@ describe("Store Tests", () => {
       expect(useTVNavigationStore.getState().sidebarFocusSlot).toBe("source");
       expect(useTVNavigationStore.getState().screenFocusMemory).toEqual({
         home: { row: 1, col: 2 },
+        guide: { row: 2, col: 1 },
         "jiotv:channels": { row: 3, col: 1 },
         "iptv:channels": { row: 2, col: 0 },
       });
@@ -509,6 +511,7 @@ describe("Store Tests", () => {
       store.clearJioTVFocusMemory();
       expect(useTVNavigationStore.getState().screenFocusMemory).toEqual({
         home: { row: 1, col: 2 },
+        guide: { row: 2, col: 1 },
         "iptv:channels": { row: 2, col: 0 },
       });
 

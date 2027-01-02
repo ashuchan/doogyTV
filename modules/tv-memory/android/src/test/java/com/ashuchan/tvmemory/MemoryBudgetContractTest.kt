@@ -87,6 +87,21 @@ class MemoryBudgetContractTest {
     assertEquals(jioTvSqlite.getJSONObject("standard").getInt("maxMb"), MemoryBudgetContract.STANDARD.jiotvSqliteCatalog.maxMb)
     assertEquals(jioTvSqlite.getJSONObject("standard").getInt("epgRetentionHours"), MemoryBudgetContract.STANDARD.jiotvSqliteCatalog.epgRetentionHours)
 
+    // 7b. IPTV EPG SQLite
+    val iptvEpgSqlite = subsystems.getJSONObject("iptvEpgSqlite")
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("maxMb"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.maxMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("retentionPastHours"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.retentionPastHours)
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("retentionFutureHours"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.retentionFutureHours)
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("maxCompressedMb"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.maxCompressedMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("maxDecompressedMb"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.maxDecompressedMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("lowRam").getInt("maxProgramsPerSync"), MemoryBudgetContract.LOW_RAM.iptvEpgSqlite.maxProgramsPerSync)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("maxMb"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.maxMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("retentionPastHours"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.retentionPastHours)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("retentionFutureHours"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.retentionFutureHours)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("maxCompressedMb"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.maxCompressedMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("maxDecompressedMb"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.maxDecompressedMb)
+    assertEquals(iptvEpgSqlite.getJSONObject("standard").getInt("maxProgramsPerSync"), MemoryBudgetContract.STANDARD.iptvEpgSqlite.maxProgramsPerSync)
+
     // 8. AsyncStorage
     val asyncStorage = subsystems.getJSONObject("asyncStorage")
     assertEquals(asyncStorage.getJSONObject("lowRam").getInt("maxKb"), MemoryBudgetContract.LOW_RAM.asyncStorage.maxKb)

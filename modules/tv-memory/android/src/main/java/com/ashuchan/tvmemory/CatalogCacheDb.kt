@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import com.ashuchan.tvmemory.epg.CatalogChannelInput
 import java.io.File
 
 /**
@@ -225,13 +226,16 @@ class CatalogCacheDb(
         stream_url_enc BLOB NOT NULL,
         tvg_id TEXT,
         channel_number INTEGER,
-        sort_order INTEGER NOT NULL
+        sort_order INTEGER NOT NULL,
+        tvg_name TEXT,
+        tvg_shift_min INTEGER NOT NULL DEFAULT 0
       )
       """.trimIndent()
     )
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_playlist_sort ON channels (playlist_id, sort_order ASC, id ASC)")
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_playlist_cat ON channels (playlist_id, categories_norm, sort_order ASC, id ASC)")
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_norm ON channels (name_norm)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_tvg_id ON channels (tvg_id)")
 
     // 3. Staging channels table (for atomic swaps)
     db.execSQL(
@@ -248,6 +252,8 @@ class CatalogCacheDb(
         tvg_id TEXT,
         channel_number INTEGER,
         sort_order INTEGER NOT NULL,
+        tvg_name TEXT,
+        tvg_shift_min INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (playlist_id, id)
       )
       """.trimIndent()
@@ -324,10 +330,67 @@ class CatalogCacheDb(
       """.trimIndent()
     )
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_custom_group_items_chan ON custom_group_items (channel_id)")
+
+    // 8 & 9. Durable EPG tables
+    createEpgTables(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-    // Migration hooks for future schema versions
+    if (oldVersion < 2) {
+      db.execSQL("ALTER TABLE channels ADD COLUMN tvg_name TEXT")
+      db.execSQL("ALTER TABLE channels ADD COLUMN tvg_shift_min INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("CREATE INDEX IF NOT EXISTS idx_channels_tvg_id ON channels (tvg_id)")
+
+      try {
+        db.execSQL("ALTER TABLE channels_staging ADD COLUMN tvg_name TEXT")
+        db.execSQL("ALTER TABLE channels_staging ADD COLUMN tvg_shift_min INTEGER NOT NULL DEFAULT 0")
+      } catch (_: Throwable) {
+        // staging table may not exist in legacy bare schemas
+      }
+
+      createEpgTables(db)
+    }
+  }
+
+  private fun createEpgTables(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS epg_sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url_enc BLOB NOT NULL,
+        url_display TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK(origin IN ('user', 'playlist')),
+        playlist_id TEXT REFERENCES playlists(id) ON DELETE CASCADE,
+        allow_lan INTEGER NOT NULL DEFAULT 0,
+        priority INTEGER NOT NULL DEFAULT 100,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        etag TEXT,
+        last_modified TEXT,
+        last_synced_ms INTEGER NOT NULL DEFAULT 0,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        next_retry_after_ms INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'idle',
+        last_error_code TEXT,
+        matched_channels INTEGER NOT NULL DEFAULT 0,
+        program_count INTEGER NOT NULL DEFAULT 0
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_epg_sources_playlist ON epg_sources (playlist_id)")
+
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS channel_epg_overrides (
+        channel_id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+        xmltv_id TEXT NOT NULL,
+        time_shift_min INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_channel_epg_overrides_source ON channel_epg_overrides (source_id)")
   }
 
   override fun onOpen(db: SQLiteDatabase) {
@@ -369,7 +432,6 @@ class CatalogCacheDb(
   ) {
     val now = clockMs()
     val cv = ContentValues(7).apply {
-      put("id", id)
       put("name", name)
       put("url_enc", urlEnc)
       put("etag", etag)
@@ -377,7 +439,18 @@ class CatalogCacheDb(
       put("last_synced_ms", now)
       put("last_accessed_ms", now)
     }
-    writableDatabase.insertWithOnConflict("playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      val updated = db.update("playlists", cv, "id = ?", arrayOf(id))
+      if (updated == 0) {
+        cv.put("id", id)
+        db.insert("playlists", null, cv)
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
   }
 
   fun getPlaylists(): List<Map<String, Any?>> {
@@ -428,10 +501,26 @@ class CatalogCacheDb(
     return null
   }
 
+  fun getChannelIdsForPlaylist(playlistId: String): List<String> {
+    val db = readableDatabase
+    val result = mutableListOf<String>()
+    db.rawQuery("SELECT id FROM channels WHERE playlist_id = ?", arrayOf(playlistId)).use { cursor ->
+      while (cursor.moveToNext()) {
+        result.add(cursor.getString(0))
+      }
+    }
+    return result
+  }
+
   fun deletePlaylist(id: String): Boolean {
     val db = writableDatabase
     db.beginTransaction()
     val count = try {
+      db.delete(
+        "channel_epg_overrides",
+        "channel_id IN (SELECT id FROM channels WHERE playlist_id = ?)",
+        arrayOf(id)
+      )
       db.delete("channels", "playlist_id = ?", arrayOf(id))
       db.delete("channels_staging", "playlist_id = ?", arrayOf(id))
       val plCount = db.delete("playlists", "id = ?", arrayOf(id))
@@ -441,9 +530,7 @@ class CatalogCacheDb(
       db.endTransaction()
     }
     if (count > 0) {
-      try {
-        db.execSQL("PRAGMA incremental_vacuum(20)")
-      } catch (_: Throwable) {}
+      execPragmaQuery(db, "PRAGMA incremental_vacuum(20)")
     }
     return count > 0
   }
@@ -458,7 +545,7 @@ class CatalogCacheDb(
     val db = writableDatabase
     db.beginTransaction()
     try {
-      val cv = ContentValues(11)
+      val cv = ContentValues(13)
       for (ch in channels) {
         cv.clear()
         cv.put("id", ch.id)
@@ -472,6 +559,8 @@ class CatalogCacheDb(
         cv.put("tvg_id", ch.tvgId)
         cv.put("channel_number", ch.channelNumber)
         cv.put("sort_order", ch.sortOrder)
+        cv.put("tvg_name", ch.tvgName)
+        cv.put("tvg_shift_min", ch.tvgShiftMin)
         db.insertWithOnConflict("channels_staging", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
       }
       db.setTransactionSuccessful()
@@ -511,11 +600,13 @@ class CatalogCacheDb(
         """
         INSERT INTO channels (
           id, playlist_id, name, name_norm, group_title, categories_norm,
-          logo_url, stream_url_enc, tvg_id, channel_number, sort_order
+          logo_url, stream_url_enc, tvg_id, channel_number, sort_order,
+          tvg_name, tvg_shift_min
         )
         SELECT
           id, playlist_id, name, name_norm, group_title, categories_norm,
-          logo_url, stream_url_enc, tvg_id, channel_number, sort_order
+          logo_url, stream_url_enc, tvg_id, channel_number, sort_order,
+          tvg_name, tvg_shift_min
         FROM channels_staging
         WHERE playlist_id = ?
         """.trimIndent(),
@@ -540,11 +631,7 @@ class CatalogCacheDb(
     }
 
     // Incremental vacuum after swap
-    try {
-      db.execSQL("PRAGMA incremental_vacuum(20)")
-    } catch (_: Throwable) {
-      // Ignore vacuum errors
-    }
+    execPragmaQuery(db, "PRAGMA incremental_vacuum(20)")
     return true
   }
 
@@ -585,7 +672,7 @@ class CatalogCacheDb(
 
     val where = if (clauses.isEmpty()) "" else " WHERE " + clauses.joinToString(" AND ")
     val sql = """
-      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order, tvg_name, tvg_shift_min
       FROM channels$where
       ORDER BY sort_order ASC, id ASC
       LIMIT ?
@@ -613,7 +700,9 @@ class CatalogCacheDb(
               "logoUrl" to c.getString(5),
               "tvgId" to c.getString(6),
               "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
-              "sortOrder" to c.getInt(8)
+              "sortOrder" to c.getInt(8),
+              "tvgName" to c.getString(9),
+              "tvgShiftMin" to if (c.isNull(10)) 0 else c.getInt(10)
             )
           )
           nextCursorSortOrder = c.getInt(8)
@@ -662,7 +751,7 @@ class CatalogCacheDb(
     val (sql, args) = when (currentFtsMode) {
       FtsMode.FTS5 -> {
         val querySql = """
-          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order, c.tvg_name, c.tvg_shift_min
           FROM channels c
           JOIN channels_fts f ON f.rowid = c.rowid
           WHERE channels_fts MATCH ?
@@ -673,7 +762,7 @@ class CatalogCacheDb(
       }
       FtsMode.FTS4 -> {
         val querySql = """
-          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order, c.tvg_name, c.tvg_shift_min
           FROM channels c
           JOIN channels_fts f ON f.docid = c.rowid
           WHERE channels_fts MATCH ?
@@ -684,7 +773,7 @@ class CatalogCacheDb(
       }
       FtsMode.NONE -> {
         val querySql = """
-          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order
+          SELECT c.id, c.playlist_id, c.name, c.group_title, c.categories_norm, c.logo_url, c.tvg_id, c.channel_number, c.sort_order, c.tvg_name, c.tvg_shift_min
           FROM channels c
           WHERE c.name_norm LIKE ? OR c.group_title LIKE ?
           ORDER BY c.sort_order ASC, c.id ASC
@@ -708,7 +797,9 @@ class CatalogCacheDb(
             "logoUrl" to c.getString(5),
             "tvgId" to c.getString(6),
             "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
-            "sortOrder" to c.getInt(8)
+            "sortOrder" to c.getInt(8),
+            "tvgName" to c.getString(9),
+            "tvgShiftMin" to if (c.isNull(10)) 0 else c.getInt(10)
           )
         )
       }
@@ -720,7 +811,7 @@ class CatalogCacheDb(
 
   fun getChannel(id: String): Map<String, Any?>? {
     val sql = """
-      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order, tvg_name, tvg_shift_min
       FROM channels WHERE id = ?
     """.trimIndent()
     readableDatabase.rawQuery(sql, arrayOf(id)).use { c ->
@@ -734,7 +825,9 @@ class CatalogCacheDb(
           "logoUrl" to c.getString(5),
           "tvgId" to c.getString(6),
           "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
-          "sortOrder" to c.getInt(8)
+          "sortOrder" to c.getInt(8),
+          "tvgName" to c.getString(9),
+          "tvgShiftMin" to if (c.isNull(10)) 0 else c.getInt(10)
         )
       }
     }
@@ -746,7 +839,7 @@ class CatalogCacheDb(
     val distinctIds = ids.distinct().take(120)
     val placeholders = distinctIds.joinToString(",") { "?" }
     val sql = """
-      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order
+      SELECT id, playlist_id, name, group_title, categories_norm, logo_url, tvg_id, channel_number, sort_order, tvg_name, tvg_shift_min
       FROM channels WHERE id IN ($placeholders)
       ORDER BY sort_order ASC, id ASC
     """.trimIndent()
@@ -764,7 +857,9 @@ class CatalogCacheDb(
             "logoUrl" to c.getString(5),
             "tvgId" to c.getString(6),
             "channelNumber" to if (c.isNull(7)) null else c.getInt(7),
-            "sortOrder" to c.getInt(8)
+            "sortOrder" to c.getInt(8),
+            "tvgName" to c.getString(9),
+            "tvgShiftMin" to if (c.isNull(10)) 0 else c.getInt(10)
           )
         )
       }
@@ -823,7 +918,8 @@ class CatalogCacheDb(
   fun getFavorites(): List<Map<String, Any?>> {
     val sql = """
       SELECT f.channel_id, f.source, f.added_at_ms,
-             c.name, c.logo_url, c.group_title, c.categories_norm, c.playlist_id, c.tvg_id, c.channel_number, c.sort_order
+             c.name, c.logo_url, c.group_title, c.categories_norm, c.playlist_id, c.tvg_id, c.channel_number, c.sort_order,
+             c.tvg_name, c.tvg_shift_min
       FROM favorites f
       LEFT JOIN channels c ON c.id = f.channel_id
       ORDER BY f.added_at_ms DESC
@@ -843,6 +939,8 @@ class CatalogCacheDb(
         val tvgId = c.getString(8)
         val channelNumber = if (c.isNull(9)) null else c.getInt(9)
         val sortOrder = if (c.isNull(10)) 0 else c.getInt(10)
+        val tvgName = c.getString(11)
+        val tvgShiftMin = if (c.isNull(12)) 0 else c.getInt(12)
 
         out.add(
           mapOf(
@@ -856,7 +954,9 @@ class CatalogCacheDb(
             "playlistId" to playlistId,
             "tvgId" to tvgId,
             "channelNumber" to channelNumber,
-            "sortOrder" to sortOrder
+            "sortOrder" to sortOrder,
+            "tvgName" to tvgName,
+            "tvgShiftMin" to tvgShiftMin
           )
         )
       }
@@ -1048,13 +1148,69 @@ class CatalogCacheDb(
 
   // --- Pruning, Memory Trim & Diagnostics ---
 
-  fun getDatabaseSize(): Long = if (dbFile.exists()) dbFile.length() else 0L
+  fun execPragmaQuery(db: SQLiteDatabase, sql: String): Long {
+    return try {
+      db.rawQuery(sql, null).use { cursor ->
+        if (cursor.moveToFirst() && cursor.columnCount > 0 && !cursor.isNull(0)) {
+          cursor.getLong(0)
+        } else {
+          0L
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "execPragmaQuery failed: $sql - ${e.message}")
+      0L
+    }
+  }
+
+  fun execPragmaQuery(sql: String): Long = execPragmaQuery(writableDatabase, sql)
+
+  fun getDatabaseSize(): Long {
+    if (!dbFile.exists()) return 0L
+    var size = dbFile.length()
+    val wal = File(dbFile.path + "-wal")
+    if (wal.exists()) size += wal.length()
+    val shm = File(dbFile.path + "-shm")
+    if (shm.exists()) size += shm.length()
+    return size
+  }
+
+  fun vacuumAndCheckpointCache() {
+    val db = writableDatabase
+    // 1. Clear staging channels
+    try {
+      db.delete("channels_staging", null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to clear channels_staging: ${e.message}")
+    }
+
+    // 2. Monotonic freelist drain loop
+    var prevFreelist = execPragmaQuery(db, "PRAGMA freelist_count")
+    var chunks = 0
+    while (prevFreelist > 0L && chunks < 64) {
+      execPragmaQuery(db, "PRAGMA incremental_vacuum(512)")
+      chunks++
+      val nextFreelist = execPragmaQuery(db, "PRAGMA freelist_count")
+      // Monotonic guard: if freelist didn't strictly decrease, stop immediately
+      if (nextFreelist >= prevFreelist || nextFreelist <= 0L) {
+        break
+      }
+      prevFreelist = nextFreelist
+    }
+
+    // 3. Truncate checkpoint to reset WAL size
+    execPragmaQuery(db, "PRAGMA wal_checkpoint(TRUNCATE)")
+  }
 
   fun pruneAndEnforceSizeCap(hardCapBytes: Long = DEFAULT_HARD_CAP_BYTES): Int {
+    if (hardCapBytes <= 0L) {
+      Log.w(TAG, "pruneAndEnforceSizeCap called with non-positive hardCapBytes=$hardCapBytes; returning 0")
+      return 0
+    }
     val db = writableDatabase
     var deleted = 0
 
-    if (dbFile.exists() && dbFile.length() > hardCapBytes) {
+    if (getDatabaseSize() > hardCapBytes) {
       // Find oldest accessed playlists to delete
       val candidateIds = ArrayList<String>()
       db.rawQuery(
@@ -1067,25 +1223,320 @@ class CatalogCacheDb(
       }
 
       for (plId in candidateIds) {
-        if (dbFile.length() <= hardCapBytes) break
+        if (getDatabaseSize() <= hardCapBytes) break
         if (deletePlaylist(plId)) {
           deleted++
+          vacuumAndCheckpointCache()
         }
-        try {
-          db.execSQL("PRAGMA incremental_vacuum(64)")
-        } catch (_: Throwable) {
-          // Ignore vacuum errors
-        }
-        if (dbFile.length() <= hardCapBytes) break
+        if (getDatabaseSize() <= hardCapBytes) break
       }
     }
 
-    try {
-      db.execSQL("PRAGMA incremental_vacuum(64)")
-    } catch (_: Throwable) {
-      // Ignore vacuum errors
-    }
+    vacuumAndCheckpointCache()
     return deleted
+  }
+
+  // --- EPG Sources & Overrides (v2) ---
+
+  fun upsertEpgSource(
+    id: String,
+    name: String,
+    urlEnc: ByteArray,
+    urlDisplay: String,
+    origin: String,
+    playlistId: String? = null,
+    allowLan: Boolean = false,
+    priority: Int = 100,
+    enabled: Boolean = true,
+    etag: String? = null,
+    lastModified: String? = null,
+    lastSyncedMs: Long = 0L,
+    consecutiveFailures: Int = 0,
+    nextRetryAfterMs: Long = 0L,
+    status: String = "idle",
+    lastErrorCode: String? = null,
+    matchedChannels: Int = 0,
+    programCount: Int = 0,
+    preserveUserSettings: Boolean = false
+  ) {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      val cv = ContentValues().apply {
+        put("name", name)
+        put("url_enc", urlEnc)
+        put("url_display", urlDisplay)
+        put("origin", origin)
+        put("playlist_id", playlistId)
+        put("etag", etag)
+        put("last_modified", lastModified)
+        put("last_synced_ms", lastSyncedMs)
+        put("consecutive_failures", consecutiveFailures)
+        put("next_retry_after_ms", nextRetryAfterMs)
+        put("status", status)
+        put("last_error_code", lastErrorCode)
+        put("matched_channels", matchedChannels)
+        put("program_count", programCount)
+      }
+      if (!preserveUserSettings) {
+        cv.put("allow_lan", if (allowLan) 1 else 0)
+        cv.put("priority", priority)
+        cv.put("enabled", if (enabled) 1 else 0)
+      }
+      val updated = db.update("epg_sources", cv, "id = ?", arrayOf(id))
+      if (updated == 0) {
+        cv.put("id", id)
+        cv.put("allow_lan", if (allowLan) 1 else 0)
+        cv.put("priority", priority)
+        cv.put("enabled", if (enabled) 1 else 0)
+        db.insert("epg_sources", null, cv)
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  fun getEpgSources(): List<Map<String, Any?>> {
+    val list = ArrayList<Map<String, Any?>>()
+    readableDatabase.rawQuery(
+      """
+      SELECT id, name, url_display, origin, playlist_id, allow_lan, priority, enabled,
+             etag, last_modified, last_synced_ms, consecutive_failures, next_retry_after_ms,
+             status, last_error_code, matched_channels, program_count
+      FROM epg_sources
+      ORDER BY priority ASC, id ASC
+      """.trimIndent(),
+      null
+    ).use { c ->
+      while (c.moveToNext()) {
+        list.add(cursorToEpgSourceMap(c))
+      }
+    }
+    return list
+  }
+
+  fun getEpgSource(id: String): Map<String, Any?>? {
+    readableDatabase.rawQuery(
+      """
+      SELECT id, name, url_display, origin, playlist_id, allow_lan, priority, enabled,
+             etag, last_modified, last_synced_ms, consecutive_failures, next_retry_after_ms,
+             status, last_error_code, matched_channels, program_count
+      FROM epg_sources WHERE id = ?
+      """.trimIndent(),
+      arrayOf(id)
+    ).use { c ->
+      if (c.moveToFirst()) return cursorToEpgSourceMap(c)
+    }
+    return null
+  }
+
+  fun getEpgSourceEncryptedUrl(id: String): ByteArray? {
+    readableDatabase.rawQuery("SELECT url_enc FROM epg_sources WHERE id = ?", arrayOf(id)).use { c ->
+      if (c.moveToFirst()) return c.getBlob(0)
+    }
+    return null
+  }
+
+  fun deleteEpgSource(id: String): Boolean {
+    return writableDatabase.delete("epg_sources", "id = ?", arrayOf(id)) > 0
+  }
+
+  fun setEpgSourceEnabled(id: String, enabled: Boolean): Boolean {
+    val cv = ContentValues(1).apply { put("enabled", if (enabled) 1 else 0) }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  fun setEpgSourcePriority(id: String, priority: Int): Boolean {
+    val cv = ContentValues(1).apply { put("priority", priority) }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  fun getEpgSourceCount(): Int {
+    return readableDatabase.rawQuery("SELECT COUNT(*) FROM epg_sources", null).use { c ->
+      if (c.moveToFirst()) c.getInt(0) else 0
+    }
+  }
+
+  fun getEpgSourcesForPlaylist(playlistId: String): List<Map<String, Any?>> {
+    val list = ArrayList<Map<String, Any?>>()
+    readableDatabase.rawQuery(
+      """
+      SELECT id, name, url_display, origin, playlist_id, allow_lan, priority, enabled,
+             etag, last_modified, last_synced_ms, consecutive_failures, next_retry_after_ms,
+             status, last_error_code, matched_channels, program_count
+      FROM epg_sources WHERE playlist_id = ?
+      ORDER BY priority ASC, id ASC
+      """.trimIndent(),
+      arrayOf(playlistId)
+    ).use { c ->
+      while (c.moveToNext()) {
+        list.add(cursorToEpgSourceMap(c))
+      }
+    }
+    return list
+  }
+
+  fun updateEpgSourceSyncStatus(
+    id: String,
+    status: String,
+    etag: String? = null,
+    lastModified: String? = null,
+    consecutiveFailures: Int = 0,
+    nextRetryAfterMs: Long = 0L,
+    lastErrorCode: String? = null,
+    matchedChannels: Int = 0,
+    programCount: Int = 0,
+    lastSyncedMs: Long = clockMs()
+  ): Boolean {
+    val cv = ContentValues().apply {
+      put("status", status)
+      put("etag", etag)
+      put("last_modified", lastModified)
+      put("consecutive_failures", consecutiveFailures)
+      put("next_retry_after_ms", nextRetryAfterMs)
+      put("last_error_code", lastErrorCode)
+      put("matched_channels", matchedChannels)
+      put("program_count", programCount)
+      put("last_synced_ms", lastSyncedMs)
+    }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  fun resetEpgSourceQuarantine(id: String): Boolean {
+    val cv = ContentValues().apply {
+      put("consecutive_failures", 0)
+      put("next_retry_after_ms", 0L)
+      put("status", "idle")
+      putNull("last_error_code")
+    }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  /**
+   * Clears HTTP conditional validators only, preserving sync status, failure counters,
+   * quarantine backoff, and last-synced metrics.
+   */
+  fun clearEpgSourceValidators(id: String): Boolean {
+    val cv = ContentValues(2).apply {
+      putNull("etag")
+      putNull("last_modified")
+    }
+    return writableDatabase.update("epg_sources", cv, "id = ?", arrayOf(id)) > 0
+  }
+
+  fun setChannelEpgOverride(
+    channelId: String,
+    sourceId: String,
+    xmltvId: String,
+    timeShiftMin: Int = 0,
+    updatedAtMs: Long = clockMs()
+  ): Boolean {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      val cv = ContentValues(4).apply {
+        put("source_id", sourceId)
+        put("xmltv_id", xmltvId)
+        put("time_shift_min", timeShiftMin)
+        put("updated_at_ms", updatedAtMs)
+      }
+      val updated = db.update("channel_epg_overrides", cv, "channel_id = ?", arrayOf(channelId))
+      if (updated == 0) {
+        cv.put("channel_id", channelId)
+        db.insert("channel_epg_overrides", null, cv)
+      }
+      db.setTransactionSuccessful()
+      return true
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  fun getChannelEpgOverride(channelId: String): Map<String, Any?>? {
+    readableDatabase.rawQuery(
+      "SELECT channel_id, source_id, xmltv_id, time_shift_min, updated_at_ms FROM channel_epg_overrides WHERE channel_id = ?",
+      arrayOf(channelId)
+    ).use { c ->
+      if (c.moveToFirst()) {
+        return mapOf(
+          "channelId" to c.getString(0),
+          "sourceId" to c.getString(1),
+          "xmltvId" to c.getString(2),
+          "timeShiftMin" to c.getInt(3),
+          "updatedAtMs" to c.getLong(4)
+        )
+      }
+    }
+    return null
+  }
+
+  fun getChannelEpgOverrides(): List<Map<String, Any?>> {
+    val list = ArrayList<Map<String, Any?>>()
+    readableDatabase.rawQuery(
+      "SELECT channel_id, source_id, xmltv_id, time_shift_min, updated_at_ms FROM channel_epg_overrides ORDER BY updated_at_ms DESC",
+      null
+    ).use { c ->
+      while (c.moveToNext()) {
+        list.add(
+          mapOf(
+            "channelId" to c.getString(0),
+            "sourceId" to c.getString(1),
+            "xmltvId" to c.getString(2),
+            "timeShiftMin" to c.getInt(3),
+            "updatedAtMs" to c.getLong(4)
+          )
+        )
+      }
+    }
+    return list
+  }
+
+  fun clearChannelEpgOverride(channelId: String): Boolean {
+    return writableDatabase.delete("channel_epg_overrides", "channel_id = ?", arrayOf(channelId)) > 0
+  }
+
+  fun getCatalogChannelsForEpg(): List<CatalogChannelInput> {
+    val list = ArrayList<CatalogChannelInput>()
+    readableDatabase.rawQuery(
+      "SELECT id, name, tvg_id, tvg_name, tvg_shift_min FROM channels",
+      null
+    ).use { cursor ->
+      while (cursor.moveToNext()) {
+        list.add(
+          CatalogChannelInput(
+            id = cursor.getString(0),
+            name = cursor.getString(1),
+            tvgId = if (cursor.isNull(2)) null else cursor.getString(2),
+            tvgName = if (cursor.isNull(3)) null else cursor.getString(3),
+            tvgShiftMin = if (cursor.isNull(4)) 0 else cursor.getInt(4)
+          )
+        )
+      }
+    }
+    return list
+  }
+
+  private fun cursorToEpgSourceMap(c: android.database.Cursor): Map<String, Any?> {
+    return mapOf(
+      "id" to c.getString(0),
+      "name" to c.getString(1),
+      "urlDisplay" to c.getString(2),
+      "origin" to c.getString(3),
+      "playlistId" to c.getString(4),
+      "allowLan" to (c.getInt(5) == 1),
+      "priority" to c.getInt(6),
+      "enabled" to (c.getInt(7) == 1),
+      "etag" to c.getString(8),
+      "lastModified" to c.getString(9),
+      "lastSyncedMs" to c.getLong(10),
+      "consecutiveFailures" to c.getInt(11),
+      "nextRetryAfterMs" to c.getLong(12),
+      "status" to c.getString(13),
+      "lastErrorCode" to c.getString(14),
+      "matchedChannels" to c.getInt(15),
+      "programCount" to c.getInt(16)
+    )
   }
 
   fun recreateCorruptedDatabase() {
@@ -1108,7 +1559,7 @@ class CatalogCacheDb(
   companion object {
     private const val TAG = "CatalogCacheDb"
     const val DB_NAME = "doggytv_catalog.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
     const val AUTO_VACUUM_INCREMENTAL = 2
     const val MAX_PAGE_LIMIT = 120
     const val DEFAULT_HARD_CAP_BYTES = 15L * 1024L * 1024L // 15 MB for Low-RAM

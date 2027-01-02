@@ -6,9 +6,11 @@ import { usePlaylistStore } from "@/store/playlist-store";
 import { useFavoritesStore } from "@/store/favorites-store";
 import { useRecentlyWatchedStore } from "@/store/recently-watched-store";
 import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { tvMemory } from "@/modules/tv-memory";
 import * as tvUtils from "@/utils/tv-utils";
 
 const mockBack = jest.fn();
+const mockReplace = jest.fn();
 const mockLoadAsync = jest.fn().mockResolvedValue(undefined);
 const mockUnloadAsync = jest.fn().mockResolvedValue(undefined);
 let mockParams = { id: "c1" };
@@ -19,7 +21,7 @@ jest.mock("@react-navigation/native", () => ({
 }));
 
 jest.mock("expo-router", () => ({
-  useRouter: () => ({ back: mockBack, push: jest.fn(), replace: jest.fn() }),
+  useRouter: () => ({ back: mockBack, push: jest.fn(), replace: mockReplace }),
   useLocalSearchParams: () => mockParams,
 }));
 
@@ -446,6 +448,18 @@ describe("PlayerScreen", () => {
     expect(hlsInstances.length).toBe(2);
     expect(firstHls.loadSource).toHaveBeenCalledTimes(loadCallsBeforeRetry);
     expect(hlsInstances[1].loadSource).toHaveBeenCalledWith("https://example.com/1.m3u8");
+
+    mockReplace.mockClear();
+    act(() => {
+      keyHandlers.keydown?.({ key: "g", preventDefault: jest.fn() });
+    });
+    await act(async () => {
+      keyHandlers.keydown?.({ key: "g", preventDefault: jest.fn() });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hlsInstances[1].destroy).toHaveBeenCalled();
+    expect(mockReplace).toHaveBeenCalledWith("/guide");
 
     unmount();
     jsxSpy.mockRestore();
@@ -1154,6 +1168,300 @@ describe("PlayerScreen", () => {
       usePlaylistStore.setState({
         playlists: [{ id: "p1", name: "Main", url: "https://a.com/p.m3u", channels, lastUpdated: 1 }],
       });
+    }
+  });
+
+  it("enforces playback preemption acquire on mount and release on unmount", () => {
+    const acquireSpy = jest.spyOn(tvMemory, "epgAcquirePlaybackPreemption");
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+
+    const { unmount } = render(<PlayerScreen />);
+    expect(acquireSpy).toHaveBeenCalledWith("player");
+
+    act(() => {
+      unmount();
+    });
+    expect(releaseSpy).toHaveBeenCalledWith("player");
+    acquireSpy.mockRestore();
+    releaseSpy.mockRestore();
+  });
+
+  it("opens /guide via Full Guide drawer header (Up from 0) and double KEYCODE_GUIDE after unloading IPTV and releasing preemption", async () => {
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+    mockReplace.mockClear();
+    mockUnloadAsync.mockClear();
+
+    const { getByTestId, getByText } = render(<PlayerScreen />);
+    // Open drawer via KEYCODE_GUIDE
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+    });
+    expect(getByText("Channel Guide")).toBeTruthy();
+    expect(getByTestId("player-full-guide-button")).toBeTruthy();
+
+    // Up from index 0 focuses Full Guide header (-1) -> Select triggers unloadAsync + release + replace("/guide")
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+    });
+    expect(getByTestId("player-full-guide-button").props.accessibilityState?.selected).toBe(true);
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockUnloadAsync).toHaveBeenCalled();
+    expect(releaseSpy).toHaveBeenCalledWith("player");
+    expect(mockReplace).toHaveBeenCalledWith("/guide");
+
+    // Second render: double KEYCODE_GUIDE also routes via replace("/guide")
+    mockReplace.mockClear();
+    const res2 = render(<PlayerScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+    });
+    await act(async () => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockReplace).toHaveBeenCalledWith("/guide");
+    res2.unmount();
+    releaseSpy.mockRestore();
+  });
+
+  it("hides Full Guide button and suppresses double KEYCODE_GUIDE when EXPO_PUBLIC_IPTV_EPG_ENABLED is false", () => {
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    mockReplace.mockClear();
+    try {
+      const { queryByTestId, getByText } = render(<PlayerScreen />);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(getByText("Channel Guide")).toBeTruthy();
+      expect(queryByTestId("player-full-guide-button")).toBeNull();
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(mockReplace).not.toHaveBeenCalledWith("/guide");
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+    }
+  });
+
+  it("activates full-guide at end of TV hudActions and unloads JioTV via stopPlayback before replace('/guide')", async () => {
+    const React = require("react");
+    const { View, AppState } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+    const stopPlaybackMock = jest.fn().mockResolvedValue(true);
+    const keepScreenOnMock = jest.fn().mockReturnValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      tuneChannel: jest.fn().mockResolvedValue(true),
+      setKeepScreenOn: keepScreenOnMock,
+      setPlayWhenReady: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      stopPlayback: stopPlaybackMock,
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+    mockParams = { id: "jiotv:101" };
+    mockReplace.mockClear();
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:101": {
+          id: "jiotv:101",
+          name: "Jio Test",
+          url: "jiotv://channel/101",
+          category: "News",
+          source: "jiotv",
+        },
+      },
+      catalog: [],
+    });
+    try {
+      const { unmount } = render(<PlayerScreen />);
+      // TV JioTV hudActions = [play(0), mute(1), guide(2), favorite(3), audio(4), quality(5), groups(6), full-guide(7)]
+      for (let i = 0; i < 7; i++) {
+        act(() => {
+          DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+        });
+      }
+      await act(async () => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "select", keyCode: 23 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(keepScreenOnMock).toHaveBeenCalledWith(false);
+      expect(stopPlaybackMock).toHaveBeenCalled();
+      expect(releaseSpy).toHaveBeenCalledWith("player");
+      expect(mockReplace).toHaveBeenCalledWith("/guide");
+      unmount();
+    } finally {
+      AppState.currentState = origAppState;
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      releaseSpy.mockRestore();
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
+    }
+  });
+
+  it("removes video src and pauses Web video on openFullGuide before replace('/guide')", async () => {
+    const React = require("react");
+    jest.replaceProperty(Platform, "OS", "web");
+    const videoEl: any = {
+      paused: false,
+      muted: false,
+      src: "",
+      canPlayType: jest.fn().mockReturnValue("probably"),
+      play: jest.fn().mockResolvedValue(undefined),
+      pause: jest.fn(),
+      load: jest.fn(),
+      removeAttribute: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+    const origWin = (global as any).window;
+    const origDoc = (global as any).document;
+    const keyHandlers: Record<string, any> = {};
+    (global as any).window = {
+      addEventListener: jest.fn((evt: string, cb: any) => { keyHandlers[evt] = cb; }),
+      removeEventListener: jest.fn(),
+    };
+    (global as any).document = {
+      fullscreenElement: null,
+      exitFullscreen: jest.fn().mockResolvedValue(undefined),
+      getElementById: jest.fn().mockReturnValue({ requestFullscreen: jest.fn().mockResolvedValue(undefined) }),
+    };
+    const attachStubRef = (refObj: any) => {
+      if (refObj && typeof refObj === "object" && !refObj.__stubbed) {
+        Object.defineProperty(refObj, "__stubbed", { value: true });
+        Object.defineProperty(refObj, "current", { get: () => videoEl, set: () => {}, configurable: true });
+      }
+    };
+    const jsxRuntime = require("react/jsx-runtime");
+    const origJsx = jsxRuntime.jsx;
+    const jsxSpy = jest.spyOn(jsxRuntime, "jsx").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origJsx.apply(jsxRuntime, args as any);
+    });
+    const origCreateElement = React.createElement;
+    const createElSpy = jest.spyOn(React, "createElement").mockImplementation((...args: any[]) => {
+      if (args[0] === "video" && args[1]?.ref) attachStubRef(args[1].ref);
+      return origCreateElement.apply(React, args as any);
+    });
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+    mockReplace.mockClear();
+
+    try {
+      const { unmount } = render(<PlayerScreen />);
+      // Open drawer via g key -> second g triggers openFullGuide
+      act(() => {
+        keyHandlers.keydown?.({ key: "g", preventDefault: jest.fn() });
+      });
+      await act(async () => {
+        keyHandlers.keydown?.({ key: "g", preventDefault: jest.fn() });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(videoEl.pause).toHaveBeenCalled();
+      expect(videoEl.removeAttribute).toHaveBeenCalledWith("src");
+      expect(videoEl.load).toHaveBeenCalled();
+      expect(releaseSpy).toHaveBeenCalledWith("player");
+      expect(mockReplace).toHaveBeenCalledWith("/guide");
+      unmount();
+    } finally {
+      jsxSpy.mockRestore();
+      createElSpy.mockRestore();
+      releaseSpy.mockRestore();
+      (global as any).window = origWin;
+      (global as any).document = origDoc;
+    }
+  });
+
+  it("moves from Full Guide button (-1) to first row on down and times out hanging stopPlayback", async () => {
+    const React = require("react");
+    const { View, AppState } = require("react-native");
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const origAppState = AppState.currentState;
+    AppState.currentState = "active";
+
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    mockParams = { id: "jiotv:173" };
+    useJioTVStore.setState({
+      channelById: {
+        "jiotv:173": {
+          id: "jiotv:173",
+          channelId: "173",
+          name: "Jio News",
+          url: "jiotv://channel/173",
+          category: "News",
+          logo: "",
+          source: "jiotv",
+        },
+      },
+      catalog: [
+        {
+          id: "jiotv:173",
+          channelId: "173",
+          name: "Jio News",
+          url: "jiotv://channel/173",
+          category: "News",
+          logo: "",
+          source: "jiotv",
+        },
+      ],
+    });
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      setKeepScreenOn: jest.fn().mockReturnValue(true),
+      setPlayWhenReady: jest.fn().mockReturnValue(true),
+      setMuted: jest.fn().mockReturnValue(true),
+      tuneChannel: jest.fn().mockResolvedValue(true),
+      stopPlayback: jest.fn().mockImplementation(() => new Promise(() => {})),
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jiotv-native-view" {...props} />
+    );
+    mockReplace.mockClear();
+
+    try {
+      const { getByTestId, unmount } = render(<PlayerScreen />);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "up", keyCode: 19 });
+      });
+      const btn = getByTestId("player-full-guide-button");
+      expect(btn.props.accessibilityState?.selected).toBe(true);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "down", keyCode: 20 });
+      });
+      expect(getByTestId("player-full-guide-button").props.accessibilityState?.selected).toBe(false);
+
+      fireEvent.press(getByTestId("player-full-guide-button"));
+      await act(async () => {
+        jest.advanceTimersByTime(1500);
+        await Promise.resolve();
+      });
+      expect(mockReplace).toHaveBeenCalledWith("/guide");
+      unmount();
+    } finally {
+      AppState.currentState = origAppState;
+      jest.useRealTimers();
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      mockParams = { id: "c1" };
+      useJioTVStore.setState({ channelById: {}, catalog: [] });
     }
   });
 });

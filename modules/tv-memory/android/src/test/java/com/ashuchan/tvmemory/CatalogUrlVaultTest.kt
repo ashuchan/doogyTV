@@ -130,4 +130,88 @@ class CatalogUrlVaultTest {
     val decrypted = vault.decryptStreamUrl(encrypted, ch)
     assertEquals(url, decrypted)
   }
+
+  @Test
+  fun testEnsurePersistentKeyAvailable() {
+    val memoryBackend = InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = true)
+    val memoryVault = CatalogUrlVault(memoryBackend)
+    assertFalse(memoryVault.ensurePersistentKeyAvailable())
+    assertTrue(memoryVault.isMemoryOnly)
+
+    val persistentBackend = InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = false)
+    val persistentVault = CatalogUrlVault(persistentBackend)
+    assertTrue(persistentVault.ensurePersistentKeyAvailable())
+    assertFalse(persistentVault.isMemoryOnly)
+  }
+
+  @Test
+  fun testEncryptAndDecryptEpgSourceUrl() {
+    val backend = InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = false)
+    val vault = CatalogUrlVault(backend)
+    assertFalse(vault.isMemoryOnly)
+
+    val epgUrl = "https://epg.example.com/guide.xml.gz"
+    val sourceId = "epg-src-123"
+
+    val encrypted = vault.encryptEpgSourceUrl(epgUrl, sourceId)
+    assertTrue(encrypted.size >= CatalogUrlVault.MIN_ENVELOPE_BYTES)
+
+    val decrypted = vault.decryptEpgSourceUrl(encrypted, sourceId)
+    assertEquals(epgUrl, decrypted)
+
+    // Tampered sourceId (AAD mismatch) returns null
+    assertNull(vault.decryptEpgSourceUrl(encrypted, "other-source-id"))
+
+    // Entity type mismatch returns null
+    assertNull(vault.decryptPlaylistUrl(encrypted, sourceId))
+  }
+
+  @Test
+  fun testVaultMemoryOnlyFailClosed() {
+    val memoryBackend = InMemoryCatalogCryptoBackend(isFallbackMemoryOnly = true)
+    val vault = CatalogUrlVault(memoryBackend)
+    assertTrue(vault.isMemoryOnly)
+
+    try {
+      vault.encryptEpgSourceUrl("https://epg.example.com/guide.xml", "epg-src-1")
+      org.junit.Assert.fail("Expected EpgCodedException(EPG_VAULT_UNAVAILABLE) when vault is memory only")
+    } catch (e: com.ashuchan.tvmemory.epg.EpgCodedException) {
+      assertEquals(com.ashuchan.tvmemory.epg.EpgErrorCode.EPG_VAULT_UNAVAILABLE, e.errorCode)
+    }
+  }
+
+  @Test
+  fun testMaskUrlForDisplay() {
+    // Normal URL
+    assertEquals(
+      "https://epg.example.com/guide.xml",
+      CatalogUrlVault.maskUrlForDisplay("https://epg.example.com/guide.xml")
+    )
+
+    // Strips query string and fragment
+    assertEquals(
+      "https://epg.example.com/path",
+      CatalogUrlVault.maskUrlForDisplay("https://epg.example.com/path?token=secret#frag")
+    )
+
+    // Strips userinfo
+    assertEquals(
+      "https://epg.example.com/path",
+      CatalogUrlVault.maskUrlForDisplay("https://user:pass@epg.example.com/path")
+    )
+
+    // Preserves non-default port
+    assertEquals(
+      "http://epg.example.com:8080/guide.xml",
+      CatalogUrlVault.maskUrlForDisplay("http://epg.example.com:8080/guide.xml?key=abc")
+    )
+
+    // Long path truncated to 64 chars
+    val longPath = "/" + "a".repeat(100)
+    val maskedLong = CatalogUrlVault.maskUrlForDisplay("https://epg.example.com$longPath")
+    assertEquals("https://epg.example.com/" + "a".repeat(63) + "...", maskedLong)
+
+    // Empty URL returns empty string
+    assertEquals("", CatalogUrlVault.maskUrlForDisplay(""))
+  }
 }

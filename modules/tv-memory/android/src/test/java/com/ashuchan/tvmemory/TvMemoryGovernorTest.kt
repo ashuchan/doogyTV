@@ -294,4 +294,18 @@ class TvMemoryGovernorTest {
     TvMemoryGovernor.onTrimMemory(context, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
     assertTrue(received.isEmpty())
   }
+
+  @Test
+  fun testRecordSubsystemEvent() {
+    TvMemoryGovernor.init(context)
+    TvMemoryGovernor.recordSubsystemEvent(
+      context = context,
+      eventType = GovernorEventType.TRIM_MEMORY,
+      source = GovernorEventSource.IPTV_EPG,
+      level = 1,
+      summary = "EPG low memory warning"
+    )
+    val ring = TvMemoryGovernor.getEventSnapshot()
+    assertTrue(ring.any { it["source"] == "IPTV_EPG" && it["actionSummary"] == "EPG low memory warning" })
+  }
 }

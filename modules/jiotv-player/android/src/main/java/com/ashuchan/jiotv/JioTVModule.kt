@@ -1,13 +1,17 @@
 package com.ashuchan.jiotv
 
 import android.content.ComponentCallbacks2
+import android.database.sqlite.SQLiteException
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.util.UnstableApi
 import com.ashuchan.tvmemory.TvMemoryRegistry
 import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Converts typed JioTV exceptions (which extend IOException for Media3 compatibility)
@@ -42,6 +46,60 @@ internal inline fun <T> withJioCodedErrors(block: () -> T): T = try {
   throw mapJioExceptionToCodedException(e)
 } catch (e: JioCodedException) {
   throw mapJioExceptionToCodedException(e)
+}
+
+internal fun validateEpgWindowArgs(startMs: Double, endMs: Double): Pair<Long, Long> {
+  if (
+    !startMs.isFinite() ||
+    !endMs.isFinite() ||
+    startMs < 0.0 ||
+    endMs > JioTVCacheDb.MAX_SAFE_EPOCH_MS
+  ) {
+    throw JioCodedException(JioErrorCode.JIO_EPG_ERROR)
+  }
+  val startLong = startMs.toLong()
+  val endLong = endMs.toLong()
+  if (endLong <= startLong || endLong - startLong > JioTVCacheDb.MAX_EPG_WINDOW_SPAN_MS) {
+    throw JioCodedException(JioErrorCode.JIO_EPG_ERROR)
+  }
+  return startLong to endLong
+}
+
+internal fun serializeEpg(res: JioEpgResult): Map<String, Any> = mapOf(
+  "isStale" to res.isStale,
+  "programs" to res.programs.map { p ->
+    mapOf(
+      "title" to p.title,
+      "description" to p.description,
+      "category" to p.category,
+      "startEpochMs" to p.startEpochMs.toDouble(),
+      "endEpochMs" to p.endEpochMs.toDouble()
+    )
+  }
+)
+
+internal fun serializeEpgBatch(results: Map<String, JioEpgResult>): Map<String, Map<String, Any>> =
+  results.mapValues { (_, res) -> serializeEpg(res) }
+
+internal fun executeGetEpgWindowBatch(
+  channelIds: List<String>,
+  windowStartMs: Double,
+  windowEndMs: Double,
+  batchFetcher: (List<String>, Long, Long) -> Map<String, JioEpgResult>
+): Map<String, Map<String, Any>> = withJioCodedErrors {
+  val (startLong, endLong) = validateEpgWindowArgs(windowStartMs, windowEndMs)
+  val sanitized = JioTVCacheDb.sanitizeEpgBatchChannelIds(channelIds)
+  if (sanitized.isEmpty()) {
+    emptyMap()
+  } else {
+    try {
+      serializeEpgBatch(batchFetcher(sanitized, startLong, endLong))
+    } catch (_: SQLiteException) {
+      throw JioCodedException(JioErrorCode.JIO_EPG_ERROR)
+    } catch (_: IllegalStateException) {
+      throw JioCodedException(JioErrorCode.JIO_EPG_ERROR)
+    }
+  }
 }
 
 /**
@@ -308,6 +366,12 @@ class JioTVModule : Module() {
       }
     }
 
+    AsyncFunction("getEpgWindowBatch").Coroutine { channelIds: List<String>, windowStartMs: Double, windowEndMs: Double ->
+      withContext(Dispatchers.IO) {
+        executeGetEpgWindowBatch(channelIds, windowStartMs, windowEndMs) { ids, s, e -> ensureInitialized().cacheDb.getEpgWindowBatch(ids, s, e) }
+      }
+    }
+
     AsyncFunction("refreshEpg") { channelId: String ->
       withJioCodedErrors {
         val deps = ensureInitialized()
@@ -480,17 +544,4 @@ class JioTVModule : Module() {
       )
       true
     }
-
-  private fun serializeEpg(res: JioEpgResult): Map<String, Any> = mapOf(
-    "isStale" to res.isStale,
-    "programs" to res.programs.map { p ->
-      mapOf(
-        "title" to p.title,
-        "description" to p.description,
-        "category" to p.category,
-        "startEpochMs" to p.startEpochMs.toDouble(),
-        "endEpochMs" to p.endEpochMs.toDouble()
-      )
-    }
-  )
 }

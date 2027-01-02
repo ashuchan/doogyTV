@@ -1,6 +1,7 @@
 import { useJioTVStore } from "../jio-tv-store";
 import { useTVNavigationStore } from "../tv-navigation-store";
 import * as adapterMod from "@/services/jiotv-adapter";
+import { resetJioEpgLimiterForTest } from "@/services/jio-epg-limiter";
 
 jest.mock("@react-native-async-storage/async-storage", () => ({
   getItem: jest.fn().mockResolvedValue(null),
@@ -29,6 +30,7 @@ describe("useJioTVStore", () => {
     listChannels: jest.fn(),
     searchChannels: jest.fn(),
     getEpg: jest.fn(),
+    getEpgWindowBatch: jest.fn(),
     refreshEpg: jest.fn(),
     tuneChannel: jest.fn(),
     stopPlayback: jest.fn(),
@@ -41,6 +43,7 @@ describe("useJioTVStore", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetJioEpgLimiterForTest();
     jest.spyOn(adapterMod, "getJioTVAdapter").mockReturnValue(mockAdapter as any);
     useJioTVStore.setState({
       enabled: false,

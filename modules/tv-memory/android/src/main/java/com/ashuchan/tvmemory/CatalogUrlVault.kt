@@ -1,8 +1,11 @@
 package com.ashuchan.tvmemory
 
+import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.ashuchan.tvmemory.epg.EpgCodedException
+import com.ashuchan.tvmemory.epg.EpgErrorCode
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Arrays
@@ -15,6 +18,7 @@ import javax.crypto.spec.SecretKeySpec
 interface CatalogCryptoBackend {
   val keyAlias: String
   val isFallbackMemoryOnly: Boolean
+  fun ensurePersistentKeyAvailable(): Boolean
   fun encrypt(plaintext: ByteArray, aad: ByteArray): ByteArray
   fun decrypt(envelope: ByteArray, aad: ByteArray): ByteArray
 }
@@ -29,6 +33,15 @@ class AndroidKeystoreCatalogBackend(
 
   override val isFallbackMemoryOnly: Boolean
     get() = fallbackKey != null
+
+  override fun ensurePersistentKeyAvailable(): Boolean {
+    return try {
+      getOrCreateKey()
+      !isFallbackMemoryOnly
+    } catch (_: Throwable) {
+      false
+    }
+  }
 
   private fun getOrCreateKey(): SecretKey {
     fallbackKey?.let { return it }
@@ -113,10 +126,12 @@ class AndroidKeystoreCatalogBackend(
  */
 class InMemoryCatalogCryptoBackend(
   override val keyAlias: String = "in_memory_test_key",
-  seed: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+  seed: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) },
+  override val isFallbackMemoryOnly: Boolean = true
 ) : CatalogCryptoBackend {
   private val secretKey: SecretKey = SecretKeySpec(seed, "AES")
-  override val isFallbackMemoryOnly: Boolean = true
+
+  override fun ensurePersistentKeyAvailable(): Boolean = !isFallbackMemoryOnly
 
   override fun encrypt(plaintext: ByteArray, aad: ByteArray): ByteArray {
     val iv = ByteArray(CatalogUrlVault.IV_BYTES).also { SecureRandom().nextBytes(it) }
@@ -161,6 +176,8 @@ class CatalogUrlVault(
 
   val isMemoryOnly: Boolean
     get() = backend.isFallbackMemoryOnly
+
+  fun ensurePersistentKeyAvailable(): Boolean = backend.ensurePersistentKeyAvailable()
 
   fun encryptStreamUrl(streamUrl: String, channelId: String): ByteArray {
     if (streamUrl.isEmpty()) return ByteArray(0)
@@ -216,6 +233,64 @@ class CatalogUrlVault(
     }
   }
 
+  fun encryptEpgSourceUrl(url: String, sourceId: String, context: Context? = null): ByteArray {
+    if (isMemoryOnly) {
+      if (context != null) {
+        TvMemoryGovernor.recordSubsystemEvent(
+          context = context,
+          eventType = GovernorEventType.VAULT_FALLBACK,
+          source = GovernorEventSource.IPTV_EPG,
+          level = 0,
+          summary = "CatalogUrlVault is in memory-only fallback mode; persisting EPG source URL is forbidden"
+        )
+      }
+      throw EpgCodedException(
+        EpgErrorCode.EPG_VAULT_UNAVAILABLE,
+        "CatalogUrlVault is in memory-only fallback mode; persisting EPG source URL is forbidden"
+      )
+    }
+    if (url.isEmpty()) return ByteArray(0)
+    val aad = epgSourceUrlAad(sourceId)
+    val plainBytes = url.toByteArray(Charsets.UTF_8)
+    val encrypted = try {
+      backend.encrypt(plainBytes, aad)
+    } finally {
+      Arrays.fill(plainBytes, 0.toByte())
+    }
+    if (isMemoryOnly) {
+      if (context != null) {
+        TvMemoryGovernor.recordSubsystemEvent(
+          context = context,
+          eventType = GovernorEventType.VAULT_FALLBACK,
+          source = GovernorEventSource.IPTV_EPG,
+          level = 0,
+          summary = "CatalogUrlVault fell back to memory-only mode during encryption"
+        )
+      }
+      throw EpgCodedException(
+        EpgErrorCode.EPG_VAULT_UNAVAILABLE,
+        "CatalogUrlVault fell back to memory-only mode during encryption"
+      )
+    }
+    return encrypted
+  }
+
+  fun decryptEpgSourceUrl(blob: ByteArray?, sourceId: String): String? {
+    if (blob == null || blob.size < MIN_ENVELOPE_BYTES) return null
+    val aad = epgSourceUrlAad(sourceId)
+    return try {
+      val plainBytes = backend.decrypt(blob, aad)
+      try {
+        String(plainBytes, Charsets.UTF_8)
+      } finally {
+        Arrays.fill(plainBytes, 0.toByte())
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "Failed to decrypt EPG source URL for source $sourceId: ${t.message}")
+      null
+    }
+  }
+
   companion object {
     private const val TAG = "CatalogUrlVault"
     const val KEY_ALIAS = "doggytv_catalog_url_v1"
@@ -232,5 +307,34 @@ class CatalogUrlVault(
 
     fun playlistUrlAad(playlistId: String): ByteArray =
       "playlists|$playlistId|url".toByteArray(Charsets.UTF_8)
+
+    fun epgSourceUrlAad(sourceId: String): ByteArray =
+      "epg_sources|$sourceId|url".toByteArray(Charsets.UTF_8)
+
+    fun maskUrlForDisplay(rawUrl: String): String {
+      if (rawUrl.isBlank()) return ""
+      return try {
+        val uri = java.net.URI(rawUrl)
+        val scheme = uri.scheme?.lowercase() ?: return ""
+        if (scheme != "http" && scheme != "https") return ""
+        val host = uri.host ?: return ""
+        val portPart = if (uri.port != -1 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""
+        val rawPath = uri.rawPath ?: "/"
+        val truncatedPath = if (rawPath.length > 64) rawPath.substring(0, 64) + "..." else rawPath
+        val pathOut = if (truncatedPath.isEmpty()) "/" else truncatedPath
+        "$scheme://$host$portPart$pathOut"
+      } catch (_: Throwable) {
+        val qIdx = rawUrl.indexOf('?')
+        val hIdx = rawUrl.indexOf('#')
+        val cut = when {
+          qIdx != -1 && hIdx != -1 -> minOf(qIdx, hIdx)
+          qIdx != -1 -> qIdx
+          hIdx != -1 -> hIdx
+          else -> rawUrl.length
+        }
+        val truncated = rawUrl.substring(0, minOf(cut, 64))
+        if (truncated.length < rawUrl.length) "$truncated..." else truncated
+      }
+    }
   }
 }

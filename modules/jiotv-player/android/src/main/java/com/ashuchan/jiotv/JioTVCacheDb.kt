@@ -380,6 +380,115 @@ class JioTVCacheDb(
     return JioEpgResult(programs, isStale)
   }
 
+  /**
+   * Cache-only batched window read for `/guide`.
+   * Zero network calls, zero writes, forces `WITHOUT ROWID` PK range scan via
+   * `+end_epoch_ms` and `CAST(? AS INTEGER)`, and filters against [windowStartMs]
+   * (not `now`) so `-2h` shifts retain cached past programs.
+   */
+  fun getEpgWindowBatch(
+    channelIds: List<String>,
+    windowStartMs: Long,
+    windowEndMs: Long
+  ): Map<String, JioEpgResult> {
+    val sanitized = sanitizeEpgBatchChannelIds(channelIds)
+    if (sanitized.isEmpty() || windowStartMs < 0L || windowEndMs <= windowStartMs) {
+      return emptyMap()
+    }
+    val effectiveEndMs = if (windowStartMs > Long.MAX_VALUE - MAX_EPG_WINDOW_SPAN_MS) {
+      windowEndMs
+    } else {
+      minOf(windowEndMs, windowStartMs + MAX_EPG_WINDOW_SPAN_MS)
+    }
+    val lowerUtc = if (windowStartMs > MAX_PROGRAM_DURATION_MS) {
+      windowStartMs - MAX_PROGRAM_DURATION_MS
+    } else {
+      0L
+    }
+    val sqlDb = readableDatabase
+    if (!sqlDb.isOpen) return emptyMap()
+
+    val placeholders = sanitized.joinToString(",") { "?" }
+    val idArgs = sanitized.toTypedArray()
+    val now = clockMs()
+
+    val expiresByChannel = HashMap<String, Long>(sanitized.size)
+    sqlDb.rawQuery(
+      "SELECT channel_id, expires_at_epoch_ms FROM epg_fetch_state WHERE channel_id IN ($placeholders)",
+      idArgs
+    ).use { c ->
+      while (c.moveToNext()) {
+        expiresByChannel[c.getString(0)] = c.getLong(1)
+      }
+    }
+
+    val programsByChannel = HashMap<String, ArrayList<JioEpgProgram>>(sanitized.size)
+    val completedIds = HashSet<String>(sanitized.size)
+    var prevId: String? = null
+    var totalRows = 0
+    var hitTotalCap = false
+
+    val queryArgs = idArgs + arrayOf(
+      lowerUtc.toString(),
+      effectiveEndMs.toString(),
+      windowStartMs.toString()
+    )
+    sqlDb.rawQuery(
+      """
+      SELECT channel_id, start_epoch_ms, end_epoch_ms, title, description, category
+      FROM epg_programs
+      WHERE channel_id IN ($placeholders)
+        AND start_epoch_ms >= CAST(? AS INTEGER)
+        AND start_epoch_ms < CAST(? AS INTEGER)
+        AND +end_epoch_ms > CAST(? AS INTEGER)
+      ORDER BY channel_id ASC, start_epoch_ms ASC
+      """.trimIndent(),
+      queryArgs
+    ).use { c ->
+      while (c.moveToNext()) {
+        val chId = c.getString(0)
+        if (chId != prevId) {
+          val finishedPrev = prevId
+          if (finishedPrev != null) {
+            completedIds.add(finishedPrev)
+          }
+          prevId = chId
+        }
+        if (totalRows >= MAX_TOTAL_BATCH_ROWS) {
+          hitTotalCap = true
+          break
+        }
+        val list = programsByChannel.getOrPut(chId) { ArrayList() }
+        if (list.size < MAX_PROGRAMS_PER_CHANNEL_WINDOW) {
+          list.add(
+            JioEpgProgram(
+              channelId = chId,
+              startEpochMs = c.getLong(1),
+              endEpochMs = c.getLong(2),
+              title = c.getString(3).orEmpty().take(MAX_BATCH_TITLE_LEN),
+              description = c.getString(4).orEmpty().take(MAX_BATCH_DESCRIPTION_LEN),
+              category = c.getString(5).orEmpty().take(MAX_BATCH_CATEGORY_LEN)
+            )
+          )
+          totalRows += 1
+        }
+      }
+    }
+    val finalPrev = prevId
+    if (!hitTotalCap && finalPrev != null) {
+      completedIds.add(finalPrev)
+    }
+
+    val result = LinkedHashMap<String, JioEpgResult>(sanitized.size)
+    for (id in sanitized) {
+      val expiresAt = expiresByChannel[id] ?: 0L
+      val truncated = hitTotalCap && id !in completedIds
+      val isStale = truncated || expiresAt <= 0L || now >= expiresAt
+      result[id] = JioEpgResult(programsByChannel[id] ?: emptyList(), isStale)
+    }
+    return result
+  }
+
   fun pruneAndEnforceSizeCap(hardCapBytes: Long = HARD_CAP_BYTES): Int {
     val db = writableDatabase
     val now = clockMs()
@@ -403,6 +512,16 @@ class JioTVCacheDb(
     const val DEFAULT_SEARCH_LIMIT = 50
     const val MAX_SEARCH_LIMIT = 50
     const val MAX_CATALOG_PAGE = 1500
+    const val MAX_EPG_BATCH_CHANNELS = 120
+    const val MAX_EPG_WINDOW_SPAN_MS = 24L * 3_600_000L
+    const val MAX_PROGRAM_DURATION_MS = 24L * 3_600_000L
+    const val MAX_PROGRAMS_PER_CHANNEL_WINDOW = 48
+    const val MAX_TOTAL_BATCH_ROWS = 2_400
+    const val MAX_CHANNEL_ID_LEN = 64
+    const val MAX_SAFE_EPOCH_MS = 9_007_199_254_740_991.0
+    const val MAX_BATCH_TITLE_LEN = 120
+    const val MAX_BATCH_CATEGORY_LEN = 48
+    const val MAX_BATCH_DESCRIPTION_LEN = 200
     const val PAST_RETENTION_MS = 2L * 3_600_000L
     const val STANDARD_LOOKAHEAD_MS = 48L * 3_600_000L
     const val LOW_RAM_LOOKAHEAD_MS = 24L * 3_600_000L
@@ -412,6 +531,17 @@ class JioTVCacheDb(
     const val DEFAULT_EPG_TTL_MS = 6L * 3_600_000L
     const val MAX_EPG_TTL_MS = 12L * 3_600_000L
     const val HARD_CAP_BYTES = 25L * 1024L * 1024L
+
+    internal fun sanitizeEpgBatchChannelIds(channelIds: List<String>): List<String> {
+      val seen = LinkedHashSet<String>()
+      for (raw in channelIds) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_CHANNEL_ID_LEN) continue
+        seen.add(trimmed)
+        if (seen.size >= MAX_EPG_BATCH_CHANNELS) break
+      }
+      return ArrayList(seen)
+    }
 
     fun escapeLike(input: String): String =
       input.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
