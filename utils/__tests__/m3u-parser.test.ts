@@ -6,6 +6,8 @@ import {
   isSafeHttpUrl,
   isPrivateOrLoopbackHost,
   canUseCorsProxy,
+  extractM3uHeaderMeta,
+  parseShiftToMinutes,
   DEFAULT_MAX_CHANNELS,
 } from "../m3u-parser";
 
@@ -270,5 +272,54 @@ http://example.com/ok.m3u8`;
     // Ensure all 3 IDs are unique
     const uniqueIds = new Set(channels.map((c) => c.id));
     expect(uniqueIds.size).toBe(3);
+  });
+
+  it("extracts EPG URLs and header shift from #EXTM3U header", () => {
+    const content = `#EXTM3U x-tvg-url="https://epg1.example.com/guide.xml, https://epg2.example.com/guide.xml.gz" tvg-shift="2.5"
+#EXTINF:-1,Channel 1
+https://example.com/ch1.m3u8`;
+
+    const meta = extractM3uHeaderMeta(content);
+    expect(meta.epgUrls).toEqual([
+      "https://epg1.example.com/guide.xml",
+      "https://epg2.example.com/guide.xml.gz",
+    ]);
+    expect(meta.headerShiftMin).toBe(150); // 2.5 hours = 150 min
+  });
+
+  it("caps header EPG URLs at 3 and filters unsafe URLs", () => {
+    const content = `#EXTM3U url-tvg="https://epg1.com/g.xml, http://127.0.0.1/bad.xml, https://epg2.com/g.xml, https://epg3.com/g.xml, https://epg4.com/g.xml"
+#EXTINF:-1,Channel 1
+https://example.com/ch1.m3u8`;
+
+    const meta = extractM3uHeaderMeta(content);
+    expect(meta.epgUrls).toEqual([
+      "https://epg1.com/g.xml",
+      "https://epg2.com/g.xml",
+      "https://epg3.com/g.xml",
+    ]);
+  });
+
+  it("propagates header tvg-shift and respects channel tvg-shift override", () => {
+    const content = `#EXTM3U tvg-shift="1"
+#EXTINF:-1 tvg-shift="-2",Channel One
+https://example.com/ch1.m3u8
+#EXTINF:-1,Channel Two
+https://example.com/ch2.m3u8`;
+
+    const channels = parseM3u(content);
+    expect(channels).toHaveLength(2);
+    expect(channels[0].tvgShiftMin).toBe(-120);
+    expect(channels[1].tvgShiftMin).toBe(60);
+  });
+
+  it("parses shift to minutes with clamping", () => {
+    expect(parseShiftToMinutes(null)).toBeNull();
+    expect(parseShiftToMinutes("")).toBeNull();
+    expect(parseShiftToMinutes("xyz")).toBeNull();
+    expect(parseShiftToMinutes("2")).toBe(120);
+    expect(parseShiftToMinutes("-1.5")).toBe(-90);
+    expect(parseShiftToMinutes("24")).toBe(720); // Clamped to 12h (720 min)
+    expect(parseShiftToMinutes("-24")).toBe(-720);
   });
 });

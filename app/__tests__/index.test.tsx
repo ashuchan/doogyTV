@@ -12,9 +12,11 @@ jest.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
 }));
 
+const mockPush = jest.fn();
+
 jest.mock("expo-router", () => ({
   useRouter: () => ({
-    push: jest.fn(),
+    push: mockPush,
     replace: jest.fn(),
   }),
 }));
@@ -437,5 +439,89 @@ describe("HomeScreen integration tests", () => {
     expect(getCategoryShelves()).toEqual(["Art", "Cartoons"]);
     fireEvent.press(getByTestId("genre-pill-Art"));
     expect(getCategoryShelves()).toEqual(["Art"]);
+  });
+
+  it("opens /guide on KEYCODE_GUIDE and respects EXPO_PUBLIC_IPTV_EPG_ENABLED=false", () => {
+    const { DeviceEventEmitter } = require("react-native");
+    jest.replaceProperty(Platform, "OS", "android");
+    useTVNavigationStore.setState({ activeZone: "content", focusScopeStack: [] });
+    mockPush.mockClear();
+    render(<HomeScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+    });
+    expect(mockPush).toHaveBeenCalledWith("/guide");
+
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    mockPush.mockClear();
+    try {
+      render(<HomeScreen />);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(mockPush).not.toHaveBeenCalledWith("/guide");
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+    }
+  });
+
+  it("displays cached Hero NOW subtitle with zero cold-boot EPG fetch and clears on boundary expiry", () => {
+    jest.useFakeTimers();
+    const { useEpgStore } = require("@/store/epg-store");
+    const { epgService } = require("@/services/epg-service");
+    const getNowNextSpy = jest.spyOn(epgService, "getNowNext");
+    const nowMs = Date.now();
+
+    usePlaylistStore.setState({
+      loading: false,
+      error: null,
+      playlists: [
+        {
+          id: "p-hero",
+          name: "Hero PL",
+          url: "http://example.com/h.m3u",
+          lastUpdated: nowMs,
+          channels: [{ id: "hero-ch", name: "Hero TV", url: "http://example.com/h.m3u8", category: "News" }],
+        },
+      ],
+    });
+    useRecentlyWatchedStore.setState({ recentlyWatched: [] });
+
+    useEpgStore.setState({
+      nowNextByChannel: {
+        "hero-ch": {
+          channelId: "hero-ch",
+          source: "iptv",
+          now: {
+            channelId: "hero-ch",
+            title: "Morning Headlines",
+            startEpochMs: nowMs - 60_000,
+            endEpochMs: nowMs + 5_000,
+          },
+          next: null,
+          matchTier: 0,
+          effectiveShiftMin: 0,
+          updatedAtMs: nowMs,
+        },
+      },
+    });
+
+    try {
+      const { getByTestId, queryByTestId } = render(<HomeScreen />);
+      expect(getByTestId("home-hero-epg-now").props.children).toContain("NOW: Morning Headlines");
+      expect(getNowNextSpy).not.toHaveBeenCalled();
+
+      // Advance past endEpochMs + 1000ms boundary timer -> NOW subtitle disappears automatically
+      act(() => {
+        jest.advanceTimersByTime(6_500);
+      });
+      expect(queryByTestId("home-hero-epg-now")).toBeNull();
+    } finally {
+      useEpgStore.getState().clearCache();
+      getNowNextSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

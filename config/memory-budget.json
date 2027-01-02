@@ -83,6 +83,24 @@
         "epgRetentionHours": 48
       }
     },
+    "iptvEpgSqlite": {
+      "lowRam": {
+        "maxMb": 12,
+        "retentionPastHours": 2,
+        "retentionFutureHours": 24,
+        "maxCompressedMb": 12,
+        "maxDecompressedMb": 64,
+        "maxProgramsPerSync": 25000
+      },
+      "standard": {
+        "maxMb": 24,
+        "retentionPastHours": 4,
+        "retentionFutureHours": 48,
+        "maxCompressedMb": 24,
+        "maxDecompressedMb": 128,
+        "maxProgramsPerSync": 60000
+      }
+    },
     "asyncStorage": {
       "lowRam": {
         "maxKb": 512,

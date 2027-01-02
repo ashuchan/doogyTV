@@ -13,7 +13,14 @@ data class ParsedChannel(
   val streamUrl: String,
   val tvgId: String?,
   val channelNumber: Int?,
-  val sortOrder: Int
+  val sortOrder: Int,
+  val tvgName: String? = null,
+  val tvgShiftMin: Int = 0
+)
+
+data class ParsedM3uHeader(
+  val epgUrls: List<String> = emptyList(),
+  val defaultShiftMin: Int = 0
 )
 
 /**
@@ -27,6 +34,12 @@ object M3uStreamParser {
   const val DEFAULT_BATCH_SIZE = 500
 
   private val ATTR_REGEX = Regex("""([a-zA-Z0-9-]+)="([^"]*)"""")
+
+  fun parseShiftToMinutes(raw: String?): Int {
+    if (raw.isNullOrBlank()) return 0
+    val hours = raw.trim().toFloatOrNull() ?: return 0
+    return Math.round(hours * 60f).coerceIn(-720, 720)
+  }
 
   fun isSafeHttpUrl(rawUrl: String): Boolean {
     val len = rawUrl.length
@@ -119,6 +132,14 @@ object M3uStreamParser {
     maxChannels: Int = DEFAULT_MAX_CHANNELS,
     batchSize: Int = DEFAULT_BATCH_SIZE,
     onBatch: ((List<ParsedChannel>, Boolean) -> Unit)? = null
+  ): List<ParsedChannel> = parseStream(reader, maxChannels, batchSize, null, onBatch)
+
+  fun parseStream(
+    reader: Reader,
+    maxChannels: Int = DEFAULT_MAX_CHANNELS,
+    batchSize: Int = DEFAULT_BATCH_SIZE,
+    onHeader: ((ParsedM3uHeader) -> Unit)? = null,
+    onBatch: ((List<ParsedChannel>, Boolean) -> Unit)? = null
   ): List<ParsedChannel> {
     val bufferedReader = if (reader is BufferedReader) reader else BufferedReader(reader, 32768)
     val seenKeyCounts = HashMap<String, Int>(4096)
@@ -130,7 +151,11 @@ object M3uStreamParser {
     var currentLogo: String? = null
     var currentTvgId: String? = null
     var currentChannelNumber: Int? = null
+    var currentTvgName: String? = null
+    var currentTvgShift: Int? = null
     var sortOrder = 0
+
+    var headerShiftMin = 0
 
     var line = bufferedReader.readLine()
     // First non-empty line must contain #EXTM3U
@@ -140,6 +165,27 @@ object M3uStreamParser {
       if (trimmed.isNotEmpty()) {
         if (trimmed.contains("#EXTM3U", ignoreCase = true)) {
           foundHeader = true
+          val epgUrls = mutableListOf<String>()
+          for (match in ATTR_REGEX.findAll(trimmed)) {
+            val key = match.groupValues[1].lowercase()
+            val value = match.groupValues[2]
+            when (key) {
+              "x-tvg-url", "url-tvg" -> {
+                val urls = value.split(',', ';', ' ')
+                  .map { it.trim() }
+                  .filter { it.isNotEmpty() && isSafeHttpUrl(it) }
+                for (u in urls) {
+                  if (epgUrls.size < 3 && !epgUrls.contains(u)) {
+                    epgUrls.add(u)
+                  }
+                }
+              }
+              "tvg-shift" -> {
+                headerShiftMin = parseShiftToMinutes(value)
+              }
+            }
+          }
+          onHeader?.invoke(ParsedM3uHeader(epgUrls, headerShiftMin))
         }
         break
       }
@@ -159,6 +205,8 @@ object M3uStreamParser {
         currentLogo = parsed.logo
         currentTvgId = parsed.tvgId
         currentChannelNumber = parsed.channelNumber
+        currentTvgName = parsed.tvgName
+        currentTvgShift = parsed.tvgShiftMin
       } else if (trimmed.startsWith("#EXTGRP:", ignoreCase = true)) {
         val grp = trimmed.substring(8).trim()
         if (grp.isNotEmpty()) {
@@ -179,6 +227,7 @@ object M3uStreamParser {
             .joinToString(";")
             .ifEmpty { "general" }
 
+          val effectiveShift = currentTvgShift ?: headerShiftMin
           val channel = ParsedChannel(
             id = channelId,
             name = name,
@@ -189,7 +238,9 @@ object M3uStreamParser {
             streamUrl = streamUrl,
             tvgId = currentTvgId,
             channelNumber = currentChannelNumber,
-            sortOrder = sortOrder
+            sortOrder = sortOrder,
+            tvgName = currentTvgName,
+            tvgShiftMin = effectiveShift
           )
 
           sortOrder++
@@ -208,6 +259,8 @@ object M3uStreamParser {
         currentLogo = null
         currentTvgId = null
         currentChannelNumber = null
+        currentTvgName = null
+        currentTvgShift = null
       }
       line = bufferedReader.readLine()
     }
@@ -224,7 +277,9 @@ object M3uStreamParser {
     val group: String,
     val logo: String?,
     val tvgId: String?,
-    val channelNumber: Int?
+    val channelNumber: Int?,
+    val tvgName: String?,
+    val tvgShiftMin: Int?
   )
 
   private fun parseExtInf(line: String): ExtInfResult {
@@ -233,6 +288,8 @@ object M3uStreamParser {
     var logo: String? = null
     var tvgId: String? = null
     var channelNumber: Int? = null
+    var tvgName: String? = null
+    var tvgShiftMin: Int? = null
 
     val commaIndex = line.lastIndexOf(',')
     if (commaIndex != -1) {
@@ -256,9 +313,11 @@ object M3uStreamParser {
         }
         "tvg-id" -> tvgId = value.trim().takeIf { it.isNotEmpty() }
         "tvg-chno", "channel-number" -> channelNumber = value.trim().toIntOrNull()
+        "tvg-name" -> tvgName = value.trim().takeIf { it.isNotEmpty() }
+        "tvg-shift" -> tvgShiftMin = parseShiftToMinutes(value)
       }
     }
 
-    return ExtInfResult(name, group, logo, tvgId, channelNumber)
+    return ExtInfResult(name, group, logo, tvgId, channelNumber, tvgName, tvgShiftMin)
   }
 }

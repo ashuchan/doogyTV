@@ -8,6 +8,7 @@ export interface Channel {
   tvgId?: string;
   tvgName?: string;
   tvgLogo?: string;
+  tvgShiftMin?: number;
   isLive?: boolean;
   source?: "iptv" | "jiotv";
   channelNumber?: number;

@@ -185,4 +185,135 @@ class JioTVCacheDbTest {
     assertTrue(deleted >= 1)
     assertEquals(0, db.getEpgForChannel("173").programs.size)
   }
+
+  @Test
+  fun getEpgWindowBatch_handlesSanitizationPastRetentionFreshEmptyAndCaps() {
+    val now = clock.get()
+    val hour = 3_600_000L
+
+    // Channel "100": past program ending 1h ago (inside 2h retention) + live program
+    db.upsertEpgPrograms(
+      "100",
+      listOf(
+        JioEpgProgram("100", now - 2 * hour, now - hour, "Past Show".repeat(20), "D".repeat(250), "C".repeat(80)),
+        JioEpgProgram("100", now - 1_800_000L, now + 1_800_000L, "Live Show", "Live desc", "News")
+      ),
+      serverMaxAgeSec = 7_200L
+    )
+    // Channel "200": fresh fetch state, zero programs in shifted window
+    db.upsertEpgPrograms("200", emptyList(), serverMaxAgeSec = 7_200L)
+    // Channel "300": expired fetch state with program inside window (stale-while-revalidate)
+    db.upsertEpgPrograms(
+      "300",
+      listOf(JioEpgProgram("300", now + 2 * hour, now + 3 * hour, "Later Show")),
+      serverMaxAgeSec = 3_600L
+    )
+    // Channel "400": > 48 programs to verify per-channel cap
+    val dense = (0 until 55).map { idx ->
+      JioEpgProgram("400", now + idx * 60_000L, now + (idx + 1) * 60_000L, "Show $idx")
+    }
+    db.upsertEpgPrograms("400", dense, serverMaxAgeSec = 7_200L)
+
+    // Empty and invalid window checks
+    assertTrue(db.getEpgWindowBatch(emptyList(), now, now + hour).isEmpty())
+    assertTrue(db.getEpgWindowBatch(listOf("  ", "x".repeat(65)), now, now + hour).isEmpty())
+    assertTrue(db.getEpgWindowBatch(listOf("100"), -1L, now).isEmpty())
+    assertTrue(db.getEpgWindowBatch(listOf("100"), now, now).isEmpty())
+
+    // -2h shift must retain "Past Show" even though end_epoch_ms < now
+    val batch = db.getEpgWindowBatch(
+      listOf(" 100 ", "100", "200", "400", "missing", "   "),
+      now - 2 * hour,
+      now + 3 * hour
+    )
+    assertEquals(listOf("100", "200", "400", "missing"), batch.keys.toList())
+    val ch100 = batch.getValue("100")
+    assertFalse(ch100.isStale)
+    assertEquals(2, ch100.programs.size)
+    assertEquals(JioTVCacheDb.MAX_BATCH_TITLE_LEN, ch100.programs[0].title.length)
+    assertEquals(JioTVCacheDb.MAX_BATCH_DESCRIPTION_LEN, ch100.programs[0].description.length)
+    assertEquals(JioTVCacheDb.MAX_BATCH_CATEGORY_LEN, ch100.programs[0].category.length)
+    assertEquals("Live Show", ch100.programs[1].title)
+
+    val ch200 = batch.getValue("200")
+    assertFalse(ch200.isStale)
+    assertTrue(ch200.programs.isEmpty())
+
+    val ch400 = batch.getValue("400")
+    assertFalse(ch400.isStale)
+    assertEquals(JioTVCacheDb.MAX_PROGRAMS_PER_CHANNEL_WINDOW, ch400.programs.size)
+
+    val missing = batch.getValue("missing")
+    assertTrue(missing.isStale)
+    assertTrue(missing.programs.isEmpty())
+
+    // Advance 90m: "300" expires (stale = true) while still returning its cached program
+    clock.addAndGet(90 * 60_000L)
+    val staleBatch = db.getEpgWindowBatch(listOf("300"), now, now + 4 * hour)
+    assertTrue(staleBatch.getValue("300").isStale)
+    assertEquals(1, staleBatch.getValue("300").programs.size)
+
+    // Verify sanitizeEpgBatchChannelIds enforces <= 120 unique IDs preserving order
+    val over = (1..150).map { "ch-$it" }
+    val sanitized = JioTVCacheDb.sanitizeEpgBatchChannelIds(over)
+    assertEquals(JioTVCacheDb.MAX_EPG_BATCH_CHANNELS, sanitized.size)
+    assertEquals("ch-1", sanitized.first())
+    assertEquals("ch-120", sanitized.last())
+  }
+
+  @Test
+  fun getEpgWindowBatch_marksTruncatedAndUnvisitedChannelsStaleAtTotalCap() {
+    val now = clock.get()
+    val hour = 3_600_000L
+    // Insert 52 channels x 48 programs = 2496 rows (> 2400 MAX_TOTAL_BATCH_ROWS)
+    val ids = (1..52).map { String.format("c%02d", it) }
+    for (id in ids) {
+      val progs = (0 until 48).map { idx ->
+        JioEpgProgram(id, now + idx * 60_000L, now + (idx + 1) * 60_000L, "$id-$idx")
+      }
+      db.upsertEpgPrograms(id, progs, serverMaxAgeSec = 7_200L)
+    }
+
+    val batch = db.getEpgWindowBatch(ids, now, now + 2 * hour)
+    assertEquals(52, batch.size)
+    // c01..c50 fit in 50 * 48 = 2400; c51 hits cap break; c52 is unvisited -> both stale.
+    assertFalse(batch.getValue("c01").isStale)
+    assertTrue(batch.getValue("c51").isStale)
+    assertTrue(batch.getValue("c52").isStale)
+    assertEquals(0, batch.getValue("c52").programs.size)
+  }
+
+  @Test
+  fun getEpgWindowBatch_queryPlanUsesPrimaryKeyWithoutFullTableScan() {
+    val now = clock.get()
+    val planLines = ArrayList<String>()
+    db.readableDatabase.rawQuery(
+      """
+      EXPLAIN QUERY PLAN
+      SELECT channel_id, start_epoch_ms, end_epoch_ms, title, description, category
+      FROM epg_programs
+      WHERE channel_id IN (?, ?)
+        AND start_epoch_ms >= CAST(? AS INTEGER)
+        AND start_epoch_ms < CAST(? AS INTEGER)
+        AND +end_epoch_ms > CAST(? AS INTEGER)
+      ORDER BY channel_id ASC, start_epoch_ms ASC
+      """.trimIndent(),
+      arrayOf("100", "200", (now - 86_400_000L).toString(), (now + 9_000_000L).toString(), now.toString())
+    ).use { c ->
+      while (c.moveToNext()) {
+        planLines.add(c.getString(3))
+      }
+    }
+    val joined = planLines.joinToString(" | ")
+    assertTrue("Expected PRIMARY KEY search, got: $joined", joined.contains("PRIMARY KEY"))
+    assertFalse("Unexpected SCAN TABLE in plan: $joined", joined.contains("SCAN TABLE epg_programs"))
+  }
+
+  @Test
+  fun getEpgWindowBatch_handlesOverflowWindowSpanSafely() {
+    val start = Long.MAX_VALUE - 1_000L
+    val res = db.getEpgWindowBatch(listOf("100"), start, Long.MAX_VALUE)
+    assertTrue(res.containsKey("100"))
+    assertTrue(res.getValue("100").isStale)
+  }
 }

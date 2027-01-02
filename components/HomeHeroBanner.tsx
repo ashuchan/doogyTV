@@ -17,6 +17,8 @@ export interface HomeHeroBannerProps {
   isTV: boolean;
   isLarge: boolean;
   focusedActionCol?: number;
+  epgNowTitle?: string | null;
+  epgNowWindow?: string | null;
   onWatch: () => void;
   onToggleFavorite: () => void;
   onOpenGroups: () => void;
@@ -31,6 +33,8 @@ function HomeHeroBannerInner({
   isTV,
   isLarge,
   focusedActionCol,
+  epgNowTitle,
+  epgNowWindow,
   onWatch,
   onToggleFavorite,
   onOpenGroups,
@@ -245,14 +249,17 @@ function HomeHeroBannerInner({
         </Text>
 
         <Text
+          testID={epgNowTitle ? "home-hero-epg-now" : undefined}
           style={[styles.heroSubtitle, { color: colors.textSecondary }]}
           numberOfLines={1}
         >
-          {isTV
-            ? isHeroRowFocused
-              ? "OK Select • ◀ Sidebar • ▼ Browse Channels"
-              : "OK Watch • Menu Options • ◀ Sidebar"
-            : "Live broadcast ready to stream"}
+          {epgNowTitle
+            ? `NOW: ${epgNowTitle}${epgNowWindow ? ` • ${epgNowWindow}` : ""}`
+            : isTV
+              ? isHeroRowFocused
+                ? "OK Select • ◀ Sidebar • ▼ Browse Channels"
+                : "OK Watch • Menu Options • ◀ Sidebar"
+              : "Live broadcast ready to stream"}
         </Text>
 
         <View style={styles.actionsRow}>

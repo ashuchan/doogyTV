@@ -1,10 +1,14 @@
 import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { usePlaylistStore } from "@/store/playlist-store";
+import { useTVNavigationStore } from "@/store/tv-navigation-store";
+import { tvMemory } from "@/modules/tv-memory";
 
 // Keys for storing update settings
 const LAST_UPDATE_CHECK_KEY = "last_update_check";
 const UPDATE_INTERVAL_KEY = "update_interval";
+export const LAST_EPG_UPDATE_CHECK_KEY = "last_epg_update_check";
+export const DEFAULT_EPG_UPDATE_INTERVAL_HOURS = 4;
 
 // Default update interval in minutes (6 hours)
 export const DEFAULT_UPDATE_INTERVAL = 360;
@@ -41,6 +45,7 @@ export async function setupBackgroundFetch(): Promise<() => void> {
 
   // Check if we need to update on app start
   await checkForUpdatesIfNeeded();
+  await checkEpgUpdatesIfNeeded();
 
   // Bail out if stopped or superseded while awaiting the initial check
   if (generation !== setupGeneration) {
@@ -51,6 +56,7 @@ export async function setupBackgroundFetch(): Promise<() => void> {
   // This is a simplified version since we can't use actual background fetch in Expo without ejecting
   pollIntervalId = setInterval(async () => {
     await checkForUpdatesIfNeeded();
+    await checkEpgUpdatesIfNeeded();
   }, 15 * 60 * 1000); // Check every 15 minutes if an update is needed
 
   return stopBackgroundFetch;
@@ -133,5 +139,55 @@ export async function setUpdateInterval(minutes: number): Promise<void> {
     await AsyncStorage.setItem(UPDATE_INTERVAL_KEY, minutes.toString());
   } catch (error) {
     console.error("Error setting update interval:", error);
+  }
+}
+
+export async function checkEpgUpdatesIfNeeded(): Promise<boolean> {
+  if (Platform.OS === "web") {
+    return false;
+  }
+  if ((process.env as Record<string, string | undefined>)["EXPO_PUBLIC_IPTV_EPG_ENABLED"] === "false") {
+    return false;
+  }
+
+  try {
+    const playlistState = usePlaylistStore.getState();
+    if (!playlistState.diskCacheHydrated || usePlaylistStore.persist?.hasHydrated?.() === false) {
+      return false;
+    }
+
+    const navState = useTVNavigationStore.getState();
+    if (navState.focusScopeStack && navState.focusScopeStack.includes("intro-splash")) {
+      return false;
+    }
+
+    const epgMode = await tvMemory.epgGetMode();
+    if (epgMode !== "auto") {
+      return false;
+    }
+
+    if (tvMemory.epgIsPlaybackPreempted()) {
+      return false;
+    }
+
+    const pressureTier = await tvMemory.getPressureTier();
+    if (pressureTier !== "normal") {
+      return false;
+    }
+
+    const lastCheckStr = await AsyncStorage.getItem(LAST_EPG_UPDATE_CHECK_KEY);
+    const lastCheck = lastCheckStr ? parseInt(lastCheckStr, 10) : 0;
+    const now = Date.now();
+    const hoursSince = (now - lastCheck) / (1000 * 60 * 60);
+    if (hoursSince < DEFAULT_EPG_UPDATE_INTERVAL_HOURS) {
+      return false;
+    }
+
+    await tvMemory.epgSyncAll(false);
+    await AsyncStorage.setItem(LAST_EPG_UPDATE_CHECK_KEY, now.toString());
+    return true;
+  } catch (error) {
+    console.error("[BackgroundFetch] checkEpgUpdatesIfNeeded error:", error);
+    return false;
   }
 }

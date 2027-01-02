@@ -19,6 +19,14 @@ import type {
   TvMemoryDiagnostics,
   TvMemoryEventLog,
   TvMemoryStatus,
+  EpgChannelOverrideItem,
+  EpgNowNextItem,
+  EpgProgramItem,
+  EpgProgramSearchItem,
+  EpgSourceChannelItem,
+  EpgSyncStatusResult,
+  EpgSourceItem,
+  EpgUrlValidationResult,
 } from "./types";
 
 export * from "./types";
@@ -49,6 +57,8 @@ interface WebStoredChannel {
   logoUrl?: string | null;
   streamUrl: string;
   tvgId?: string | null;
+  tvgName?: string | null;
+  tvgShiftMin?: number;
   channelNumber?: number | null;
   sortOrder: number;
 }
@@ -59,6 +69,9 @@ export class WebCatalogState {
   favorites = new Map<string, CatalogFavoriteItem>();
   recentlyWatched: CatalogRecentlyWatchedItem[] = []; // capped to 10
   customGroups = new Map<string, CatalogCustomGroup>();
+  epgSources = new Map<string, EpgSourceItem>();
+  epgOverrides = new Map<string, EpgChannelOverrideItem>();
+  epgMode: string = "auto";
   governorMode: GovernorMode = "enforce";
   events: TvMemoryEventLog[] = [];
 }
@@ -88,6 +101,7 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         glideDiskCache: budgetConfig.subsystems.glideDiskCache[tier],
         iptvSqliteCatalog: budgetConfig.subsystems.iptvSqliteCatalog[tier],
         jiotvSqliteCatalog: budgetConfig.subsystems.jiotvSqliteCatalog[tier],
+        iptvEpgSqlite: budgetConfig.subsystems.iptvEpgSqlite[tier],
         asyncStorage: budgetConfig.subsystems.asyncStorage[tier],
         tokenCoordinator: budgetConfig.subsystems.tokenCoordinator[tier],
         jioTvMedia3Buffer: budgetConfig.subsystems.jioTvMedia3Buffer[tier],
@@ -154,7 +168,25 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
       let currentName: string | null = null;
       let currentGroup = "General";
       let currentLogo: string | null = null;
+      let currentTvgId: string | null = null;
+      let currentTvgName: string | null = null;
+      let currentTvgShift: number | null = null;
+      let headerShiftMin = 0;
       let sortOrder = 0;
+
+      for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (trimmed.startsWith("#EXTM3U")) {
+          const headerShiftMatch = /tvg-shift="?([+-]?\d+(?:\.\d+)?)"?/i.exec(trimmed);
+          if (headerShiftMatch) {
+            const hours = parseFloat(headerShiftMatch[1]);
+            if (!Number.isNaN(hours)) {
+              headerShiftMin = Math.max(-720, Math.min(720, Math.round(hours * 60)));
+            }
+          }
+          break;
+        }
+      }
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -167,6 +199,17 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
           if (logoMatch) currentLogo = logoMatch[1];
           const grpMatch = /group-title="([^"]*)"/i.exec(line);
           if (grpMatch) currentGroup = grpMatch[1].trim() || "General";
+          const tvgIdMatch = /tvg-id="([^"]*)"/i.exec(line);
+          if (tvgIdMatch) currentTvgId = tvgIdMatch[1].trim() || null;
+          const tvgNameMatch = /tvg-name="([^"]*)"/i.exec(line);
+          if (tvgNameMatch) currentTvgName = tvgNameMatch[1].trim() || null;
+          const tvgShiftMatch = /tvg-shift="?([+-]?\d+(?:\.\d+)?)"?/i.exec(line);
+          if (tvgShiftMatch) {
+            const h = parseFloat(tvgShiftMatch[1]);
+            if (!Number.isNaN(h)) {
+              currentTvgShift = Math.max(-720, Math.min(720, Math.round(h * 60)));
+            }
+          }
         } else if (line.startsWith("#EXTGRP:")) {
           currentGroup = line.substring(8).trim() || "General";
         } else if (!line.startsWith("#") && line.length > 0 && currentName) {
@@ -183,7 +226,9 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
             categoriesNorm: cats.join(";"),
             logoUrl: currentLogo,
             streamUrl,
-            tvgId: null,
+            tvgId: currentTvgId,
+            tvgName: currentTvgName,
+            tvgShiftMin: currentTvgShift ?? headerShiftMin,
             channelNumber: null,
             sortOrder,
           });
@@ -191,6 +236,9 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
           currentName = null;
           currentGroup = "General";
           currentLogo = null;
+          currentTvgId = null;
+          currentTvgName = null;
+          currentTvgShift = null;
         }
       }
 
@@ -285,6 +333,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         categories: c.categories,
         logoUrl: c.logoUrl,
         tvgId: c.tvgId,
+        tvgName: c.tvgName ?? null,
+        tvgShiftMin: c.tvgShiftMin ?? 0,
         channelNumber: c.channelNumber,
         sortOrder: c.sortOrder,
       }));
@@ -309,6 +359,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
             categories: found.categories,
             logoUrl: found.logoUrl,
             tvgId: found.tvgId,
+            tvgName: found.tvgName ?? null,
+            tvgShiftMin: found.tvgShiftMin ?? 0,
             channelNumber: found.channelNumber,
             sortOrder: found.sortOrder,
           };
@@ -331,6 +383,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
               categories: c.categories,
               logoUrl: c.logoUrl,
               tvgId: c.tvgId,
+              tvgName: c.tvgName ?? null,
+              tvgShiftMin: c.tvgShiftMin ?? 0,
               channelNumber: c.channelNumber,
               sortOrder: c.sortOrder,
             });
@@ -375,6 +429,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         let score = 0;
         for (const token of tokens) {
           if (c.nameNorm.includes(token)) score += 10;
+          if (c.tvgName && c.tvgName.toLowerCase().includes(token)) score += 8;
+          if (c.tvgId && c.tvgId.toLowerCase().includes(token)) score += 5;
           if (c.groupTitle.toLowerCase().includes(token)) score += 2;
           if (c.categoriesNorm.includes(token)) score += 1;
         }
@@ -395,6 +451,8 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         categories: m.channel.categories,
         logoUrl: m.channel.logoUrl,
         tvgId: m.channel.tvgId,
+        tvgName: m.channel.tvgName ?? null,
+        tvgShiftMin: m.channel.tvgShiftMin ?? 0,
         channelNumber: m.channel.channelNumber,
         sortOrder: m.channel.sortOrder,
       }));
@@ -409,15 +467,48 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
     },
 
     catalogGetFavorites: async (): Promise<CatalogFavoriteItem[]> => {
-      return Array.from(state.favorites.values()).sort((a, b) => b.addedAtMs - a.addedAtMs);
+      const favs = Array.from(state.favorites.values()).sort((a, b) => b.addedAtMs - a.addedAtMs);
+      return favs.map((f) => {
+        let channelSummary: WebStoredChannel | undefined;
+        for (const chList of state.channels.values()) {
+          const ch = chList.find((c) => c.id === f.channelId);
+          if (ch) {
+            channelSummary = ch;
+            break;
+          }
+        }
+        return {
+          ...f,
+          name: f.name ?? channelSummary?.name,
+          logoUrl: f.logoUrl ?? channelSummary?.logoUrl ?? null,
+          groupTitle: f.groupTitle ?? channelSummary?.groupTitle,
+          tvgId: f.tvgId ?? channelSummary?.tvgId ?? null,
+          tvgName: f.tvgName ?? channelSummary?.tvgName ?? null,
+          tvgShiftMin: f.tvgShiftMin ?? channelSummary?.tvgShiftMin ?? 0,
+        };
+      });
     },
 
     catalogSetFavorite: async (channelId: string, isFavorite: boolean, source?: "iptv" | "jiotv"): Promise<boolean> => {
       if (isFavorite) {
+        let channelSummary: WebStoredChannel | undefined;
+        for (const chList of state.channels.values()) {
+          const ch = chList.find((c) => c.id === channelId);
+          if (ch) {
+            channelSummary = ch;
+            break;
+          }
+        }
         state.favorites.set(channelId, {
           channelId,
           source: source ?? "iptv",
           addedAtMs: Date.now(),
+          name: channelSummary?.name,
+          logoUrl: channelSummary?.logoUrl ?? null,
+          groupTitle: channelSummary?.groupTitle,
+          tvgId: channelSummary?.tvgId ?? null,
+          tvgName: channelSummary?.tvgName ?? null,
+          tvgShiftMin: channelSummary?.tvgShiftMin ?? 0,
         });
       } else {
         state.favorites.delete(channelId);
@@ -541,6 +632,7 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         graphicsBytes: 20 * 1024 * 1024,
         catalogDbBytes: state.channels.size * 1024 * 20,
         jioDbBytes: 0,
+        epgDbBytes: 0,
         glideDiskBytes: 15 * 1024 * 1024,
         asyncStorageBytes: 8 * 1024,
         activePressureTier: "normal",
@@ -565,6 +657,136 @@ export function createTvMemoryAdapter(state = new WebCatalogState()): TvMemoryAd
         cleared: true,
         bytesFreed: 0,
       };
+    },
+
+    // Stage 1B EPG Web Fallbacks
+    epgAcquirePlaybackPreemption: () => true,
+    epgReleasePlaybackPreemption: () => true,
+    epgIsPlaybackPreempted: () => false,
+    epgSyncSource: async (sourceId: string): Promise<EpgSyncStatusResult> => ({
+      sourceId,
+      status: "disabled",
+      matchedChannels: 0,
+      programCount: 0,
+    }),
+    epgSyncAll: async (): Promise<EpgSyncStatusResult[]> => [],
+    epgGetNowNext: async (): Promise<EpgNowNextItem | null> => null,
+    epgGetGuideWindow: async (): Promise<Record<string, EpgProgramItem[]>> => ({}),
+    epgGetMode: async (): Promise<string> => state.epgMode,
+    epgSetMode: async (mode: string): Promise<boolean> => {
+      state.epgMode = mode;
+      return true;
+    },
+    epgSetChannelOverride: async (
+      channelId: string,
+      sourceId: string,
+      xmltvId: string,
+      timeShiftMin?: number
+    ): Promise<boolean> => {
+      const ch = channelId.trim();
+      const src = sourceId.trim();
+      const xmltv = xmltvId.trim();
+      if (!ch || !src || !xmltv || !state.epgSources.has(src)) return false;
+      const clampedShift = Number.isFinite(timeShiftMin)
+        ? Math.max(-720, Math.min(720, Math.round(timeShiftMin!)))
+        : 0;
+      state.epgOverrides.set(ch, {
+        channelId: ch,
+        sourceId: src,
+        xmltvId: xmltv,
+        timeShiftMin: clampedShift,
+        updatedAtMs: Date.now(),
+      });
+      return true;
+    },
+    epgGetChannelOverride: async (channelId: string): Promise<EpgChannelOverrideItem | null> => {
+      return state.epgOverrides.get(channelId.trim()) ?? null;
+    },
+    epgClearChannelOverride: async (channelId: string): Promise<boolean> => {
+      return state.epgOverrides.delete(channelId.trim());
+    },
+    epgSearchSourceChannels: async (): Promise<EpgSourceChannelItem[]> => [],
+    epgSearchPrograms: async (): Promise<EpgProgramSearchItem[]> => [],
+    epgCancelAndPurge: async (): Promise<boolean> => true,
+    epgGetDatabaseSize: async (): Promise<number> => 0,
+
+    // Stage 2A EPG Source Management APIs
+    epgGetSources: async (): Promise<EpgSourceItem[]> => {
+      return Array.from(state.epgSources.values());
+    },
+    epgAddSource: async (name: string, url: string, allowLan?: boolean, priority?: number): Promise<EpgSourceItem | null> => {
+      const id = "web_src_" + Math.random().toString(36).slice(2, 10);
+      const masked = url.replace(/\/\/([^:]+):[^@]+@/, "//$1:***@").split("?")[0].slice(0, 64);
+      const src: EpgSourceItem = {
+        id,
+        name: name || "EPG Source",
+        urlDisplay: masked,
+        origin: "user",
+        playlistId: null,
+        allowLan: allowLan === true,
+        priority: priority ?? 100,
+        enabled: true,
+        etag: null,
+        lastModified: null,
+        lastSyncedMs: 0,
+        consecutiveFailures: 0,
+        nextRetryAfterMs: 0,
+        status: "idle",
+        lastErrorCode: null,
+        matchedChannels: 0,
+        programCount: 0,
+      };
+      state.epgSources.set(id, src);
+      return src;
+    },
+    epgDeleteSource: async (sourceId: string): Promise<boolean> => {
+      const deleted = state.epgSources.delete(sourceId);
+      if (deleted) {
+        for (const [chId, ov] of state.epgOverrides.entries()) {
+          if (ov.sourceId === sourceId) {
+            state.epgOverrides.delete(chId);
+          }
+        }
+      }
+      return deleted;
+    },
+    epgSetSourceEnabled: async (sourceId: string, enabled: boolean): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.enabled = enabled;
+      return true;
+    },
+    epgSetSourcePriority: async (sourceId: string, priority: number): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.priority = priority;
+      return true;
+    },
+    epgResetSourceQuarantine: async (sourceId: string): Promise<boolean> => {
+      const s = state.epgSources.get(sourceId);
+      if (!s) return false;
+      s.consecutiveFailures = 0;
+      s.nextRetryAfterMs = 0;
+      s.status = "idle";
+      s.lastErrorCode = null;
+      return true;
+    },
+    epgValidateSourceUrl: async (url: string, allowLan?: boolean): Promise<EpgUrlValidationResult> => {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { valid: false, isLan: false, errorCode: "INVALID_SCHEME", errorMessage: "Must be http or https" };
+        }
+        if (parsed.port === "5555") {
+          return { valid: false, isLan: false, errorCode: "PORT_BLOCKED", errorMessage: "Port 5555 is blocked" };
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isLan = host === "localhost" || host.startsWith("192.168.") || host.startsWith("10.") || host.endsWith(".local");
+        const masked = url.split("?")[0].slice(0, 64);
+        return { valid: true, isLan, maskedUrl: masked };
+      } catch {
+        return { valid: false, isLan: false, errorCode: "INVALID_URL", errorMessage: "Invalid URL" };
+      }
     },
   };
 }

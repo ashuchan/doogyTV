@@ -9,7 +9,7 @@ import { isTVDevice, isGoogleTV, isLargeScreen, getFontSize } from "@/utils/tv-u
 
 const MODAL_SCOPE_ID = "tv-confirm-modal";
 
-function pickContrastText(hexBg: string, darkFallback: string = "#12131C"): string {
+export function pickContrastText(hexBg: string, darkFallback: string = "#12131C"): string {
   const clean = hexBg.replace("#", "");
   if (clean.length !== 6) return darkFallback;
   const r = parseInt(clean.slice(0, 2), 16) / 255;

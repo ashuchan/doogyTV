@@ -111,8 +111,14 @@ export function useTVRemoteControl({
       const handleKeyDown = (e: KeyboardEvent) => {
         const handlers = handlersRef.current;
         // Prevent key capture if typing into an input field
-        const target = e.target as HTMLElement;
-        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toUpperCase?.();
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          Boolean(target?.isContentEditable)
+        ) {
           return;
         }
 
@@ -192,6 +198,18 @@ export function useTVRemoteControl({
             if (handlers.onGuide) {
               e.preventDefault();
               handlers.onGuide();
+            }
+            break;
+          case "[":
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && handlers.onRewind) {
+              e.preventDefault();
+              handlers.onRewind();
+            }
+            break;
+          case "]":
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && handlers.onFastForward) {
+              e.preventDefault();
+              handlers.onFastForward();
             }
             break;
           case "m":

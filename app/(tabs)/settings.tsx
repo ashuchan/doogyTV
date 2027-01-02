@@ -100,6 +100,7 @@ export default function SettingsScreen() {
   const handleAbout = () => router.push("/settings/about");
   const handleUpdateSettings = () => router.push("/settings/update-settings");
   const handleMemoryInspector = () => router.push("/settings/memory-inspector");
+  const handleEpgSources = () => router.push("/settings/epg-sources");
 
   const handleRestoreDefaultPlaylist = () => {
     resetToDefaultPlaylist();
@@ -153,6 +154,7 @@ export default function SettingsScreen() {
     rows.push({ actions: [{ id: "update-settings", onPress: handleUpdateSettings }] });
     rows.push({ actions: [{ id: "about", onPress: handleAbout }] });
     rows.push({ actions: [{ id: "memory-inspector", onPress: handleMemoryInspector }] });
+    rows.push({ actions: [{ id: "epg-sources", onPress: handleEpgSources }] });
 
     // Append JioTV Mode rows strictly AFTER About & Memory Inspector so existing row indices stay intact
     rows.push({ actions: [{ id: "jiotv-toggle", onPress: handleToggleJioTV }] });
@@ -333,7 +335,8 @@ export default function SettingsScreen() {
     id: string,
     icon: React.ReactNode,
     text: string,
-    onPress: () => void
+    onPress: () => void,
+    subtitle?: string
   ) => {
     if (isTV) {
       return (
@@ -351,18 +354,31 @@ export default function SettingsScreen() {
         >
           <View style={styles.menuContent}>
             {icon}
-            <Text
-              style={[
-                styles.settingText,
-                {
-                  color: colors.text,
-                  fontSize: getFontSize(15),
-                  marginLeft: 10,
-                },
-              ]}
-            >
-              {text}
-            </Text>
+            <View style={{ marginLeft: 10, flexShrink: 1 }}>
+              <Text
+                style={[
+                  styles.settingText,
+                  {
+                    color: colors.text,
+                    fontSize: getFontSize(15),
+                  },
+                ]}
+              >
+                {text}
+              </Text>
+              {subtitle ? (
+                <Text
+                  style={{
+                    color: colors.textSecondary,
+                    fontSize: getFontSize(12),
+                    marginTop: 2,
+                  }}
+                  numberOfLines={1}
+                >
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
           </View>
           <ChevronRight size={20} color={colors.textSecondary} />
         </TVFocusable>
@@ -376,17 +392,31 @@ export default function SettingsScreen() {
       >
         <View style={styles.menuContent}>
           {icon}
-          <Text
-            style={[
-              styles.settingText,
-              {
-                color: colors.text,
-                fontSize: isLarge ? 18 : 16,
-              },
-            ]}
-          >
-            {text}
-          </Text>
+          <View style={{ marginLeft: 10, flexShrink: 1 }}>
+            <Text
+              style={[
+                styles.settingText,
+                {
+                  color: colors.text,
+                  fontSize: isLarge ? 18 : 16,
+                },
+              ]}
+            >
+              {text}
+            </Text>
+            {subtitle ? (
+              <Text
+                style={{
+                  color: colors.textSecondary,
+                  fontSize: isLarge ? 14 : 12,
+                  marginTop: 2,
+                }}
+                numberOfLines={1}
+              >
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
         </View>
         <ChevronRight size={isLarge ? 24 : 20} color={colors.textSecondary} />
       </Pressable>
@@ -755,6 +785,14 @@ export default function SettingsScreen() {
             <Activity size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
             "Memory & Cache Inspector",
             handleMemoryInspector
+          )}
+
+          {renderMenuButton(
+            "epg-sources",
+            <Tv2 size={isTV || isLarge ? 22 : 20} color={colors.text} style={styles.settingIcon} />,
+            "EPG Sources",
+            handleEpgSources,
+            "XMLTV guides & sync status"
           )}
 
           {/* JioTV Mode Section (placed after About to preserve existing D-pad row indices) */}

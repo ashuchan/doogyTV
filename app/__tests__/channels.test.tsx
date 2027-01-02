@@ -949,4 +949,165 @@ describe("ChannelsScreen integration tests", () => {
     expect(getAllByText("Alpha News").length).toBeGreaterThanOrEqual(1);
     expect(getAllByText("Beta Sports").length).toBeGreaterThanOrEqual(1);
   });
+
+  it("handles KEYCODE_GUIDE in IPTV mode without breaking Col 0/1 navigation and respects build rollback flag", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", sidebarIndex: 1, focusScopeStack: [] });
+    usePlaylistStore.setState({ playlists: [mockPlaylist], loading: false, error: null });
+    useCustomGroupStore.setState({ groups: [], selectedGroupId: null });
+    mockIsFocused = true;
+    mockPush.mockClear();
+
+    const releaseSpy = jest.spyOn(tvMemory, "epgReleasePlaybackPreemption");
+    render(<ChannelsScreen />);
+    act(() => {
+      DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+    });
+    expect(releaseSpy).toHaveBeenCalledWith("channels-preview");
+    expect(mockPush).toHaveBeenCalledWith("/guide");
+
+    const orig = process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED;
+    process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = "false";
+    mockPush.mockClear();
+    try {
+      render(<ChannelsScreen />);
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(mockPush).not.toHaveBeenCalledWith("/guide");
+    } finally {
+      process.env.EXPO_PUBLIC_IPTV_EPG_ENABLED = orig;
+      releaseSpy.mockRestore();
+    }
+  });
+
+  it("handles KEYCODE_GUIDE in JioTV mode by clearing jump digits, stopping preview, and pushing /guide", () => {
+    const React = require("react");
+    const { View } = require("react-native");
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(tvUtils, "isTVDevice").mockReturnValue(true);
+    jest.spyOn(tvUtils, "isGoogleTV").mockReturnValue(false);
+    jest.spyOn(tvUtils, "isLargeScreen").mockReturnValue(true);
+
+    const { useJioTVStore } = require("@/store/jio-tv-store");
+    const jioAdapter = require("@/services/jiotv-adapter");
+    const stopPreviewMock = jest.fn().mockResolvedValue(true);
+    const tunePreviewMock = jest.fn().mockResolvedValue(true);
+    const adapterSpy = jest.spyOn(jioAdapter, "getJioTVAdapter").mockReturnValue({
+      isAvailable: true,
+      acquireClaimDigits: jest.fn(),
+      releaseClaimDigits: jest.fn(),
+      setMuted: jest.fn(),
+      tunePreview: tunePreviewMock,
+      stopPreview: stopPreviewMock,
+      getEpg: jest.fn().mockResolvedValue({ isStale: false, programs: [] }),
+    } as any);
+    const viewSpy = jest.spyOn(jioAdapter, "getJioTVNativePlayerView").mockReturnValue(
+      (props: any) => <View testID="jio-preview" {...props} />
+    );
+
+    const jioCh = {
+      id: "jiotv:101",
+      name: "Jio One",
+      url: "jiotv://channel/101",
+      category: "News",
+      language: "Hindi",
+      source: "jiotv",
+    };
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "jiotv", sidebarIndex: 1, focusScopeStack: [] });
+    useJioTVStore.setState({
+      enabled: true,
+      authState: "LOGGED_IN",
+      isLowRamDevice: false,
+      previewEnabled: true,
+      catalog: [jioCh],
+      channelById: { "jiotv:101": jioCh },
+      categories: ["News"],
+      languages: ["Hindi"],
+      selectedLanguage: null,
+      selectedCategory: null,
+    });
+    mockIsFocused = true;
+    mockPush.mockClear();
+
+    try {
+      const { queryByText, unmount } = render(<ChannelsScreen />);
+      // Enter Col 1 and dwell to start preview
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "right", keyCode: 22 });
+      });
+      act(() => {
+        jest.advanceTimersByTime(1250);
+      });
+      expect(tunePreviewMock).toHaveBeenCalledWith("101");
+
+      // Press digit then GUIDE -> clears jump OSD, stops preview, pushes /guide
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "digit", keyCode: 8, digit: 1 });
+      });
+      act(() => {
+        DeviceEventEmitter.emit("onTVKeyEvent", { eventType: "guide", keyCode: 172 });
+      });
+      expect(stopPreviewMock).toHaveBeenCalledWith("101");
+      expect(mockPush).toHaveBeenCalledWith("/guide");
+      expect(queryByText("Channel 1")).toBeNull();
+      unmount();
+    } finally {
+      adapterSpy.mockRestore();
+      viewSpy.mockRestore();
+      useTVNavigationStore.setState({ activeSource: "iptv" });
+      useJioTVStore.setState({ enabled: false, authState: "LOGGED_OUT", isLowRamDevice: true, previewEnabled: false, catalog: [] });
+      jest.useRealTimers();
+    }
+  });
+
+  it("refreshes inline EPG title on onEpgMappingSaved and respects focusScopeStack guard", async () => {
+    jest.useFakeTimers();
+    const { ChannelContextMenuModal } = require("@/components/ChannelContextMenuModal");
+    const { epgService } = require("@/services/epg-service");
+    const getNowNextSpy = jest
+      .spyOn(epgService, "getNowNext")
+      .mockResolvedValue({
+        channelId: "ch-epg-1",
+        source: "iptv",
+        now: {
+          channelId: "ch-epg-1",
+          title: "Updated Guide Show",
+          startEpochMs: Date.now() - 1000,
+          endEpochMs: Date.now() + 60_000,
+        },
+        next: null,
+        matchTier: 0,
+        effectiveShiftMin: 0,
+        updatedAtMs: Date.now(),
+      });
+
+    useTVNavigationStore.setState({ activeZone: "content", activeSource: "iptv", focusScopeStack: ["epg-mapping"] });
+    const { UNSAFE_getByType, unmount } = render(<ChannelsScreen />);
+    const menu = UNSAFE_getByType(ChannelContextMenuModal);
+    expect(typeof menu.props.onEpgMappingSaved).toBe("function");
+
+    act(() => {
+      menu.props.onEpgMappingSaved({
+        id: "ch-epg-1",
+        name: "News 1",
+        url: "https://example.com/1.m3u8",
+        category: "News",
+      });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+    expect(getNowNextSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "ch-epg-1" }));
+
+    unmount();
+    getNowNextSpy.mockRestore();
+    useTVNavigationStore.setState({ focusScopeStack: [] });
+    jest.useRealTimers();
+  });
 });

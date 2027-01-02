@@ -10,7 +10,10 @@ import { TVFocusable } from "@/components/TVFocusable";
 import { TVModalContainer } from "@/components/TVModalContainer";
 import { isTVDevice, isLargeScreen, getFontSize, isGoogleTV } from "@/utils/tv-utils";
 import { formatChannelCategories } from "@/utils/category-utils";
-import { Heart, FolderPlus, Trash2, Play, X } from "lucide-react-native";
+import { Heart, FolderPlus, Trash2, Play, X, SlidersHorizontal } from "lucide-react-native";
+import { EpgMappingModal } from "@/components/EpgMappingModal";
+import { isIptvEpgBuildEnabled } from "@/services/epg-service";
+import { isJioTVChannelId } from "@/services/jiotv-adapter";
 
 const MODAL_SCOPE_ID = "channel-context-menu";
 
@@ -21,6 +24,7 @@ interface ChannelContextMenuModalProps {
   onClose: () => void;
   onPlay?: (channel: Channel) => void;
   onOpenGroupModal?: (channel: Channel) => void;
+  onEpgMappingSaved?: (channel: Channel) => void;
 }
 
 export function ChannelContextMenuModal({
@@ -30,6 +34,7 @@ export function ChannelContextMenuModal({
   onClose,
   onPlay,
   onOpenGroupModal,
+  onEpgMappingSaved,
 }: ChannelContextMenuModalProps) {
   const { colors } = useTheme();
   const favorites = useFavoritesStore((s) => s.favorites);
@@ -43,13 +48,16 @@ export function ChannelContextMenuModal({
   );
 
   const [focusedIdx, setFocusedIdx] = useState(0);
-  const groupModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [epgMappingChannel, setEpgMappingChannel] = useState<Channel | null>(null);
+  // Single handoff timer ensures rapid switching between groups and EPG mapping never opens both.
+  // Note: preserves existing 100ms tab-blur parity with onOpenGroupModal.
+  const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
-      if (groupModalTimerRef.current) {
-        clearTimeout(groupModalTimerRef.current);
-        groupModalTimerRef.current = null;
+      if (handoffTimerRef.current) {
+        clearTimeout(handoffTimerRef.current);
+        handoffTimerRef.current = null;
       }
     };
   }, []);
@@ -58,6 +66,11 @@ export function ChannelContextMenuModal({
 
   useEffect(() => {
     if (isOpen) {
+      if (handoffTimerRef.current) {
+        clearTimeout(handoffTimerRef.current);
+        handoffTimerRef.current = null;
+      }
+      setEpgMappingChannel(null);
       setFocusedIdx(0);
       pushFocusScope(MODAL_SCOPE_ID);
       return () => {
@@ -116,11 +129,11 @@ export function ChannelContextMenuModal({
         onPress: () => {
           onClose();
           if (onOpenGroupModal) {
-            if (groupModalTimerRef.current) {
-              clearTimeout(groupModalTimerRef.current);
+            if (handoffTimerRef.current) {
+              clearTimeout(handoffTimerRef.current);
             }
-            groupModalTimerRef.current = setTimeout(() => {
-              groupModalTimerRef.current = null;
+            handoffTimerRef.current = setTimeout(() => {
+              handoffTimerRef.current = null;
               onOpenGroupModal(channel);
             }, 100);
           }
@@ -137,6 +150,29 @@ export function ChannelContextMenuModal({
         onPress: () => {
           removeChannelFromGroup(currentGroupId, channel.id);
           onClose();
+        },
+      });
+    }
+
+    const canEditEpg =
+      isIptvEpgBuildEnabled() &&
+      channel.source !== "jiotv" &&
+      !isJioTVChannelId(channel.id);
+
+    if (canEditEpg) {
+      actions.push({
+        id: "epg-mapping",
+        icon: <SlidersHorizontal size={20} color={colors.primary} />,
+        label: "Fix TV Guide Match / Time Offset",
+        onPress: () => {
+          onClose();
+          if (handoffTimerRef.current) {
+            clearTimeout(handoffTimerRef.current);
+          }
+          handoffTimerRef.current = setTimeout(() => {
+            handoffTimerRef.current = null;
+            setEpgMappingChannel(channel);
+          }, 100);
         },
       });
     }
@@ -172,16 +208,27 @@ export function ChannelContextMenuModal({
     onBack: onClose,
   });
 
-  if (!isOpen || !channel) return null;
+  if (!isOpen || !channel) {
+    if (!epgMappingChannel) return null;
+    return (
+      <EpgMappingModal
+        visible={true}
+        channel={epgMappingChannel}
+        onClose={() => setEpgMappingChannel(null)}
+        onSaved={onEpgMappingSaved}
+      />
+    );
+  }
 
   return (
-    <TVModalContainer visible={visible}>
-      <View style={styles.overlay}>
-        <Pressable
-          accessible={false}
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-        />
+    <>
+      <TVModalContainer visible={visible}>
+        <View style={styles.overlay}>
+          <Pressable
+            accessible={false}
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+          />
         <View
           accessibilityViewIsModal={true}
           style={[
@@ -268,9 +315,18 @@ export function ChannelContextMenuModal({
               );
             })}
           </View>
+          </View>
         </View>
-      </View>
-    </TVModalContainer>
+      </TVModalContainer>
+      {epgMappingChannel && (
+        <EpgMappingModal
+          visible={true}
+          channel={epgMappingChannel}
+          onClose={() => setEpgMappingChannel(null)}
+          onSaved={onEpgMappingSaved}
+        />
+      )}
+    </>
   );
 }
 

@@ -22,9 +22,13 @@ import { canUseCorsProxy, isSafeHttpUrl } from "@/utils/m3u-parser";
 import { sanitizePlayerRouteId } from "@/utils/deep-link-validator";
 import { parseChannelCategories } from "@/utils/category-utils";
 import { catalogDb } from "@/services/catalog-db";
+import { tvMemory } from "@/modules/tv-memory";
+import { epgService, isIptvEpgBuildEnabled } from "@/services/epg-service";
+import type { EpgProgramItem } from "@/modules/tv-memory/src/types";
 import { Channel } from "@/types/channel";
 import {
   ArrowLeft,
+  Calendar,
   FolderPlus,
   Heart,
   Languages,
@@ -68,14 +72,37 @@ type HudActionId =
   | "quality"
   | "favorite"
   | "groups"
-  | "fullscreen";
+  | "fullscreen"
+  | "full-guide";
 
 const PLAYER_GUIDE_SCOPE_ID = "player-guide";
 const GUIDE_ITEM_HEIGHT = 56;
 const JIO_ZAP_DEBOUNCE_MS = 350;
 const BG_UNLOAD_DELAY_MS = 30_000;
+const FULL_GUIDE_UNLOAD_TIMEOUT_MS = 1500;
 const OVERSCAN_X = TV_OVERSCAN_X ?? 48;
 const OVERSCAN_Y = TV_OVERSCAN_Y ?? 27;
+
+function raceWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve();
+      }
+    }, timeoutMs);
+    promise
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      });
+  });
+}
 
 export default function PlayerScreen() {
   const router = useRouter();
@@ -110,12 +137,15 @@ export default function PlayerScreen() {
   const lastChannelIdRef = useRef<string | undefined>(undefined);
   const isZapActionRef = useRef(false);
   const needsReloadRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const isNavigatingToGuideRef = useRef(false);
 
   const [appState, setAppState] = useState<string>(AppState.currentState || "active");
   const isForeground = appState !== "background" && appState !== "inactive";
   const [status, setStatus] = useState<any>({ isPlaying: true });
   const [controlsVisible, setControlsVisible] = useState(true);
   const [guideVisible, setGuideVisible] = useState(false);
+  const [isNavigatingToGuide, setIsNavigatingToGuide] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [jioErrorCode, setJioErrorCode] = useState<JioErrorCode | null>(null);
@@ -142,6 +172,14 @@ export default function PlayerScreen() {
   const jioRawId = extractJioTVChannelId(currentChannelId);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const fullGuideEnabled = isIptvEpgBuildEnabled();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Stop native JioTV ExoPlayer playback on unmount OR when switching away from jiotv:* (e.g. -> M3U)
   useEffect(() => {
@@ -151,18 +189,28 @@ export default function PlayerScreen() {
     };
   }, [isJioTV]);
 
+  // Lock-free playback preemption canceling active background sync
+  useEffect(() => {
+    tvMemory.epgAcquirePlaybackPreemption("player");
+    return () => {
+      tvMemory.epgReleasePlaybackPreemption("player");
+    };
+  }, []);
+
   const hudActions: HudActionId[] = useMemo(() => {
+    const suffix: HudActionId[] = fullGuideEnabled ? ["full-guide"] : [];
     if (isTV && isJioTV) {
-      return ["play", "mute", "guide", "audio", "quality", "favorite", "groups"];
+      // Invariant: indices 0..3 are strictly ['play', 'mute', 'guide', 'favorite']
+      return ["play", "mute", "guide", "favorite", "audio", "quality", "groups", ...suffix];
     }
     if (isTV) {
-      return ["play", "mute", "guide", "favorite", "groups"];
+      return ["play", "mute", "guide", "favorite", "groups", ...suffix];
     }
     if (isJioTV) {
-      return ["back", "play", "mute", "guide", "audio", "quality", "favorite", "groups"];
+      return ["back", "play", "mute", "guide", "favorite", "audio", "quality", "groups", ...suffix];
     }
-    return ["back", "play", "mute", "guide", "favorite", "groups", "fullscreen"];
-  }, [isTV, isJioTV]);
+    return ["back", "play", "mute", "guide", "favorite", "groups", "fullscreen", ...suffix];
+  }, [isTV, isJioTV, fullGuideEnabled]);
 
   const playHudIdx = Math.max(0, hudActions.indexOf("play"));
   const [hudFocusIdx, setHudFocusIdx] = useState<number>(playHudIdx);
@@ -290,6 +338,58 @@ export default function PlayerScreen() {
   const currentEpg = jioRawId ? jioEpgByChannel[jioRawId] : undefined;
   const nowProgram = currentEpg?.programs?.[0] ?? null;
 
+  const [activeNowProgram, setActiveNowProgram] = useState<EpgProgramItem | null>(null);
+  const [activeNextProgram, setActiveNextProgram] = useState<EpgProgramItem | null>(null);
+
+  useEffect(() => {
+    if (!channel) {
+      setActiveNowProgram(null);
+      setActiveNextProgram(null);
+      return;
+    }
+    let cancelled = false;
+    epgService
+      .getNowNext(channel)
+      .then((res) => {
+        if (cancelled) return;
+        setActiveNowProgram(res?.now ?? null);
+        setActiveNextProgram(res?.next ?? null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setActiveNowProgram(null);
+        setActiveNextProgram(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channel]);
+
+  // Boundary update when nowProgram expires
+  useEffect(() => {
+    if (!activeNowProgram?.endEpochMs) return;
+    const now = Date.now();
+    const delay = Math.max(1000, activeNowProgram.endEpochMs - now + 1000);
+    if (delay > 86400000) return; // clamp 24h
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (channel) {
+        epgService
+          .getNowNext(channel)
+          .then((res) => {
+            if (cancelled) return;
+            setActiveNowProgram(res?.now ?? null);
+            setActiveNextProgram(res?.next ?? null);
+          })
+          .catch(() => {});
+      }
+    }, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeNowProgram, channel]);
+
   const hideControlsWithDelay = useCallback(() => {
     if (controlsTimeout.current) {
       clearTimeout(controlsTimeout.current);
@@ -339,9 +439,93 @@ export default function PlayerScreen() {
     }
   };
 
+  const openFullGuide = useCallback(async () => {
+    if (!fullGuideEnabled || isNavigatingToGuideRef.current) return;
+    isNavigatingToGuideRef.current = true;
+    setIsNavigatingToGuide(true);
+
+    if (controlsTimeout.current) {
+      clearTimeout(controlsTimeout.current);
+      controlsTimeout.current = null;
+    }
+    if (guideTimerRef.current) {
+      clearTimeout(guideTimerRef.current);
+      guideTimerRef.current = null;
+    }
+    if (zapTimerRef.current) {
+      clearTimeout(zapTimerRef.current);
+      zapTimerRef.current = null;
+    }
+    if (bgUnloadTimerRef.current) {
+      clearTimeout(bgUnloadTimerRef.current);
+      bgUnloadTimerRef.current = null;
+    }
+
+    needsReloadRef.current = true;
+    setStatus((prev: any) => ({ ...prev, isPlaying: false }));
+    setGuideVisible(false);
+    setTrackDrawerMode(null);
+    setGroupModalVisible(false);
+
+    if (Platform.OS !== "web") {
+      getJioTVAdapter().setKeepScreenOn(false);
+    }
+
+    try {
+      if (Platform.OS === "web") {
+        const video = webVideoRef.current;
+        try {
+          video?.pause?.();
+        } catch {
+          // Ignore pause error
+        }
+        if (hlsRef.current) {
+          try {
+            hlsRef.current.destroy();
+          } finally {
+            hlsRef.current = null;
+          }
+        }
+        if (video) {
+          try {
+            video.removeAttribute?.("src");
+            video.load?.();
+          } catch {
+            // Ignore web video cleanup error
+          }
+        }
+      } else if (isJioTV) {
+        // stopPlayback() advances zapGeneration synchronously and posts exoPlayer.stop() to main Looper.
+        await raceWithTimeout(
+          getJioTVAdapter().stopPlayback().catch(() => {}),
+          FULL_GUIDE_UNLOAD_TIMEOUT_MS
+        );
+      } else {
+        const unloadPromise = (videoRef.current as any)?.unloadAsync?.();
+        if (unloadPromise && typeof unloadPromise.then === "function") {
+          await raceWithTimeout(unloadPromise, FULL_GUIDE_UNLOAD_TIMEOUT_MS);
+        }
+      }
+    } finally {
+      tvMemory.epgReleasePlaybackPreemption("player");
+      if (isMountedRef.current) {
+        router.replace("/guide");
+      }
+    }
+  }, [fullGuideEnabled, isJioTV, router]);
+
   const openGuide = () => {
+    if (guideVisible && fullGuideEnabled) {
+      void openFullGuide();
+      return;
+    }
     setGuideVisible(true);
-    const initialIdx = currentIdx >= 0 ? currentIdx : 0;
+    const initialIdx =
+      currentIdx >= 0
+        ? currentIdx
+        : categoryChannels.length === 0 && fullGuideEnabled
+        ? -1
+        : 0;
     setFocusedGuideIdx(initialIdx);
     showControls();
     if (guideTimerRef.current) clearTimeout(guideTimerRef.current);
@@ -581,6 +765,9 @@ export default function PlayerScreen() {
       case "fullscreen":
         handleFullscreen();
         break;
+      case "full-guide":
+        void openFullGuide();
+        break;
     }
   };
 
@@ -597,6 +784,7 @@ export default function PlayerScreen() {
   useTVRemoteControl({
     active:
       isScreenFocused &&
+      !isNavigatingToGuide &&
       (topScope === undefined || topScope === PLAYER_GUIDE_SCOPE_ID) &&
       !trackDrawerMode &&
       !jioErrorCode &&
@@ -604,17 +792,20 @@ export default function PlayerScreen() {
       !groupModalVisible,
     onUp: () => {
       if (guideVisible) {
-        if (focusedGuideIdx > 0) {
+        const minIdx = fullGuideEnabled ? -1 : 0;
+        if (focusedGuideIdx > minIdx) {
           const nextIdx = focusedGuideIdx - 1;
           setFocusedGuideIdx(nextIdx);
-          try {
-            guideFlatListRef.current?.scrollToIndex({
-              index: nextIdx,
-              animated: true,
-              viewPosition: 0.5,
-            });
-          } catch {
-            // Ignore
+          if (nextIdx >= 0) {
+            try {
+              guideFlatListRef.current?.scrollToIndex({
+                index: nextIdx,
+                animated: true,
+                viewPosition: 0.5,
+              });
+            } catch {
+              // Ignore
+            }
           }
         }
       } else {
@@ -623,7 +814,18 @@ export default function PlayerScreen() {
     },
     onDown: () => {
       if (guideVisible) {
-        if (focusedGuideIdx < categoryChannels.length - 1) {
+        if (focusedGuideIdx === -1 && categoryChannels.length > 0) {
+          setFocusedGuideIdx(0);
+          try {
+            guideFlatListRef.current?.scrollToIndex({
+              index: 0,
+              animated: true,
+              viewPosition: 0.5,
+            });
+          } catch {
+            // Ignore
+          }
+        } else if (focusedGuideIdx < categoryChannels.length - 1) {
           const nextIdx = focusedGuideIdx + 1;
           setFocusedGuideIdx(nextIdx);
           try {
@@ -666,6 +868,10 @@ export default function PlayerScreen() {
       if (!channel) {
         handleBack();
       } else if (guideVisible) {
+        if (focusedGuideIdx === -1 && fullGuideEnabled) {
+          void openFullGuide();
+          return;
+        }
         const target = categoryChannels[focusedGuideIdx];
         if (target) {
           setGuideVisible(false);
@@ -727,7 +933,14 @@ export default function PlayerScreen() {
   // JioTV native tune with 350ms zap debounce (0ms Zap OSD updates immediately via state).
   // Strictly gated & canceled when blurred or backgrounded so audio/focus never starts off-screen.
   useEffect(() => {
-    if (!isJioTV || !jioRawId || Platform.OS === "web" || !isScreenFocused || !isForeground) {
+    if (
+      !isJioTV ||
+      !jioRawId ||
+      Platform.OS === "web" ||
+      !isScreenFocused ||
+      !isForeground ||
+      isNavigatingToGuide
+    ) {
       if (zapTimerRef.current) {
         clearTimeout(zapTimerRef.current);
         zapTimerRef.current = null;
@@ -778,7 +991,7 @@ export default function PlayerScreen() {
         zapTimerRef.current = null;
       }
     };
-  }, [isJioTV, jioRawId, isScreenFocused, isForeground, jioLoadEpg]);
+  }, [isJioTV, jioRawId, isScreenFocused, isForeground, isNavigatingToGuide, jioLoadEpg]);
 
   // Pause playback and release WakeLock whenever /player loses focus (e.g. /settings)
   useEffect(() => {
@@ -803,6 +1016,7 @@ export default function PlayerScreen() {
     const adapter = getJioTVAdapter();
     const keepOn = Boolean(
       isScreenFocused &&
+        !isNavigatingToGuide &&
         status.isPlaying &&
         isForeground &&
         !error &&
@@ -812,7 +1026,7 @@ export default function PlayerScreen() {
     return () => {
       adapter.setKeepScreenOn(false);
     };
-  }, [isScreenFocused, status.isPlaying, isForeground, error, jioErrorCode]);
+  }, [isScreenFocused, isNavigatingToGuide, status.isPlaying, isForeground, error, jioErrorCode]);
 
   // Pause playback automatically on background/inactive, clear WakeLock, and stop/unload after 30s
   useEffect(() => {
@@ -847,7 +1061,7 @@ export default function PlayerScreen() {
       }
     });
     return () => {
-      subscription.remove();
+      subscription?.remove?.();
       if (bgUnloadTimerRef.current) {
         clearTimeout(bgUnloadTimerRef.current);
         bgUnloadTimerRef.current = null;
@@ -859,7 +1073,9 @@ export default function PlayerScreen() {
     const subscription = Dimensions.addEventListener("change", ({ window }) => {
       setDimensions(window);
     });
-    return () => subscription.remove();
+    return () => {
+      subscription?.remove?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -890,7 +1106,7 @@ export default function PlayerScreen() {
 
   // HLS & Direct (MP4/HLS) playback setup for Web (never run for jiotv:// sentinel URLs)
   useEffect(() => {
-    if (Platform.OS !== "web" || isJioTV || !activeStreamUrl) return;
+    if (Platform.OS !== "web" || isJioTV || !activeStreamUrl || isNavigatingToGuide) return;
 
     const video = webVideoRef.current;
     if (!video) return;
@@ -1039,7 +1255,7 @@ export default function PlayerScreen() {
         hlsRef.current = null;
       }
     };
-  }, [isJioTV, activeStreamUrl, retryNonce]);
+  }, [isJioTV, activeStreamUrl, retryNonce, isNavigatingToGuide]);
 
   const handlePlaybackStatusUpdate = (playbackStatus: any) => {
     setStatus(playbackStatus);
@@ -1174,15 +1390,20 @@ export default function PlayerScreen() {
                 </Text>
               </View>
             )}
-            <Text
-              style={[
-                styles.guideItemName,
-                isCurrent && { color: TV_COLORS.focusRing },
-              ]}
-              numberOfLines={1}
-            >
-              {item.name}
-            </Text>
+            <View style={styles.guideItemTextContainer}>
+              <Text
+                style={[
+                  styles.guideItemName,
+                  isCurrent && { color: TV_COLORS.focusRing },
+                ]}
+                numberOfLines={1}
+              >
+                {item.name}
+              </Text>
+              <Text style={styles.guideItemSubtitle} numberOfLines={1}>
+                {item.category || "Live TV"}
+              </Text>
+            </View>
           </View>
         </TVFocusable>
       );
@@ -1273,7 +1494,7 @@ export default function PlayerScreen() {
             <JioNativePlayerView
               channelId={jioRawId}
               isMuted={muted}
-              isActive={isScreenFocused && isForeground}
+              isActive={isScreenFocused && isForeground && !isNavigatingToGuide}
               resizeMode="contain"
               onPlaybackState={(evt) => {
                 setStatus({ isPlaying: evt.nativeEvent.isPlaying, state: evt.nativeEvent.state });
@@ -1337,7 +1558,7 @@ export default function PlayerScreen() {
             style={styles.video}
             source={{ uri: streamUri }}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay={isScreenFocused && isForeground}
+            shouldPlay={isScreenFocused && isForeground && !isNavigatingToGuide}
             isLooping={channel?.isLive === false}
             onPlaybackStatusUpdate={handlePlaybackStatusUpdate}
             onError={handleError}
@@ -1441,7 +1662,9 @@ export default function PlayerScreen() {
                       </View>
                     </View>
                     <Text style={styles.epgText} numberOfLines={1}>
-                      {isJioTV && nowProgram
+                      {activeNowProgram
+                        ? `Now: ${activeNowProgram.title}${activeNextProgram ? ` • Next: ${activeNextProgram.title}` : ""}`
+                        : isJioTV && nowProgram
                         ? `Now: ${nowProgram.title}`
                         : status.isPlaying
                         ? "Live Broadcast • Playing"
@@ -1554,6 +1777,14 @@ export default function PlayerScreen() {
                     isFullscreen ? "Exit fullscreen" : "Enter fullscreen",
                     isFullscreen
                   )}
+
+                  {fullGuideEnabled &&
+                    renderControlButton(
+                      "full-guide",
+                      <Calendar size={isTV ? 26 : 24} color={colors.white} />,
+                      () => void openFullGuide(),
+                      "Open full TV guide"
+                    )}
                 </View>
               </SafeAreaView>
             </LinearGradient>
@@ -1572,6 +1803,21 @@ export default function PlayerScreen() {
             ]}
           >
             <Text style={styles.guideTitle}>Channel Guide</Text>
+            {fullGuideEnabled && (
+              <TVFocusable
+                testID="player-full-guide-button"
+                accessibilityRole="button"
+                accessibilityLabel="Open full TV guide"
+                accessibilityState={{ selected: guideVisible && focusedGuideIdx === -1 }}
+                isSpatialFocused={guideVisible && focusedGuideIdx === -1}
+                style={styles.fullGuideButton}
+                focusedStyle={{ borderColor: TV_COLORS.focusRing }}
+                onPress={() => void openFullGuide()}
+              >
+                <Calendar size={18} color={TV_COLORS.focusRing} style={{ marginRight: 8 }} />
+                <Text style={styles.fullGuideButtonText}>Full Guide</Text>
+              </TVFocusable>
+            )}
             <FlatList
               ref={guideFlatListRef}
               data={categoryChannels}
@@ -1838,6 +2084,23 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingHorizontal: 6,
   },
+  fullGuideButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(36, 39, 51, 0.95)",
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: "rgba(243, 239, 234, 0.14)",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 10,
+  },
+  fullGuideButtonText: {
+    color: "#F3EFEA",
+    fontSize: 15,
+    fontWeight: "600",
+  },
   guideListContent: {
     paddingBottom: 20,
   },
@@ -1873,10 +2136,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "bold",
   },
+  guideItemTextContainer: {
+    flex: 1,
+    justifyContent: "center",
+  },
   guideItemName: {
     color: "#F3EFEA",
     fontSize: 16,
     fontWeight: "500",
-    flex: 1,
+  },
+  guideItemSubtitle: {
+    color: "rgba(243, 239, 234, 0.6)",
+    fontSize: 14,
+    marginTop: 2,
   },
 });
