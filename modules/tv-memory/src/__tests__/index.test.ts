@@ -75,7 +75,23 @@ describe("modules/tv-memory native adapter", () => {
     const fallbackStats = await adapter.getProcessMemoryStats();
     expect(fallbackStats.activePressureTier).toBe("normal");
     expect(fallbackStats.governorMode).toBe("enforce");
+    expect(fallbackStats.epgDbBytes).toBe(2 * 1024 * 1024);
     expect(await adapter.purgeAllCaches()).toEqual({ cleared: true, bytesFreed: 0 });
+
+    // Fallback Stage 1B EPG methods
+    expect(adapter.epgAcquirePlaybackPreemption("test")).toBe(true);
+    expect(adapter.epgReleasePlaybackPreemption("test")).toBe(true);
+    expect(adapter.epgIsPlaybackPreempted()).toBe(false);
+    expect(await adapter.epgSyncSource("src1")).toEqual({ sourceId: "", status: "disabled", matchedChannels: 0, programCount: 0 });
+    expect(await adapter.epgSyncAll()).toEqual([]);
+    expect(await adapter.epgGetNowNext("c1")).toBeNull();
+    expect(await adapter.epgGetGuideWindow(["c1"], 0, 1000)).toEqual({});
+    expect(await adapter.epgGetMode()).toBe("manual");
+    expect(await adapter.epgSetMode("auto")).toBe(true);
+    expect(await adapter.epgSetChannelOverride("c1", "s1", "x1", 0)).toBe(true);
+    expect(await adapter.epgClearChannelOverride("c1")).toBe(true);
+    expect(await adapter.epgCancelAndPurge()).toBe(true);
+    expect(await adapter.epgGetDatabaseSize()).toBe(0);
   });
 
   it("delegates to native binding when available", async () => {
@@ -182,12 +198,28 @@ describe("modules/tv-memory native adapter", () => {
         graphicsBytes: 30 * 1024 * 1024,
         catalogDbBytes: 5 * 1024 * 1024,
         jioDbBytes: 10 * 1024 * 1024,
+        epgDbBytes: 2 * 1024 * 1024,
         glideDiskBytes: 15 * 1024 * 1024,
         asyncStorageBytes: 100 * 1024,
         activePressureTier: "normal",
         governorMode: "enforce",
       }),
       purgeAllCaches: jest.fn().mockResolvedValue({ cleared: true, bytesFreed: 1048576 }),
+
+      // Stage 1B EPG Mock methods
+      epgAcquirePlaybackPreemption: jest.fn().mockReturnValue(true),
+      epgReleasePlaybackPreemption: jest.fn().mockReturnValue(true),
+      epgIsPlaybackPreempted: jest.fn().mockReturnValue(false),
+      epgSyncSource: jest.fn().mockResolvedValue({ sourceId: "src1", status: "success", matchedChannels: 10, programCount: 100 }),
+      epgSyncAll: jest.fn().mockResolvedValue([]),
+      epgGetNowNext: jest.fn().mockResolvedValue(null),
+      epgGetGuideWindow: jest.fn().mockResolvedValue({}),
+      epgGetMode: jest.fn().mockResolvedValue("manual"),
+      epgSetMode: jest.fn().mockResolvedValue(true),
+      epgSetChannelOverride: jest.fn().mockResolvedValue(true),
+      epgClearChannelOverride: jest.fn().mockResolvedValue(true),
+      epgCancelAndPurge: jest.fn().mockResolvedValue(true),
+      epgGetDatabaseSize: jest.fn().mockResolvedValue(2097152),
     };
 
     const adapter = createTvMemoryAdapter(mockBinding);
@@ -265,6 +297,35 @@ describe("modules/tv-memory native adapter", () => {
     const stats = await adapter.getProcessMemoryStats();
     expect(stats.processPssBytes).toBe(200 * 1024 * 1024);
     expect(stats.activePressureTier).toBe("normal");
+    expect(stats.epgDbBytes).toBe(2 * 1024 * 1024);
     expect(await adapter.purgeAllCaches()).toEqual({ cleared: true, bytesFreed: 1048576 });
+
+    // Stage 1B EPG assertions
+    expect(adapter.epgAcquirePlaybackPreemption("player")).toBe(true);
+    expect(mockBinding.epgAcquirePlaybackPreemption).toHaveBeenCalledWith("player");
+    expect(adapter.epgReleasePlaybackPreemption("player")).toBe(true);
+    expect(mockBinding.epgReleasePlaybackPreemption).toHaveBeenCalledWith("player");
+    expect(adapter.epgIsPlaybackPreempted()).toBe(false);
+    expect(mockBinding.epgIsPlaybackPreempted).toHaveBeenCalled();
+    expect(await adapter.epgSyncSource("src1")).toEqual({ sourceId: "src1", status: "success", matchedChannels: 10, programCount: 100 });
+    expect(mockBinding.epgSyncSource).toHaveBeenCalledWith("src1", null);
+    expect(await adapter.epgSyncAll()).toEqual([]);
+    expect(mockBinding.epgSyncAll).toHaveBeenCalled();
+    expect(await adapter.epgGetNowNext("c1")).toBeNull();
+    expect(mockBinding.epgGetNowNext).toHaveBeenCalledWith("c1", null);
+    expect(await adapter.epgGetGuideWindow(["c1"], 1000, 2000)).toEqual({});
+    expect(mockBinding.epgGetGuideWindow).toHaveBeenCalledWith(["c1"], 1000, 2000);
+    expect(await adapter.epgGetMode()).toBe("manual");
+    expect(mockBinding.epgGetMode).toHaveBeenCalled();
+    expect(await adapter.epgSetMode("auto")).toBe(true);
+    expect(mockBinding.epgSetMode).toHaveBeenCalledWith("auto");
+    expect(await adapter.epgSetChannelOverride("c1", "s1", "x1", 30)).toBe(true);
+    expect(mockBinding.epgSetChannelOverride).toHaveBeenCalledWith("c1", "s1", "x1", 30);
+    expect(await adapter.epgClearChannelOverride("c1")).toBe(true);
+    expect(mockBinding.epgClearChannelOverride).toHaveBeenCalledWith("c1");
+    expect(await adapter.epgCancelAndPurge()).toBe(true);
+    expect(mockBinding.epgCancelAndPurge).toHaveBeenCalled();
+    expect(await adapter.epgGetDatabaseSize()).toBe(2097152);
+    expect(mockBinding.epgGetDatabaseSize).toHaveBeenCalled();
   });
 });

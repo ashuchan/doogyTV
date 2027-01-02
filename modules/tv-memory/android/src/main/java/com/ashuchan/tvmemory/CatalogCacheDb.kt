@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import com.ashuchan.tvmemory.epg.CatalogChannelInput
 import java.io.File
 
 /**
@@ -498,6 +499,17 @@ class CatalogCacheDb(
       if (c.moveToFirst()) return c.getBlob(0)
     }
     return null
+  }
+
+  fun getChannelIdsForPlaylist(playlistId: String): List<String> {
+    val db = readableDatabase
+    val result = mutableListOf<String>()
+    db.rawQuery("SELECT id FROM channels WHERE playlist_id = ?", arrayOf(playlistId)).use { cursor ->
+      while (cursor.moveToNext()) {
+        result.add(cursor.getString(0))
+      }
+    }
+    return result
   }
 
   fun deletePlaylist(id: String): Boolean {
@@ -1460,6 +1472,27 @@ class CatalogCacheDb(
 
   fun clearChannelEpgOverride(channelId: String): Boolean {
     return writableDatabase.delete("channel_epg_overrides", "channel_id = ?", arrayOf(channelId)) > 0
+  }
+
+  fun getCatalogChannelsForEpg(): List<CatalogChannelInput> {
+    val list = ArrayList<CatalogChannelInput>()
+    readableDatabase.rawQuery(
+      "SELECT id, name, tvg_id, tvg_name, tvg_shift_min FROM channels",
+      null
+    ).use { cursor ->
+      while (cursor.moveToNext()) {
+        list.add(
+          CatalogChannelInput(
+            id = cursor.getString(0),
+            name = cursor.getString(1),
+            tvgId = if (cursor.isNull(2)) null else cursor.getString(2),
+            tvgName = if (cursor.isNull(3)) null else cursor.getString(3),
+            tvgShiftMin = if (cursor.isNull(4)) 0 else cursor.getInt(4)
+          )
+        )
+      }
+    }
+    return list
   }
 
   private fun cursorToEpgSourceMap(c: android.database.Cursor): Map<String, Any?> {

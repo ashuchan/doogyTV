@@ -4,10 +4,15 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Debug
+import com.ashuchan.tvmemory.epg.EpgCacheDb
+import com.ashuchan.tvmemory.epg.EpgProgram
+import com.ashuchan.tvmemory.epg.EpgSyncCoordinator
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,6 +26,12 @@ class TvMemoryModule : Module() {
 
   @Volatile
   private var coordinatorInstance: CatalogSyncCoordinator? = null
+
+  @Volatile
+  private var epgDbInstance: EpgCacheDb? = null
+
+  @Volatile
+  private var epgCoordinatorInstance: EpgSyncCoordinator? = null
 
   private val governorListenerRegistered = AtomicBoolean(false)
 
@@ -74,14 +85,85 @@ class TvMemoryModule : Module() {
     }
   }
 
+  internal fun getEpgDb(context: Context): EpgCacheDb {
+    return epgDbInstance ?: synchronized(this) {
+      epgDbInstance ?: EpgCacheDb(context).also {
+        epgDbInstance = it
+        registerEpgTrimmer(context)
+      }
+    }
+  }
+
+  internal fun getEpgCoordinator(context: Context): EpgSyncCoordinator {
+    return epgCoordinatorInstance ?: synchronized(this) {
+      epgCoordinatorInstance ?: EpgSyncCoordinator(
+        context = context,
+        catalogDb = getDb(context),
+        epgDb = getEpgDb(context),
+        vault = getVault()
+      ).also {
+        epgCoordinatorInstance = it
+      }
+    }
+  }
+
   internal fun setInstancesForTesting(
     db: CatalogCacheDb? = null,
     vault: CatalogUrlVault? = null,
-    coordinator: CatalogSyncCoordinator? = null
+    coordinator: CatalogSyncCoordinator? = null,
+    epgDb: EpgCacheDb? = null,
+    epgCoordinator: EpgSyncCoordinator? = null
   ) {
     dbInstance = db
     vaultInstance = vault
     coordinatorInstance = coordinator
+    epgDbInstance = epgDb
+    epgCoordinatorInstance = epgCoordinator
+  }
+
+  private fun registerEpgTrimmer(context: Context) {
+    TvMemoryRegistry.registerTrimmer(object : TvMemoryRegistry.MemoryTrimmer {
+      override val name: String = "EpgCacheDb"
+      override val threadPolicy: TvMemoryRegistry.ThreadPolicy = TvMemoryRegistry.ThreadPolicy.IO
+      override fun onTrim(level: Int) {
+        val coordinator = epgCoordinatorInstance ?: return
+        val epgDb = epgDbInstance ?: return
+
+        // CANCEL-BEFORE-LOCK
+        coordinator.onMemoryPressureTrim()
+
+        val tier = TvMemoryGovernor.classifyTier(level)
+        if (tier != PressureTier.NORMAL) {
+          val budget = MemoryBudgetContract.getBudget(MemoryBudgetContract.getTier(context)).iptvEpgSqlite
+          runBlocking(Dispatchers.IO) {
+            coordinator.syncMutex.withLock {
+              epgDb.pruneExpired(
+                retentionPastMs = budget.retentionPastHours * 3600_000L,
+                retentionFutureMs = budget.retentionFutureHours * 3600_000L,
+                isEmergencyCap = (tier == PressureTier.CRITICAL)
+              )
+            }
+          }
+        }
+      }
+      override fun onLowMemory() {
+        val coordinator = epgCoordinatorInstance ?: return
+        val epgDb = epgDbInstance ?: return
+
+        coordinator.onMemoryPressureTrim()
+
+        val budget = MemoryBudgetContract.getBudget(MemoryBudgetContract.getTier(context)).iptvEpgSqlite
+        runBlocking(Dispatchers.IO) {
+          coordinator.syncMutex.withLock {
+            epgDb.pruneExpired(
+              retentionPastMs = budget.retentionPastHours * 3600_000L,
+              retentionFutureMs = budget.retentionFutureHours * 3600_000L,
+              isEmergencyCap = true
+            )
+          }
+        }
+      }
+    })
   }
 
   private fun registerCatalogTrimmer(context: Context) {
@@ -237,10 +319,14 @@ class TvMemoryModule : Module() {
       getDb(context).getPlaylist(playlistId)
     }
 
-    Function("catalogDeletePlaylist") { playlistId: String ->
-      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
-        ?: return@Function false
-      getDb(context).deletePlaylist(playlistId)
+    AsyncFunction("catalogDeletePlaylist") { playlistId: String ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+          ?: return@runBlocking false
+        val coordinator = getEpgCoordinator(context)
+        coordinator.deletePlaylistEpgData(playlistId)
+        getDb(context).deletePlaylist(playlistId)
+      }
     }
 
     // --- Paged Channels & Search (Metadata only, <= 120 rows) ---
@@ -385,6 +471,141 @@ class TvMemoryModule : Module() {
         ?: return@Function 0L
       getDb(context).getDatabaseSize()
     }
+
+    // --- EPG Synchronization & Preemption APIs ---
+
+    Function("epgAcquirePlaybackPreemption") { ownerId: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Function false
+      getEpgCoordinator(context).acquirePlaybackPreemption(ownerId)
+    }
+
+    Function("epgReleasePlaybackPreemption") { ownerId: String ->
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Function false
+      getEpgCoordinator(context).releasePlaybackPreemption(ownerId)
+    }
+
+    Function("epgIsPlaybackPreempted") {
+      val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@Function false
+      getEpgCoordinator(context).isPlaybackPreempted()
+    }
+
+    AsyncFunction("epgSyncSource") { sourceId: String, forceRefresh: Boolean? ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+          ?: return@runBlocking mapOf("status" to "error", "error" to "Context not available")
+        val res = getEpgCoordinator(context).syncSource(sourceId, forceRefresh ?: false)
+        mapOf(
+          "sourceId" to res.sourceId,
+          "status" to res.status,
+          "matchedChannels" to res.matchedChannels,
+          "programCount" to res.programCount,
+          "durationMs" to res.durationMs,
+          "errorCode" to res.errorCode?.name
+        )
+      }
+    }
+
+    AsyncFunction("epgSyncAll") { forceRefresh: Boolean? ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext
+          ?: return@runBlocking emptyList<Map<String, Any?>>()
+        val coord = getEpgCoordinator(context)
+        val sources = getDb(context).getEpgSources().filter { it["enabled"] == true }
+        sources.map { src ->
+          val id = src["id"] as String
+          val res = coord.syncSource(id, forceRefresh ?: false)
+          mapOf(
+            "sourceId" to res.sourceId,
+            "status" to res.status,
+            "matchedChannels" to res.matchedChannels,
+            "programCount" to res.programCount,
+            "durationMs" to res.durationMs,
+            "errorCode" to res.errorCode?.name
+          )
+        }
+      }
+    }
+
+    AsyncFunction("epgGetNowNext") { channelId: String, nowMs: Double? ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking null
+        val result = getEpgDb(context).getNowNext(channelId, nowMs?.toLong() ?: System.currentTimeMillis()) ?: return@runBlocking null
+        mapOf(
+          "channelId" to result.channelId,
+          "matchTier" to result.matchTier,
+          "effectiveShiftMin" to result.effectiveShiftMin,
+          "now" to result.now?.let { serializeProgram(it) },
+          "next" to result.next?.let { serializeProgram(it) }
+        )
+      }
+    }
+
+    AsyncFunction("epgGetGuideWindow") { channelIds: List<String>, windowStartMs: Double, windowEndMs: Double ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking emptyMap<String, List<Map<String, Any?>>>()
+        val map = getEpgDb(context).getGuideWindow(channelIds, windowStartMs.toLong(), windowEndMs.toLong())
+        map.mapValues { (_, progs) -> progs.map { serializeProgram(it) } }
+      }
+    }
+
+    AsyncFunction("epgGetMode") {
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking "manual"
+        getEpgCoordinator(context).getEpgMode()
+      }
+    }
+
+    AsyncFunction("epgSetMode") { mode: String ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).setEpgMode(mode)
+      }
+    }
+
+    AsyncFunction("epgSetChannelOverride") { channelId: String, sourceId: String, xmltvId: String, timeShiftMin: Int? ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).setChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?: 0)
+        true
+      }
+    }
+
+    AsyncFunction("epgClearChannelOverride") { channelId: String ->
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).clearChannelOverride(channelId)
+        true
+      }
+    }
+
+    AsyncFunction("epgCancelAndPurge") {
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking false
+        getEpgCoordinator(context).cancelAndPurge()
+        true
+      }
+    }
+
+    AsyncFunction("epgGetDatabaseSize") {
+      runBlocking(Dispatchers.IO) {
+        val context = appContext.reactContext ?: appContext.currentActivity?.applicationContext ?: return@runBlocking 0L
+        getEpgDb(context).getDatabaseSize()
+      }
+    }
+  }
+
+  private fun serializeProgram(p: EpgProgram): Map<String, Any?> {
+    return mapOf(
+      "channelId" to p.channelId,
+      "startEpochMs" to p.startEpochMs,
+      "endEpochMs" to p.endEpochMs,
+      "title" to p.title,
+      "subTitle" to p.subTitle,
+      "description" to p.description,
+      "category" to p.category,
+      "episodeLabel" to p.episodeLabel,
+      "iconUrl" to p.iconUrl
+    )
   }
 
   internal fun getCapabilitiesMap(context: Context?): Map<String, Any> {
@@ -579,6 +800,15 @@ class TvMemoryModule : Module() {
       (if (shm.exists()) shm.length() else 0L)
     } else 0L
 
+    val epgDbBytes = if (context != null) {
+      val f = File(context.noBackupFilesDir, "doggytv_epg.db")
+      val wal = File(context.noBackupFilesDir, "doggytv_epg.db-wal")
+      val shm = File(context.noBackupFilesDir, "doggytv_epg.db-shm")
+      (if (f.exists()) f.length() else 0L) +
+      (if (wal.exists()) wal.length() else 0L) +
+      (if (shm.exists()) shm.length() else 0L)
+    } else 0L
+
     val glideDiskBytes = if (context != null) {
       val dir = File(context.cacheDir, "image_manager_disk_cache")
       if (dir.exists() && dir.isDirectory) {
@@ -614,6 +844,7 @@ class TvMemoryModule : Module() {
       "graphicsBytes" to (graphicsKb * 1024L).coerceAtLeast(0L),
       "catalogDbBytes" to catalogDbBytes,
       "jioDbBytes" to jioDbBytes,
+      "epgDbBytes" to epgDbBytes,
       "glideDiskBytes" to glideDiskBytes,
       "asyncStorageBytes" to asyncStorageBytes,
       "activePressureTier" to TvMemoryGovernor.getActivePressureTier().key,
@@ -634,6 +865,13 @@ class TvMemoryModule : Module() {
         val finalSize = db.getDatabaseSize()
         bytesFreed += (initialSize - finalSize).coerceAtLeast(0L)
       }
+
+      val coord = getEpgCoordinator(context)
+      val initialEpgBytes = getEpgDb(context).getDatabaseSize()
+      runBlocking(Dispatchers.IO) {
+        coord.cancelAndPurge()
+      }
+      bytesFreed += initialEpgBytes
 
       TvMemoryGovernor.onPostPurge(context, bytesFreed)
     }

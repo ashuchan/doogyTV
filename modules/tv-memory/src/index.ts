@@ -20,6 +20,9 @@ import type {
   TvMemoryDiagnostics,
   ProcessMemoryStats,
   PurgeResult,
+  EpgNowNextItem,
+  EpgProgramItem,
+  EpgSyncStatusResult,
 } from "./types";
 
 export * from "./types";
@@ -89,6 +92,7 @@ export function createTvMemoryAdapter(
         graphicsBytes: 25 * 1024 * 1024,
         catalogDbBytes: 4 * 1024 * 1024,
         jioDbBytes: 12 * 1024 * 1024,
+        epgDbBytes: 2 * 1024 * 1024,
         glideDiskBytes: 20 * 1024 * 1024,
         asyncStorageBytes: 10 * 1024,
         activePressureTier: "normal",
@@ -147,6 +151,21 @@ export function createTvMemoryAdapter(
 
       catalogPrune: async () => 0,
       catalogGetDatabaseSize: async () => 0,
+
+      // Stage 1B EPG Fallbacks
+      epgAcquirePlaybackPreemption: () => true,
+      epgReleasePlaybackPreemption: () => true,
+      epgIsPlaybackPreempted: () => false,
+      epgSyncSource: async (sourceId = "") => ({ sourceId, status: "disabled", matchedChannels: 0, programCount: 0 }),
+      epgSyncAll: async () => [],
+      epgGetNowNext: async () => null,
+      epgGetGuideWindow: async () => ({}),
+      epgGetMode: async () => "manual",
+      epgSetMode: async () => true,
+      epgSetChannelOverride: async () => true,
+      epgClearChannelOverride: async () => true,
+      epgCancelAndPurge: async () => true,
+      epgGetDatabaseSize: async () => 0,
     };
   }
 
@@ -369,6 +388,7 @@ export function createTvMemoryAdapter(
           graphicsBytes: 0,
           catalogDbBytes: 0,
           jioDbBytes: 0,
+          epgDbBytes: 0,
           glideDiskBytes: 0,
           asyncStorageBytes: 0,
           activePressureTier: "normal",
@@ -383,6 +403,60 @@ export function createTvMemoryAdapter(
         return { cleared: false, bytesFreed: 0 };
       }
       return nativeBinding.purgeAllCaches();
+    },
+
+    // Stage 1B EPG APIs
+    epgAcquirePlaybackPreemption: (ownerId: string): boolean => {
+      if (!nativeBinding.epgAcquirePlaybackPreemption) return true;
+      return nativeBinding.epgAcquirePlaybackPreemption(ownerId);
+    },
+    epgReleasePlaybackPreemption: (ownerId: string): boolean => {
+      if (!nativeBinding.epgReleasePlaybackPreemption) return true;
+      return nativeBinding.epgReleasePlaybackPreemption(ownerId);
+    },
+    epgIsPlaybackPreempted: (): boolean => {
+      if (!nativeBinding.epgIsPlaybackPreempted) return false;
+      return nativeBinding.epgIsPlaybackPreempted();
+    },
+    epgSyncSource: async (sourceId: string, forceRefresh?: boolean): Promise<EpgSyncStatusResult> => {
+      if (!nativeBinding.epgSyncSource) return { sourceId, status: "disabled", matchedChannels: 0, programCount: 0 };
+      return nativeBinding.epgSyncSource(sourceId, forceRefresh ?? null);
+    },
+    epgSyncAll: async (forceRefresh?: boolean): Promise<EpgSyncStatusResult[]> => {
+      if (!nativeBinding.epgSyncAll) return [];
+      return nativeBinding.epgSyncAll(forceRefresh ?? null);
+    },
+    epgGetNowNext: async (channelId: string, nowMs?: number): Promise<EpgNowNextItem | null> => {
+      if (!nativeBinding.epgGetNowNext) return null;
+      return nativeBinding.epgGetNowNext(channelId, nowMs ?? null);
+    },
+    epgGetGuideWindow: async (channelIds: string[], windowStartMs: number, windowEndMs: number): Promise<Record<string, EpgProgramItem[]>> => {
+      if (!nativeBinding.epgGetGuideWindow) return {};
+      return nativeBinding.epgGetGuideWindow(channelIds, windowStartMs, windowEndMs);
+    },
+    epgGetMode: async (): Promise<string> => {
+      if (!nativeBinding.epgGetMode) return "manual";
+      return nativeBinding.epgGetMode();
+    },
+    epgSetMode: async (mode: string): Promise<boolean> => {
+      if (!nativeBinding.epgSetMode) return false;
+      return nativeBinding.epgSetMode(mode);
+    },
+    epgSetChannelOverride: async (channelId: string, sourceId: string, xmltvId: string, timeShiftMin?: number): Promise<boolean> => {
+      if (!nativeBinding.epgSetChannelOverride) return false;
+      return nativeBinding.epgSetChannelOverride(channelId, sourceId, xmltvId, timeShiftMin ?? null);
+    },
+    epgClearChannelOverride: async (channelId: string): Promise<boolean> => {
+      if (!nativeBinding.epgClearChannelOverride) return false;
+      return nativeBinding.epgClearChannelOverride(channelId);
+    },
+    epgCancelAndPurge: async (): Promise<boolean> => {
+      if (!nativeBinding.epgCancelAndPurge) return false;
+      return nativeBinding.epgCancelAndPurge();
+    },
+    epgGetDatabaseSize: async (): Promise<number> => {
+      if (!nativeBinding.epgGetDatabaseSize) return 0;
+      return nativeBinding.epgGetDatabaseSize();
     },
   };
 }
