@@ -1046,6 +1046,8 @@ class TvMemoryModule : Module() {
 
   internal suspend fun <T> runDbFailClosed(fallback: T, block: suspend () -> T): T = try {
     withContext(Dispatchers.IO) { block() }
+  } catch (ce: CancellationException) {
+    throw ce
   } catch (_: SQLiteException) {
     fallback
   } catch (_: IllegalStateException) {

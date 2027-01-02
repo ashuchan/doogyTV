@@ -325,6 +325,18 @@ class TvMemoryModuleTest {
 
     // 3. Real SQLiteException (missing tables) and IllegalStateException fail closed returning fallback
     assertEquals(false, module.runDbFailClosed(false) { throw IllegalStateException("closed") })
+
+    // 4. CancellationException (extends IllegalStateException on JVM) must propagate, never collapse to fallback
+    var directCancelPropagated = false
+    try {
+      module.runDbFailClosed(false) {
+        throw kotlin.coroutines.cancellation.CancellationException("EPG_SEARCH_CANCELLED")
+      }
+    } catch (_: kotlin.coroutines.cancellation.CancellationException) {
+      directCancelPropagated = true
+    }
+    assertTrue(directCancelPropagated)
+
     val epgDb = module.getEpgDb(context)
     epgDb.purgeAll()
     try {
